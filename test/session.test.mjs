@@ -180,3 +180,86 @@ test('failed commands and raw SDK or model errors never leave the session', asyn
     await assert.rejects(inspectGame(game, opts), error => !error.cause && !error.stack.includes('private'));
   }
 });
+
+const privateSteps = ['idle', 'launch', 'wait', 'idle', 'foreground', 'capture', 'idle', 'foreground', 'read'];
+function privateSetup() {
+  const env = { RADAR_SCREEN_GAMES: 'flambe', RADAR_PHONE_TRANSPORT: 'private-adb',
+    RADAR_PRIVATE_WINDOW: 'unattended', RADAR_DEVICE_SHA256: 'a9'.repeat(32) };
+  const calls = [];
+  const record = (action, target) => {
+    calls.push(action);
+    if (target) assert.deepEqual(target, game);
+    return true;
+  };
+  const client = {
+    checkIdle: async () => record('idle'),
+    launch: async target => record('launch', target),
+    foreground: async target => record('foreground', target),
+    capture: async target => { record('capture', target); return image; },
+  };
+  const opts = {
+    env, client, storeEvents: items, now: () => new Date('2026-12-14T01:10:00Z'),
+    wait: async ms => { assert.equal(ms, 30000); record('wait'); },
+    capture: async () => assert.fail('cloud capture is disabled'),
+    analyze: async (target, buffer, options) => {
+      record('read', target);
+      assert.equal(buffer, image);
+      assert.deepEqual(options, { storeEvents: items });
+      return items;
+    },
+  };
+  return { calls, opts };
+}
+
+test('private ADB checks both sides of the capture, then supplies only public reference events to OCR', async () => {
+  const { calls, opts } = privateSetup();
+  assert.equal(await inspectGame(game, opts), items);
+  assert.deepEqual(calls, privateSteps);
+});
+
+test('private ADB rejects unsafe settings and unapproved games before any device call', async () => {
+  for (const patch of [
+    { RADAR_DEVICE_SHA256: 'A'.repeat(64) }, { RADAR_DEVICE_SHA256: '0'.repeat(63) },
+    { RADAR_PRIVATE_WINDOW: '' }, { RADAR_PHONE_TRANSPORT: 'public-adb' },
+    { RADAR_ALI_KEY_ID: 'dummy' }, { RADAR_ALI_KEY_SECRET: 'dummy' },
+    { RADAR_SCREEN_BACKEND: 'qwen-hk' }, { RADAR_SCREEN_GAMES: 'flambe,royal' },
+  ]) {
+    const { calls, opts } = privateSetup();
+    Object.assign(opts.env, patch);
+    await assert.rejects(inspectGame(game, opts));
+    assert.deepEqual(calls, []);
+  }
+  for (const target of [games[3], games[4], { ...game, pkg: games[0].pkg }]) {
+    const { calls, opts } = privateSetup();
+    opts.env.RADAR_SCREEN_GAMES = target.id;
+    await assert.rejects(inspectGame(target, opts));
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('private ADB stops immediately on pause, at 09:25 Beijing or if the day changes in flight', async () => {
+  for (const end of ['pause', '2026-12-14T01:25:00Z', '2026-12-15T01:10:00Z']) {
+    for (let stop = 0; stop <= privateSteps.length; stop++) {
+      const { calls, opts } = privateSetup();
+      if (end !== 'pause' && stop === 0 && end.startsWith('2026-12-15')) continue;
+      opts.paused = () => end === 'pause' && calls.length >= stop;
+      opts.now = () => new Date(end !== 'pause' && calls.length >= stop ? end : '2026-12-14T01:10:00Z');
+      await assert.rejects(inspectGame(game, opts), /暂停|时段/);
+      assert.deepEqual(calls, privateSteps.slice(0, stop));
+    }
+  }
+});
+
+test('private ADB discards unconfirmed operations and never exposes diagnostics', async () => {
+  for (const key of ['checkIdle','foreground','launch','capture']) {
+    for (const value of [undefined, false, 'untrusted', Error('private diagnostics')]) {
+      const { calls, opts } = privateSetup();
+      opts.client[key] = async () => {
+        if (value instanceof Error) throw value;
+        return value;
+      };
+      await assert.rejects(inspectGame(game, opts), err => !err.stack.includes('private diagnostics'));
+      assert.ok(!calls.includes('read'));
+    }
+  }
+});

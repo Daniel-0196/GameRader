@@ -1,0 +1,25 @@
+[Unit]
+Description=GameRader ADB bridge for a single WireGuard peer
+After=wg-quick@grphone.service
+Requires=wg-quick@grphone.service
+
+[Service]
+Type=simple
+User=grphone
+Group=grphone
+Environment=HOME=/var/lib/grphone
+WorkingDirectory=/var/lib/grphone
+ExecStart=/usr/bin/adb -L tcp:127.0.0.1:5037 server nodaemon
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/grphone
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32 10.97.42.2/32
+
+[Install]
+WantedBy=multi-user.target

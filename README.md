@@ -72,6 +72,14 @@ docker compose --env-file /dev/null -p game-radar -f compose.yaml exec radar nod
 docker compose --env-file /dev/null -p game-radar -f compose.yaml exec radar node radar.mjs resume
 ```
 
+## 单机私网巡检
+
+可选的 Linux 原生模式使用 [WireGuard](https://www.wireguard.com/quickstart/) 和[绑定到单台手机的 ADB 公钥](https://help.aliyun.com/zh/ecp/manage-keys)。标准网络的[开启 ADB 接口](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-startinstanceadb)会创建公网映射，请保持关闭。服务器只接受手机固定出口地址的加密 UDP，密钥分别在各端生成，各自只配置对端的单个私网地址。禁止转发，不更改默认路由。ADB 控制能力覆盖整台手机，必须保护密钥和本机 ADB 服务。
+
+服务仅通过网卡 `grphone` 从 `10.97.42.1` 访问 `10.97.42.2:5555`。要求服务器有专用 ADB 服务，仅监听回环地址，运行时可执行 `/usr/sbin/ip` 和 `/usr/bin/adb`。默认 Docker 网络不具备这些条件。先在云手机控制台独立核对 shell 用户 Android ID 的 SHA-256，配置 `RADAR_DEVICE_SHA256` 时仅使用去掉换行后计算的小写摘要。不得在日志、代码仓库或日报保存原值。私网模式要求关闭 RAM 密钥和外部模型，仅支持离线识别。
+
+通过实机检查后，在预留的北京时间 09:10 至 09:25 独占时段内方可启用。配置 `RADAR_PHONE_TRANSPORT=private-adb`、`RADAR_PRIVATE_WINDOW=unattended`、`RADAR_SCREEN_BACKEND=offline` 和授权的游戏列表。每天至多巡检一次，超时不补跑。检查解锁状态、最近一分钟是否有用户操作、前台包名和当前路由。空闲信号无法确认无影客户端已经断开。人工接手前在服务数据目录创建 `pause` 并等待已有请求结束。只在退出账号和支付页面、断开人工连接后恢复。公开日报继续按原计划发送。
+
 ## 可选的百炼香港识别和首月预算
 
 必须先完成单台权限、敏感界面和预算测试，并取得外发画面的许可。设置 `RADAR_SCREEN_BACKEND=qwen-hk`，使用示例中的香港端点和 `qwen3-vl-plus`，配置独立的 `RADAR_VISION_KEY`。不跟随重定向，不切换模型。通过本机检查的整张图片会发往百炼，OCR 仍可能漏掉昵称、头像等信息。只将与 OCR 一致的活动名及时间写入日报，丢弃模型自由文本。

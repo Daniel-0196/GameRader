@@ -10,6 +10,7 @@ import { renderDashboard } from './dashboard.mjs';
 import { initBudget, budgetStatus } from './budget.mjs';
 import { checkQwen } from './vision.mjs';
 import { fromRadar } from './play.mjs';
+import { phoneTransport, inPrivateWindow, inspectGame } from './session.mjs';
 
 const required = ['RADAR_ALI_KEY_ID', 'RADAR_ALI_KEY_SECRET', 'RADAR_PHONE_ID'];
 
@@ -23,12 +24,14 @@ export function settings(env) {
   const port = Number(env.RADAR_PORT || 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('服务端口无效');
   const backend = env.RADAR_SCREEN_BACKEND || 'offline';
+  const transport = phoneTransport(env);
   if (screen.size && backend === 'qwen-hk') checkQwen(env);
-  if (screen.size && (!['offline','qwen-hk'].includes(backend) || required.some(key => !env[key]?.trim()) ||
+  if (screen.size && (!['offline','qwen-hk'].includes(backend) ||
+    (transport === 'openapi' && required.some(key => !env[key]?.trim())) ||
     [...screen].some(id => !['yumtopia','flambe','seaside'].includes(id)))) {
     throw Error('请检查实机巡检游戏及专用凭据配置');
   }
-  return {country,screen,token,dir,port,host:env.RADAR_BIND || '127.0.0.1'};
+  return {country,screen,transport,token,dir,port,host:env.RADAR_BIND || '127.0.0.1'};
 }
 
 async function refreshStore(db, day, get, now) {
@@ -49,7 +52,7 @@ async function refreshStore(db, day, get, now) {
 
 export async function tick(db, config, {
   now = () => new Date(), env = process.env, get = collectStore, send = sendBrief,
-  inspect = async (...args) => (await import('./session.mjs')).inspectGame(...args),
+  inspect = inspectGame,
 } = {}) {
   const {day,time} = clock(now());
   // A restart runs only the most recent due pass. No retry storm or replay of old days.
@@ -59,12 +62,14 @@ export async function tick(db, config, {
     await refreshStore(db,day,get,now);
     db.mark(day,slot);
   }
-  if (config.screen.size && !db.claimed(day,'screen')) {
-    const paused = () => existsSync(join(config.dir,'pause')) || clock(now()).day !== day;
+  const isPrivate = config.transport === 'private-adb' || env.RADAR_PHONE_TRANSPORT === 'private-adb';
+  const withinWindow = () => isPrivate ? inPrivateWindow(clock(now()), day) : clock(now()).day === day;
+  if (config.screen.size && !db.claimed(day,'screen') && withinWindow()) {
+    const paused = () => existsSync(join(config.dir,'pause')) || !withinWindow();
     // Reserve before side effects. Do not reopen a game on container restart.
     db.mark(day,'screen');
     for (const game of games.filter(g => config.screen.has(g.id))) {
-      if (clock(now()).day !== day) break;
+      if (!withinWindow()) break;
       if (paused()) {
         db.record(game,'screen',now(),[],'已暂停云手机巡检');
         continue;
@@ -73,7 +78,7 @@ export async function tick(db, config, {
       try {
         const store = db.report(day).entries.find(row => row.source === 'store' && row.game.id === game.id);
         const storeEvents = store?.error ? [] : store?.events.filter(e => e.status !== 'unseen') ?? [];
-        items = await inspect(game,{env,paused,storeEvents});
+        items = await inspect(game,{env,paused,storeEvents,now});
         if (paused()) throw Error();
       } catch {
         if (clock(now()).day === day) db.record(game,'screen',now(),[],'设备忙、采集暂停或画面无法确认');

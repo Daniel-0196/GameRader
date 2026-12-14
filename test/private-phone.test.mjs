@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { crc32, deflateSync } from 'node:zlib';
+import { games } from '../history.mjs';
+import { privatePhone } from '../private-phone.mjs';
+
+const serial = '10.97.42.2:5555';
+const route = '10.97.42.2 dev grphone src 10.97.42.1 uid 1001 \n    cache \n';
+const id = '0123456789abcdef';
+const game = games[1];
+const focus = '  mCurrentFocus=Window{ba33 u0 com.cola.game/com.unity3d.player.GameActivity}\n';
+const start = 'Starting: Intent { act=android.intent.action.MAIN cmp=com.cola.game/.GameActivity }';
+const lock = '  showing=false\n  inputRestricted=false\n';
+const power = ' mWakefulness=Awake\n mLastUserActivityTime=7694906 (60000 ms ago)\n mLastUserActivityTimeNoChangeLights=0 (7754906 ms ago)\n';
+const denied = { message:'私网云手机不可用、非空闲或画面未确认' };
+
+function chunk(type, bytes) {
+  const data = Buffer.alloc(bytes.length + 12);
+  data.writeUInt32BE(bytes.length);
+  data.write(type, 4);
+  bytes.copy(data, 8);
+  data.writeUInt32BE(crc32(data.subarray(4, -4)), data.length - 4);
+  return data;
+}
+function fixture(width = 1, height = 1) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR',header),
+    chunk('IDAT',deflateSync(Buffer.from([0,192,96,48,255]))), chunk('IEND',Buffer.alloc(0))]);
+}
+const png = fixture();
+
+function setup(data = {}) {
+  const calls = [];
+  const env = { RADAR_DEVICE_SHA256: createHash('sha256').update(id).digest('hex'),
+    RADAR_PRIVATE_WINDOW:'unattended', RADAR_VISION_KEY:'do-not-pass', ANDROID_SERIAL:'do-not-pass',
+    ADB_SERVER_SOCKET:'do-not-pass', HOME:'/do-not-pass', ...data.env };
+  const values = { route, id: id + '\n', lock, power, focus, start, capture:png, connect:'connected to ' + serial, ...data };
+  const adapter = privatePhone({env, active:data.active, execFile:async (file,args,options) => {
+    const cmd = args.at(-1);
+    const kind = file === '/usr/sbin/ip' ? 'route'
+      : args[0] === 'connect' ? 'connect'
+      : args[2] === 'exec-out' ? 'capture'
+      : cmd === 'android_id' ? 'id'
+      : cmd.startsWith('dumpsys window policy') ? 'lock'
+      : cmd.startsWith('dumpsys power') ? 'power'
+      : cmd.startsWith('dumpsys window') ? 'focus'
+      : cmd.startsWith('p=') ? 'start' : 'unknown';
+    calls.push({kind,file,args,options});
+    const value = values[kind];
+    const stdout = typeof value === 'function' ? value(calls.filter(c=>c.kind === kind).length,env) : value;
+    return {stdout: Buffer.from(stdout), stderr: Buffer.from(data.stderr || '')};
+  }});
+  return {adapter,calls};
+}
+
+test('private phone reconnects only its routed peer at the start and rechecks the route on every command', async () => {
+  const { adapter, calls } = setup({connect:'already connected to ' + serial});
+  assert.deepEqual(Object.keys(adapter), ['checkIdle','launch','foreground','capture']);
+  assert.equal(await adapter.checkIdle(),true);
+  assert.equal(await adapter.launch(game),true);
+  assert.equal(await adapter.foreground(game),true);
+  assert.deepEqual(await adapter.capture(game),png);
+  for (const [i,{file,args,options}] of calls.entries()) {
+    assert.equal(options.shell,false);
+    assert.ok(options.timeout > 0 && options.timeout <= 12_000 && options.maxBuffer <= 10*1024*1024);
+    assert.doesNotMatch(JSON.stringify(options),/do-not-pass/);
+    if (i % 2 === 0) {
+      assert.equal(file,'/usr/sbin/ip');
+      assert.deepEqual(args,['route','get','10.97.42.2']);
+    } else {
+      assert.equal(file,'/usr/bin/adb');
+      if (i === 1) assert.deepEqual(args,['connect',serial]);
+      else assert.deepEqual(args.slice(0,2),['-s',serial]);
+    }
+  }
+  const adb = calls.filter(c=>c.kind !== 'route');
+  assert.deepEqual(adb.map(c=>c.kind), ['connect','id','lock','power',
+    'id','lock','power','focus','start','id','lock','power','focus',
+    'id','lock','power','focus','capture','id','lock','power','focus']);
+  assert.deepEqual(adb[1].args.slice(2),['shell','settings','get','secure','android_id']);
+  assert.deepEqual(adb.find(c=>c.kind==='capture').args.slice(2),['exec-out','screencap','-p']);
+  assert.doesNotMatch(JSON.stringify(calls),/kill-server|input tap|tcpip|do-not-pass/);
+});
+
+test('Android 12 filters unrelated power fields and requires one complete idle pair', async () => {
+  const group = '  mWakefulness=Awake\n  lastUserActivityTime=3919810 (1053942 ms ago)\n  lastUserActivityTimeNoChangeLights=3541753 (1431999 ms ago)\n';
+  const raw = group.replace('  lastUser', ' mLastUserActivityTime(excludingAttention)=3919810\n  userActivitySummary=0x1\n  lastUser');
+  const {adapter,calls} = setup({power:group,focus:'mCurrentFocus=Window{fe10 u0 com.android.launcher/com.android.launcher3.Launcher}'});
+  assert.equal(await adapter.launch(game),true);
+  const command = calls.find(c=>c.kind==='power').args.at(-1);
+  const filter = /^dumpsys power \| grep -E '([^']+)'$/.exec(command)[1];
+  for (const [input,expected] of [[raw,group],[power,power]]) {
+    assert.equal(execFileSync('/usr/bin/grep',['-E',filter],{input,encoding:'utf8'}),expected);
+  }
+  for (const bad of [raw,group+group,group+power,group.replace('lastUser','mLastUser'),
+    group.replace('1053942','999'),group.replace('1431999','59999'),
+    group.replace('lastUserActivityTimeNoChangeLights','lastUserActivityTime')]) {
+    await assert.rejects(setup({power:bad}).adapter.checkIdle(),denied);
+  }
+});
+
+test('only three catalog packages can be opened from approved idle games or the home screen', async () => {
+  for (const g of games.slice(0,3)) {
+    const { adapter,calls } = setup({focus:focus.replace(game.pkg,'com.android.launcher3'),
+      start:start.replace(game.pkg,g.pkg)});
+    assert.equal(await adapter.launch(g),true);
+    const cmd = calls.at(-1).args.at(-1);
+    assert.ok(cmd.startsWith('p=' + g.pkg + '\n'));
+    assert.match(cmd,/query-activities/);
+    assert.match(cmd,/am start .* -n "\$a"/);
+  }
+  for (const bad of [undefined, games[3],games[4],{...game,pkg:'other'},{...game,pkg:game.pkg + ';echo invalid'}]) {
+    const {adapter,calls} = setup();
+    for (const action of ['launch','capture','foreground']) await assert.rejects(adapter[action](bad),denied);
+    assert.equal(calls.length,0);
+  }
+  for (const failed of ['', 'Success', start.replace(game.pkg,'other'), start + '\nError: Activity not started']) {
+    await assert.rejects(setup({start:failed}).adapter.launch(game),denied);
+  }
+});
+
+test('missing reservations or device digests block every operation before local commands', async () => {
+  for (const env of [{RADAR_PRIVATE_WINDOW:''},{RADAR_PRIVATE_WINDOW:'yes'},
+    {RADAR_DEVICE_SHA256:undefined},{RADAR_DEVICE_SHA256:'x'.repeat(64)},{RADAR_DEVICE_SHA256:'A'.repeat(64)}]) {
+    const {adapter,calls} = setup({env});
+    for (const fn of Object.values(adapter)) await assert.rejects(fn(game),denied);
+    assert.equal(calls.length,0);
+  }
+});
+
+test('a pause or expired session can interrupt every internal command',async () => {
+  let paused = false;
+  const { adapter, calls } = setup({
+    active:()=>{ if (paused) throw Error('expired'); },
+    id:()=>{ paused = true; return id; },
+  });
+  await assert.rejects(adapter.launch(game),denied);
+  assert.deepEqual(calls.map(c=>c.kind),['route','id']);
+});
+
+test('wrong route blocks even connect, a mid-session route change prevents capture', async () => {
+  for (const bad of ['',route.replace('grphone','eth0'),route.replace('.1 uid','.10 uid'),
+    route.replace('.2 dev','.20 dev'),route.replace('dev','via 10.97.42.3 dev'),route+route]) {
+    const {adapter,calls} = setup({route:bad});
+    await assert.rejects(adapter.checkIdle(),denied);
+    assert.deepEqual(calls.map(c=>c.kind),['route']);
+  }
+  const {adapter,calls} = setup({route:i=>i===5?'unreachable':route});
+  await assert.rejects(adapter.capture(game),denied);
+  assert.ok(!calls.some(c=>c.kind==='capture'));
+});
+
+test('unexpected connection response, bad ID, uncertain lock or recent activity blocks before launch', async () => {
+  for (const connect of ['connected to 10.97.42.3:5555','failed to authenticate to '+serial,'']) {
+    const {adapter,calls} = setup({connect});
+    await assert.rejects(adapter.checkIdle(),denied);
+    assert.equal(calls.length,2);
+  }
+  for (const data of [{id:'null'}, {id:'fedcba9876543210'}, {id:id+'\n'+id},
+    {lock:''},{lock:lock.replace('showing=false','showing=true')},{lock:lock.replace('Restricted=false','Restricted=true')},
+    {power:power.replace('Awake','Asleep')},{power:power.replace('60000','59999')},
+    {power:power.replace('7754906','500')},{power:power + power},{power:'unknown'}]) {
+    const {adapter,calls} = setup(data);
+    await assert.rejects(adapter.launch(game),denied);
+    assert.ok(!calls.some(c=>c.kind==='start'));
+  }
+});
+
+test('sensitive or ambiguous foreground, wrong user or another app prevents launch and capture', async () => {
+  for (const other of ['',focus+focus,focus.replace('u0','u10'),focus.replace(game.pkg,'com.android.vending'),
+    ...['Login','Permission','Billing','GoogleSignIn','Checkout','Wallet','WebView'].map(v=>focus.replace('GameActivity',v))]) {
+    const {adapter,calls} = setup({focus:other});
+    await assert.rejects(adapter.launch(game),denied);
+    await assert.rejects(adapter.capture(game),denied);
+    assert.ok(!calls.some(c=>['start','capture'].includes(c.kind)));
+  }
+});
+
+test('activity, focus, identity and reservation changes while capturing discard the result',async () => {
+  for (const data of [{focus:n=>n===1?focus:focus.replace(game.pkg,games[0].pkg)},
+    {id:n=>n===1?id:'fedcba9876543210'}, {power:n=>n===1?power:power.replace('60000','250')},
+    {capture:(_,env)=>{env.RADAR_PRIVATE_WINDOW='';return png;}}]) {
+    const {adapter,calls} = setup(data);
+    await assert.rejects(adapter.capture(game),denied);
+    assert.equal(calls.filter(c=>c.kind==='capture').length,1);
+  }
+});
+
+test('reject corrupted, truncated, oversized or non-PNG frames and suppress child diagnostics',async () => {
+  const damaged = Buffer.from(png);
+  damaged[40] ^= 1;
+  for (const capture of [damaged,png.subarray(0,-1),Buffer.concat([png,png]),fixture(4097),fixture(4096,4096),
+    Buffer.from('not an image'),Buffer.alloc(10*1024*1024+1)]) {
+    await assert.rejects(setup({capture}).adapter.capture(game),denied);
+  }
+  for (const data of [{stderr:'private'}, {id:()=>{throw Error('private '+id);}}]) {
+    await assert.rejects(setup(data).adapter.checkIdle(),e=>
+      e.message===denied.message && !e.cause && !e.stack.includes(id) && !e.stack.includes('do-not-pass'));
+  }
+});

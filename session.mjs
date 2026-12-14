@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import eds from '@alicloud/eds-aic20230930';
-import { games } from './history.mjs';
+import { clock, games } from './history.mjs';
 import { takeScreenshot } from './phone.mjs';
 import { readOfflineScreen } from './offline-ocr.mjs';
 import { checkQwen, readScreen } from './vision.mjs';
@@ -22,6 +22,21 @@ const foreground = String.raw`focus=$(dumpsys window | grep '^[[:space:]]*mCurre
 
 class SessionError extends Error {}
 
+export function phoneTransport(env) {
+  const mode = env.RADAR_PHONE_TRANSPORT || 'openapi';
+  if (mode === 'openapi') return mode;
+  if (mode !== 'private-adb' || env.RADAR_PRIVATE_WINDOW !== 'unattended' ||
+      typeof env.RADAR_DEVICE_SHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(env.RADAR_DEVICE_SHA256) ||
+      env.RADAR_ALI_KEY_ID || env.RADAR_ALI_KEY_SECRET || (env.RADAR_SCREEN_BACKEND || 'offline') !== 'offline') {
+    throw new SessionError('请检查私网云手机巡检配置');
+  }
+  return mode;
+}
+
+export function inPrivateWindow({ day, time }, expectedDay) {
+  return day === expectedDay && time >= '09:10' && time < '09:25';
+}
+
 // Android launchers need not declare DEFAULT. "am start -p" can fail even
 // with a valid desktop icon. Resolve exactly one MAIN/LAUNCHER component on
 // the phone and keep its name out of logs, shell source and model inputs.
@@ -38,7 +53,7 @@ function launchCommand(pkg) {
 /** Opens the declared launcher once. No taps, screen navigation or purchases. */
 export async function inspectGame(game, {
   env = process.env, paused = () => false, client, wait = sleep,
-  capture = takeScreenshot, analyze, storeEvents = [],
+  capture = takeScreenshot, analyze, storeEvents = [], now = () => new Date(),
 } = {}) {
   try {
     const target = targets.get(game?.id);
@@ -49,6 +64,38 @@ export async function inspectGame(game, {
     if (!target || game.pkg !== target.pkg || !/^[a-z0-9_.]+$/.test(target.pkg) ||
         !enabled.includes(target.id) || enabled.some(id => !targets.has(id))) {
       throw new SessionError('未启用此游戏的云手机巡检');
+    }
+    const isPrivate = phoneTransport(env) === 'private-adb';
+    const day = isPrivate ? clock(now()).day : undefined;
+    function active() {
+      if (paused() !== false) throw new SessionError('已暂停云手机巡检');
+      if (isPrivate && !inPrivateWindow(clock(now()), day)) throw new SessionError('不在私网巡检时段内');
+    }
+    async function step(run) {
+      active();
+      const result = await run();
+      active();
+      return result;
+    }
+    if (isPrivate) {
+      active();
+      const device = client ?? (await import('./private-phone.mjs')).privatePhone({ env, active });
+      async function confirm(operation) {
+        if (await step(operation) !== true) throw new SessionError('私网设备状态无法确认');
+      }
+      async function checkGame() {
+        await confirm(() => device.checkIdle());
+        await confirm(() => device.foreground(target));
+      }
+      await confirm(() => device.checkIdle());
+      await confirm(() => device.launch(target));
+      await step(() => wait(30_000));
+      await checkGame();
+      const image = await step(() => device.capture(target));
+      await checkGame();
+      if (!Buffer.isBuffer(image) || !image.length) throw new SessionError('未收到云手机画面');
+      // Local OCR only. Do not pass credentials or fall back to the external reader.
+      return await step(() => (analyze ?? readOfflineScreen)(target, image, { storeEvents }));
     }
     const { RADAR_ALI_KEY_ID: id, RADAR_ALI_KEY_SECRET: secret, RADAR_PHONE_ID: phone } = env;
     if (!id?.trim() || !secret?.trim() || !/^acp-[a-zA-Z0-9-]{1,80}$/.test(phone)) {
@@ -66,15 +113,6 @@ export async function inspectGame(game, {
       connectTimeout: 4000, readTimeout: 8000,
     });
 
-    function active() {
-      if (paused() !== false) throw new SessionError('已暂停云手机巡检');
-    }
-    async function step(run) {
-      active();
-      const result = await run();
-      active();
-      return result;
-    }
     async function requireIdle() {
       const { body } = await step(() => api.describeAndroidInstances(new eds.DescribeAndroidInstancesRequest({
         bizRegionId: 'cn-hongkong', androidInstanceIds: [phone],

@@ -9,6 +9,80 @@ const day = '2026-12-14';
 const row = {id:'1234',title:'Winter Pass',detail:'',start:'',end:'Ends on 12/18',url:''};
 const config = settings(env);
 const at = time => () => new Date(day + 'T' + time + ':00+08:00');
+const localPhone = { ...env, RADAR_PHONE_TRANSPORT:'private-adb', RADAR_DEVICE_SHA256:'9a'.repeat(32),
+  RADAR_PRIVATE_WINDOW:'unattended', RADAR_SCREEN_GAMES:'yumtopia,flambe,seaside', RADAR_FEISHU_WEBHOOK:'mock' };
+
+test('private ADB accepts only the offline reader, a pinned device and an exclusive window', () => {
+  assert.equal(config.transport, 'openapi');
+  assert.equal(settings(localPhone).transport, 'private-adb');
+  for (const patch of [
+    {RADAR_PHONE_TRANSPORT:'adb'}, {RADAR_ALI_KEY_SECRET:'dummy'}, {RADAR_ALI_KEY_ID:'dummy'},
+    {RADAR_DEVICE_SHA256:''}, {RADAR_DEVICE_SHA256:'A'.repeat(64)}, {RADAR_PRIVATE_WINDOW:'always'},
+    {RADAR_SCREEN_GAMES:'monopoly'}, {RADAR_SCREEN_BACKEND:'qwen-hk', RADAR_VISION_KEY:'dummy',
+      RADAR_VISION_URL:qwenHK, RADAR_VISION_MODEL:'qwen3-vl-plus', RADAR_DATA:'./data'},
+  ]) assert.throws(() => settings({...localPhone,...patch}));
+});
+
+test('one serial private pass per day reserves before work and cannot replay on restart', async t => {
+  const db = new History(':memory:');
+  t.after(() => db.close());
+  const calls = [];
+  const run = now => tick(db,settings(localPhone),{
+    env:localPhone, now, get:async()=>[row],
+    inspect:async game=>{
+      calls.push('start '+game.id);
+      await Promise.resolve();
+      calls.push('end '+game.id);
+      return [row];
+    },
+  });
+  await run(at('09:09'));
+  assert.deepEqual(calls, []);
+  await Promise.all([run(at('09:10')),run(at('09:10'))]);
+  await run(at('09:24'));
+  const expected = ['yumtopia','flambe','seaside'].flatMap(id=>['start '+id,'end '+id]);
+  assert.deepEqual(calls, expected);
+  await run(()=>new Date('2026-12-15T01:10:00Z'));
+  assert.deepEqual(calls, [...expected,...expected]);
+});
+
+test('late startup or slow store collection skips private ADB without delaying the 10:00 report', async t => {
+  for (const start of ['09:24','09:25','09:30','10:00','17:00']) {
+    const db = new History(':memory:');
+    t.after(() => db.close());
+    let current = start, calls = 0, sent = 0;
+    const run = () => tick(db,settings(localPhone),{
+      env:localPhone, now:()=>at(current)(), get:async()=>{ if(current==='09:24') current='09:25'; return [row]; },
+      inspect:async()=>{calls++;return [row];}, send:async()=>{sent++;return true;},
+    });
+    await run();
+    current = start < '10:00' ? '10:00' : start;
+    await run();
+    assert.equal(calls,0);
+    assert.equal(sent,1);
+    assert.equal(db.delivery(day),'sent');
+    assert.equal(db.report(day).entries.length,5);
+  }
+});
+
+test('private window expiry discards a late result, stops the queue and retains store delivery', async t => {
+  const db = new History(':memory:');
+  t.after(() => db.close());
+  let current='09:24', calls=0, stopped=false;
+  const run = () => tick(db,settings(localPhone),{
+    env:localPhone, now:()=>at(current)(), get:async()=>[row], send:async()=>true,
+    inspect:async (game,{paused})=>{calls++;current='09:25';stopped=paused();return [row];},
+  });
+  await run();
+  current='10:00';
+  await run();
+  assert.equal(calls,1);
+  assert.equal(stopped,true);
+  const screens = db.report(day).entries.filter(e=>e.source==='screen');
+  assert.equal(screens.length,1);
+  assert.ok(screens[0].error);
+  assert.equal(db.delivery(day),'sent');
+});
 
 test('invalid secrets or unintended cloud game settings prevent startup',()=>{
   assert.throws(()=>settings({}));
