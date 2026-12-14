@@ -1,11 +1,12 @@
 // Explicit one-off acceptance check, separate from the daily schedule.
-// Output is restricted to stage names, dimensions, byte counts and OCR status.
+// Output is restricted to stage names, dimensions, byte counts and fixed OCR tags.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { games } from '../history.mjs';
 import { privatePhone } from '../private-phone.mjs';
 import { publicScreenEvidence } from '../offline-ocr.mjs';
+import { localPrompts } from '../prompts.mjs';
 
 const env = process.env;
 const requested = process.argv.slice(2);
@@ -37,9 +38,10 @@ for (const id of requested) {
     try {
       let recognized = false;
       try { recognized = Boolean(await publicScreenEvidence(game, image)); } catch { /* inconclusive */ }
+      const prompts = localPrompts(image);
       if (!active()) throw Error();
       console.log(id, 'PNG', image.readUInt32BE(16), image.readUInt32BE(20), image.length,
-        recognized ? 'local-event-candidate' : 'no-confirmed-event');
+        recognized ? 'local-event-candidate' : 'no-confirmed-event', prompts.join(','));
     } finally { image.fill(0); }
   } catch {
     console.error(id, 'stopped at', stage);
