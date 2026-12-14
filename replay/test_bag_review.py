@@ -25,3 +25,10 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(measure(observed,data)['vacant'])
         with self.assertRaises(ValueError):
             measure(observed[:300],data)
+
+    def test_distinguish_specific_guide_from_generic_merge(self):
+        current = 'Merge items next to the boxes to open them!'
+        old = 'Merge the opened box with the same item.'
+        self.assertIn('adjacent-boxes', classify(['']*2, [current, current.upper()])['cues'])
+        for other in [old, 'Merge', current+' Pay', '']:
+            self.assertNotIn('adjacent-boxes', classify(['']*2, [current,other])['cues'])

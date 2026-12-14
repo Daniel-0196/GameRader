@@ -49,7 +49,11 @@ def classify(title, hint):
     cues = {'old':'merge the opened box', 'same':'same item', 'produce':'produce',
             'tap':'tap', 'merge':'merge', 'bag':'bag','order':'order','drag':'drag',
             'more':'more', 'collect':'collect', 'next':'next', 'food':'food', 'box':'box'}
-    return {'level':level, 'cues':[k for k,phrase in cues.items() if all(phrase in s for s in hint)]}
+    seen = [k for k,phrase in cues.items() if all(phrase in s for s in hint)]
+    words = [re.sub('[^a-z]+',' ', s).strip() for s in hint]
+    if all(s == 'merge items next to the boxes to open them' for s in words):
+        seen.append('adjacent-boxes')
+    return {'level':level, 'cues':seen}
 
 
 def measure(pixels, ref):
@@ -66,7 +70,10 @@ def measure(pixels, ref):
     uniform = bool(src.std(axis=(0,1)).max() < 7)
     vacant = uniform and any(np.abs(avg - np.array([225,219,207])*scale).max()<10
                              for scale in (1,0.3,0.32,0.35))
-    return dict(hud=[same(47,69,x,x+w) for x,w in [(166,46),(316,20),(443,36)]],
+    # The next guide highlights the fourth and fifth tiles. An animated hand
+    # can obscure one of the icons, so this only measures lit backgrounds.
+    lit = all(current[708:777, x-34:x+35].mean()>135 for x in (360,441))
+    return dict(nextLit=bool(lit),hud=[same(47,69,x,x+w) for x,w in [(166,46),(316,20),(443,36)]],
                 dialog=same(565,647,291,637), title=same(1135,1165,173,390),
                 source=same(714,772,250,308), target=same(714,772,331,389),
                 uniform=uniform, vacant=vacant, preview=[old,upgrade])
@@ -95,7 +102,7 @@ def main(path, digest):
     if min(result['hud']) < 92:
         raise ValueError('Header not recognized')
     gray = cv.cvtColor(frame,cv.COLOR_BGR2GRAY)
-    result.update(classify(labels(gray[1132:1168,166:392]),labels(gray[390:700,280:644])))
+    result.update(classify(labels(gray[1132:1168,166:392]),labels(gray[538:620,289:639])))
     print(json.dumps(result,separators=(',',':')))
 
 

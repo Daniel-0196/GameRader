@@ -9,15 +9,15 @@ import {localPrompts} from '../prompts.mjs';
 
 const game = games.find(g=>g.id==='yumtopia');
 const check = value => { if (!value) throw Error(); };
-const allowed = new Set(['old','same','produce','tap','merge','bag','order','drag','more','collect','next','food','box']);
+const allowed = new Set(['old','same','produce','tap','merge','bag','order','drag','more','collect','next','food','box','adjacent-boxes']);
 function validated(s) {
-  const {hud,dialog,title,source,target,uniform,vacant,preview,level,cues} = s;
+  const {hud,dialog,title,source,target,uniform,vacant,nextLit,preview,level,cues} = s;
   check(Array.isArray(hud) && hud.length===3 && hud.every(x=>x>=92) &&
     Array.isArray(preview) && preview.length===2 &&
     [...hud,dialog,title,source,target,...preview].every(n=>Number.isInteger(n)&&n>=-100&&n<=100) &&
-    [uniform,vacant].every(b=>typeof b==='boolean') && [null,1,2,3,4].includes(level) &&
+    [uniform,vacant,nextLit].every(b=>typeof b==='boolean') && [null,1,2,3,4].includes(level) &&
     Array.isArray(cues) && cues.length<=allowed.size && cues.every(t=>allowed.has(t)));
-  return {hud,dialog,title,source,target,uniform,vacant,preview,level,cues};
+  return {hud,dialog,title,source,target,uniform,vacant,nextLit,preview,level,cues};
 }
 
 export function assess(samples) {
@@ -27,10 +27,12 @@ export function assess(samples) {
     f.dialog<85 && f.title<85 && !f.cues.includes('old'));
   const level = frames.every(f=>f.level===3);
   const icon = frames.every(f=>f.preview[1]>=85 && f.preview[1]-f.preview[0]>=10);
+  const next = frames.every(f=>f.nextLit && f.cues.includes('adjacent-boxes'));
   const same = frames.every(f=>f.dialog>=95 && f.title>=95 && f.source>=90);
   const state = same ? 'prior-guide' : changed && level && icon ? 'level-3-evidence' :
     changed ? 'changed' : 'inconclusive';
-  return {source:'post-observation',executed:0,state,frames};
+  const guide = next && changed ? 'adjacent-boxes' : same ? 'open-bags' : 'unknown';
+  return {source:'post-observation',executed:0,guide,state,frames};
 }
 
 async function main() {

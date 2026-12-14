@@ -5,7 +5,7 @@ import {fromPlay} from '../play.mjs';
 import {example} from '../strategy/demo.mjs';
 import {simulate} from '../strategy/simulate.mjs';
 
-const observed = {hud:[98,99,99],dialog:55,title:23,source:20,target:34,uniform:true,
+const observed = {hud:[98,99,99],dialog:55,title:23,source:20,target:34,uniform:true,nextLit:false,
   vacant:true,preview:[30,88],level:3,cues:['tap']};
 
 test('new level evidence requires both readings, empty source, changed dialog, label and matching upgrade',()=>{
@@ -30,5 +30,16 @@ test('demo runs are strictly separate from GameLab execution reports, including 
     assert.ok(run.final.energy>=3);
     assert.equal(run.executed,0);
     assert.throws(()=>fromPlay(run));
+  }
+});
+
+test('two matching new instructions and highlights verify advancement separately from the exact item level',()=>{
+  const next={...observed,nextLit:true,cues:['merge','adjacent-boxes'],level:null,preview:[51,70]};
+  const result=assess([next,next]);
+  assert.equal(result.guide,'adjacent-boxes');
+  assert.equal(result.state,'changed');
+  assert.equal(result.executed,0);
+  for (const change of [{nextLit:false},{cues:['merge']},{vacant:false},{source:95},{target:90}]) {
+    assert.equal(assess([next,{...next,...change}]).guide,'unknown');
   }
 });
