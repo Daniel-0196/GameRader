@@ -25,7 +25,14 @@ export function movieOK(data) {
   let n = 0;
   for (let i = 0; i < data.length;) {
     if (i+8 > data.length || ++n > 64) return false;
-    const length = data.readUInt32BE(i);
+    let length = data.readUInt32BE(i);
+    // Android's MPEG4Writer can reserve a 64-bit largesize even for a short clip.
+    if (length === 1) {
+      if (i+16 > data.length) return false;
+      const large = data.readBigUInt64BE(i+8);
+      if (large < 16n || large > BigInt(data.length - i)) return false;
+      length = Number(large);
+    }
     const name = data.toString('latin1',i+4,i+8);
     if (length < 8 || i+length > data.length || (!i && name !== 'ftyp')) return false;
     if (name !== 'mdat' || length > 8192) boxes.add(name);

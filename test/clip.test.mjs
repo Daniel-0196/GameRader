@@ -39,6 +39,14 @@ test('no publishing empty, incomplete or malformed video containers',()=>{
   index.write('avc1',12);
   const complete=Buffer.concat([header,body,index]);
   assert.equal(movieOK(complete),true);
+  const big=Buffer.from(body);
+  big.writeUInt32BE(1);
+  big.writeBigUInt64BE(BigInt(big.length),8);
+  assert.equal(movieOK(Buffer.concat([header,index,big])),true);
+  for (const length of [0n,8n,19001n,2n**60n]) {
+    big.writeBigUInt64BE(length,8);
+    assert.equal(movieOK(Buffer.concat([header,index,big])),false);
+  }
   for(const data of [null,body,complete.subarray(0,-1),Buffer.concat([header,body]),Buffer.alloc(32000)]) {
     assert.equal(movieOK(data),false);
   }
