@@ -80,8 +80,10 @@ export async function tick(db, config, {
         const storeEvents = store?.error ? [] : store?.events.filter(e => e.status !== 'unseen') ?? [];
         items = await inspect(game,{env,paused,storeEvents,now});
         if (paused()) throw Error();
-      } catch {
-        if (clock(now()).day === day) db.record(game,'screen',now(),[],'设备忙、采集暂停或画面无法确认');
+      } catch (error) {
+        const message = isPrivate && !paused() && error?.code === 'SCREEN_UNCONFIRMED'
+          ? '已检查首屏，未能核实活动排期' : '设备忙、采集暂停或画面无法确认';
+        if (clock(now()).day === day) db.record(game,'screen',now(),[],message);
         continue;
       }
       db.record(game,'screen',now(),items);

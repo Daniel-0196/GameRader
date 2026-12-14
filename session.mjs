@@ -95,7 +95,13 @@ export async function inspectGame(game, {
       await checkGame();
       if (!Buffer.isBuffer(image) || !image.length) throw new SessionError('未收到云手机画面');
       // Local OCR only. Do not pass credentials or fall back to the external reader.
-      return await step(() => (analyze ?? readOfflineScreen)(target, image, { storeEvents }));
+      try {
+        return await step(() => (analyze ?? readOfflineScreen)(target, image, { storeEvents }));
+      } catch (error) {
+        active();
+        if (error?.code !== 'OCR_UNCERTAIN') throw error;
+        throw Object.assign(new SessionError('首屏未确认活动'), { code: 'SCREEN_UNCONFIRMED' });
+      } finally { image.fill(0); }
     }
     const { RADAR_ALI_KEY_ID: id, RADAR_ALI_KEY_SECRET: secret, RADAR_PHONE_ID: phone } = env;
     if (!id?.trim() || !secret?.trim() || !/^acp-[a-zA-Z0-9-]{1,80}$/.test(phone)) {

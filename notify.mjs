@@ -8,6 +8,7 @@ const STATUS = new Map([
 
 const priority = [...STATUS.keys(), 'same'];
 const baselineRank = priority.indexOf('baseline');
+const inconclusiveScreen = '已检查首屏，未能核实活动排期';
 
 // Store metadata and screenshots are untrusted. Remove embedded links,
 // notification tags and extra lines before rendering any of these fields.
@@ -51,7 +52,8 @@ export function formatBrief({ day, country, entries }) {
     const heading = label + ' · ' + localTime(at);
     if (error) {
       // Diagnostic errors may contain private URLs or upstream credentials.
-      notes.push('采集失败 · ' + heading + '，排期待核实');
+      notes.push(source === 'screen' && error === inconclusiveScreen
+        ? heading + ' · ' + inconclusiveScreen : '采集失败 · ' + heading + '，排期待核实');
       continue;
     }
     const changes = events.filter(e => STATUS.has(e.status));
@@ -104,7 +106,8 @@ export function formatCard({ day, country, entries }) {
     groups.push(group);
     if (error || !events.length) {
       failed++;
-      group.block.content += error ? '\n采集失败，排期待核实' : '\n没有可核实的活动';
+      group.block.content += !store && error === inconclusiveScreen ? '\n' + inconclusiveScreen
+        : error ? '\n采集失败，排期待核实' : '\n没有可核实的活动';
       continue;
     }
     for (const event of events) {

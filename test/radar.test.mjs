@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { History } from '../history.mjs';
 import { handler, tick, settings } from '../radar.mjs';
 import { qwenHK } from '../vision.mjs';
+import { formatCard, formatBrief } from '../notify.mjs';
 
 const env = {RADAR_DASHBOARD_TOKEN: 'a'.repeat(48)};
 const day = '2026-12-14';
@@ -44,6 +45,21 @@ test('one serial private pass per day reserves before work and cannot replay on 
   assert.deepEqual(calls, expected);
   await run(()=>new Date('2026-12-15T01:10:00Z'));
   assert.deepEqual(calls, [...expected,...expected]);
+});
+
+test('cards distinguish checked screens without evidence from a failed phone observation', async t => {
+  const db = new History(':memory:');
+  t.after(() => db.close());
+  await tick(db,settings(localPhone),{
+    env:localPhone, now:at('09:10'), get:async()=>[row],
+    inspect:async game=>{throw Object.assign(Error('private diagnostic'), {
+      code:game.id==='flambe' ? 'SCREEN_UNCONFIRMED' : 'NOT_AVAILABLE'});},
+  });
+  for (const message of [formatBrief(db.report(day)),JSON.stringify(formatCard(db.report(day)))]) {
+    assert.equal(message.match(/已检查首屏，未能核实活动排期/g)?.length,1);
+    assert.equal(message.match(/采集失败/g)?.length,2);
+    assert.doesNotMatch(message,/private diagnostic/);
+  }
 });
 
 test('late startup or slow store collection skips private ADB without delaying the 10:00 report', async t => {

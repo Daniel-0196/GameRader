@@ -217,6 +217,15 @@ test('private ADB checks both sides of the capture, then supplies only public re
   assert.deepEqual(calls, privateSteps);
 });
 
+test('a validated frame without OCR evidence is reported separately and cleared', async () => {
+  const { opts } = privateSetup();
+  const frame = Buffer.from('sample');
+  opts.client.capture = async () => frame;
+  opts.analyze = async () => { throw Object.assign(Error('do not print this'), {code:'OCR_UNCERTAIN'}); };
+  await assert.rejects(inspectGame(game, opts), {code:'SCREEN_UNCONFIRMED',message:'首屏未确认活动'});
+  assert.equal(frame.every(byte=>byte === 0),true);
+});
+
 test('private ADB rejects unsafe settings and unapproved games before any device call', async () => {
   for (const patch of [
     { RADAR_DEVICE_SHA256: 'A'.repeat(64) }, { RADAR_DEVICE_SHA256: '0'.repeat(63) },
