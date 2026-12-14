@@ -112,3 +112,13 @@ test('skipped frames are neither additional evidence nor zero-cost observations'
   frames[1].ms = 130;
   assert.throws(() => analyse([sample]));
 });
+
+test('extra items and a contradictory product invalidate pending upgrade evidence', () => {
+  for (const bad of [{...before,fold:[2,9,16]}, {...after,open:[22]}, {...before,fold:[16]}]) {
+    const t = tracker();
+    burst(t, 0, before);
+    t.push({...bad,ms:180});
+    burst(t, 240, after);
+    assert.deepEqual(t.events.map(e => e.kind), ['candidate']);
+  }
+});

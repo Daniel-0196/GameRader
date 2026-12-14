@@ -33,6 +33,13 @@ export function tracker() {
     if (ms - last > 220) streak = undefined;
     if (ms - last > 500 || (pending && ms - pending.ms > 2500) ||
         ['outside','blocked','open'].includes(scene)) pending = undefined;
+    // Missing items can be a transient overlay. Positive contradictory
+    // evidence must not rescue an unrelated upgrade later in the clip.
+    if (pending && ((scene === 'fold' && (frame.open.length || frame.socket.length ||
+        frame.fold.some(i => !pending.pair.includes(i)))) ||
+        (scene === 'result' && (frame.fold.length || frame.open.some(i => i !== pending.pair[1]))))) {
+      pending = undefined;
+    }
     last = ms;
     let pair = candidate(frame);
     let kind = 'candidate';
