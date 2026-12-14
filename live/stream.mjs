@@ -13,6 +13,15 @@ export function createWorker(python, folder) {
   });
 }
 
+export function adjacentWorker(python, image) {
+  const child = spawn(python, ['-B','-m','live.stream','--adjacent'], {
+    cwd, env:clean, detached:true, shell:false, stdio:['pipe','pipe','ignore','pipe'],
+  });
+  child.stdio[3].on('error',()=>stopGroup(child));
+  child.stdio[3].end(image);
+  return child;
+}
+
 // A finite video-only source. The caller verifies the private route and foreground
 // immediately before opening and throughout capture. Never write a phone file.
 export function privateSource() {
@@ -27,7 +36,10 @@ function stopGroup(child) {
 }
 
 export async function supervise({python, folder, source, guard, active, signal, requireTutorial = false,
-                                  stopAtOpen = false, worker = createWorker}) {
+                                  stopAtOpen = false, stopAtAdjacent = false, worker = createWorker}) {
+  if (stopAtOpen && stopAtAdjacent) throw Error('Ambiguous guide');
+  const from = stopAtAdjacent ? 31 : 30;
+  const watch = stopAtOpen || stopAtAdjacent;
   const observation = observer();
   const ready = Promise.withResolvers(), done = Promise.withResolvers();
   // Resolve, rather than reject, to cover failure while still awaiting warmup.
@@ -70,16 +82,17 @@ export async function supervise({python, folder, source, guard, active, signal, 
         }
         if (!started || !active() || sample.ms < started) return fail();
         if (requireTutorial && !['open','fold','drag','result'].includes(sample.scene)) return reject('scene');
-        if (stopAtOpen && (sample.scene !== 'open' || sample.fold.length || sample.empty.length ||
-            sample.open.some(i => i !== 30) || sample.socket.some(i => i !== 31))) return reject('scene');
+        if (stopAtAdjacent && sample.guide !== 'adjacent-boxes') return reject('scene');
+        if (watch && (sample.scene !== 'open' || sample.fold.length || sample.empty.length ||
+            sample.open.some(i => i !== from) || sample.socket.some(i => i !== from+1))) return reject('scene');
         lastFrame = clock();
         observation.push(sample,lastFrame);
         // A fresh frame must follow a successful foreground check *within*
         // the same uninterrupted window. Never act on a completed summary.
-        if (stopAtOpen && review && !checking && !complete && sample.ms >= review.at &&
+        if (watch && review && !checking && !complete && sample.ms >= review.at &&
             lastFrame - review.at <= 180 && lastFrame - sample.ms <= 100) {
           const live = observation.current(lastFrame);
-          if (live && live.startMs === review.startMs && live.pair.join() === '30,31') {
+          if (live && live.startMs === review.startMs && live.pair.join() === [from,from+1].join()) {
             observed = {pair:live.pair, received:sample.ms, checked:review.at,
               samples:live.samples, startMs:live.startMs};
             done.resolve(true);
@@ -96,10 +109,10 @@ export async function supervise({python, folder, source, guard, active, signal, 
         if (now - started > 16000 || now - checked > 2200 ||
             (!complete && (lastFrame ? now - lastFrame > 2000 : now - started > 4500))) return reject('timeout');
         if (!checking && now - checked >= 250 && !complete) {
-          const before = stopAtOpen && observation.current(now);
+          const before = watch && observation.current(now);
           review = undefined;
           checking = guard().then(ok => {
-            if (invalid || (stopAtOpen && complete) || signal?.aborted || !active()) return reject('foreground');
+            if (invalid || (watch && complete) || signal?.aborted || !active()) return reject('foreground');
             const at = clock();
             if (ok !== true || at - checked > 2200) return reject('foreground');
             if (before && at - now <= 650 && observation.current(at)?.startMs === before.startMs) {
@@ -130,7 +143,7 @@ export async function supervise({python, folder, source, guard, active, signal, 
     });
     input.stdout.pipe(decoder.stdin,{end:false});
     await confirmed(done.promise);
-    if (stopAtOpen) {
+    if (watch) {
       if (!observed || complete || checking || !guards || input.exitCode != null || decoder.exitCode != null ||
           observation.current(clock())?.startMs !== observed.startMs) throw Error();
       return {source:'open-window', executed:0, observed, guardChecks:guards+1};

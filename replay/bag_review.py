@@ -79,7 +79,7 @@ def measure(pixels, ref):
                 uniform=uniform, vacant=vacant, preview=[old,upgrade])
 
 
-def main(path, digest):
+def reference(path, digest):
     if path.is_symlink() or path.stat().st_size > 12*1024**2 or sha256(path.read_bytes()).hexdigest()!=digest:
         raise ValueError('Clip not reviewed')
     cap = cv.VideoCapture(str(path),cv.CAP_FFMPEG)
@@ -94,6 +94,11 @@ def main(path, digest):
             raise ValueError('Calibration failed')
     finally:
         cap.release()
+    return ref
+
+
+def main(path, digest):
+    ref = reference(path, digest)
     raw = sys.stdin.buffer.read(10*1024**2+1)
     if len(raw)>10*1024**2 or raw[:8]!=b'\x89PNG\r\n\x1a\n':
         raise ValueError('Invalid frame')

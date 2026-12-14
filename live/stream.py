@@ -7,6 +7,19 @@ import sys
 import time
 
 
+def adjacent(pipe, raw):
+    from replay.tutorial import Adjacent, decode, cv
+    import numpy as np
+    cv.setNumThreads(1)
+    board = Adjacent(decode(raw))
+    del raw
+    pipe.send("ready")
+    while frame := pipe.recv_bytes(720 * 1280 * 3):
+        start = time.monotonic_ns()
+        result = board.observe(np.frombuffer(frame,dtype=np.uint8).reshape(1280,720,3))
+        pipe.send(dict(us=(time.monotonic_ns()-start)//1000, **result))
+
+
 def vision(pipe, folder):
     # Keep PyAV, cv2 and Maa's bundled OpenCV in separate processes.
     import numpy as np
@@ -67,7 +80,14 @@ def read_avc(pipe):
 def main(folder):
     ctx = get_context("spawn")
     pipe, reader = ctx.Pipe()
-    proc = ctx.Process(target=vision, args=(reader, folder))
+    if folder is None:
+        with os.fdopen(3, 'rb') as ref:
+            raw = ref.read(10*1024**2+1)
+        if not 0 < len(raw) <= 10*1024**2:
+            raise ValueError("Invalid reference")
+        proc = ctx.Process(target=adjacent,args=(reader,raw))
+    else:
+        proc = ctx.Process(target=vision, args=(reader, folder))
     proc.start()
     reader.close()
     try:
@@ -86,4 +106,4 @@ def main(folder):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(None if sys.argv[1]=='--adjacent' else Path(sys.argv[1]))

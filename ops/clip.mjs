@@ -60,6 +60,12 @@ export async function sendOpenBag(beforeSend) {
   return !(await adb(['shell','input',...guideInput('pair-2434')],4500,4096,beforeSend)).length;
 }
 
+// Only the adjacent-boxes guide, row 5 columns 4 and 5.
+export async function sendAdjacent(beforeSend) {
+  need(typeof beforeSend === 'function');
+  return !(await adb(['shell','input',...guideInput('pair-3444')],4500,4096,beforeSend)).length;
+}
+
 async function inGame() {
   const cmd = "dumpsys window | grep '^[[:space:]]*mCurrentFocus='";
   const focus = (await adb(['shell',cmd])).toString().trim();
