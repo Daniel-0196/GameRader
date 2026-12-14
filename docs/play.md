@@ -70,6 +70,10 @@ node play.mjs review run.json cloud.json
 
 ## 人工核对云手机
 
+Yumtopia 的首段厨房引导可以在现有私网环境中用 `ops/kitchen-check.mjs` 单独核对。先让游戏停在引导页。脚本仅观察当前前台，不会启动游戏或触发触摸。它只接受 720 × 1280 画面，逐帧核对剧情对白、对话框布局、头像边框、按钮色块和两次全屏文字识别。连续两帧符合要求才返回 `observed`。误识别和漏检仍有可能，这个结果不能证明已进入厨房。
+
+单步流程测试通过模拟回执检查人工接管、画面变化、超时和重复执行。设备默认没有操作接口，晨检不会发出触摸。`changed-unverified` 表示原来的提示可能已经消失，目标界面仍待验证。
+
 把手工核对的安装信息存到仓库外的 `observations.json`，运行 `node play.mjs device observations.json`。以下是示例数据。
 
 ```json
