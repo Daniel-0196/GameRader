@@ -31,3 +31,9 @@ const advice = recommend({
 ## 回归验证
 
 在仓库根目录运行 `node --test test/order*.test.mjs`。其中 20,480 组单链库存与需求用独立的自低向高枚举算法核对最低体力。另有 25,000 个固定种子的双链单订单场景，逐步模拟生产和合成，核对每件物品只交付一次，并检查开始生产后能否完成订单。模拟覆盖固定产出的简化规则，不能用于推算真实游戏成功率。
+
+## 多订单回放
+
+在仓库根目录运行 `node strategy/demo.mjs` 打印固定场景统计。运行 `node strategy/report.mjs /tmp/game-rader-orders.html` 生成一个新的离线网页，可逐步回看同一份库存分配给四张订单的过程。输出路径必须尚未存在。三档起始体力分别为 16、8、3，均保留 3 点。每次生产、合成或交付后都重新规划。模拟中遇到体力、空间、冷却或步数限制会停止。
+
+`simulate(board, {maxSteps:512})` 接收与 `recommend` 相同的输入。每步包含动作名称、订单编号、体力变化和格子差异，交单时同一物品只能用一次。输出格式为 `order-simulation/v1`。只复用 play-cli 的意图名称，设备执行数恒为 0。不向日报写入记录。复测用 `node --test test/simulate.test.mjs test/order-report.test.mjs test/review-bag.test.mjs`。
