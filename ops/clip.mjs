@@ -43,13 +43,21 @@ export function movieOK(data) {
 
 const options = { cwd:'/', shell:false, encoding:'buffer', killSignal:'SIGKILL',
   env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C'} };
-async function adb(args, timeout = 4500, maxBuffer = 4096) {
+async function adb(args, timeout = 4500, maxBuffer = 4096, beforeSend) {
   const route = await run('/usr/sbin/ip',['route','get',only],{...options,timeout:1500});
   need(/^10\.97\.42\.2 dev grphone src 10\.97\.42\.1(?: uid \d+)?(?:\s+cache)?$/.test(route.stdout.toString().trim()));
+  if (beforeSend) beforeSend();
   const { stdout, stderr } = await run('/usr/bin/adb',['-s',only+':5555',...args],
     {...options,timeout,maxBuffer});
   need(!stderr.length);
   return stdout;
+}
+
+// Single reviewed second tutorial step only. The callback must atomically
+// reserve the attempt and check freshness after the last route lookup.
+export async function sendOpenBag(beforeSend) {
+  need(typeof beforeSend === 'function');
+  return !(await adb(['shell','input',...guideInput('pair-2434')],4500,4096,beforeSend)).length;
 }
 
 async function inGame() {
