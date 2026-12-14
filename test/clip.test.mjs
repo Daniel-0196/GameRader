@@ -1,6 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import { welcome, movieOK } from '../ops/clip.mjs';
+import { welcome, movieOK, guideInput } from '../ops/clip.mjs';
+
+test('only fixed dialog and adjacent inside-board moves can be recorded',()=>{
+  assert.deepEqual(guideInput('continue'),['tap','551','756']);
+  assert.deepEqual(guideInput('pair-2324'),['swipe','279','661','279','742','480']);
+  for(const v of ['pair-2222','pair-1122','pair-1982','pair-0022','pair-1525;','tap','',undefined]) {
+    assert.equal(guideInput(v),null);
+  }
+});
 
 function simulated({ match=true, record=true, interrupt=false, delayed=false, slot=true } = {}) {
   let t=0, actions=0, frames=0, idle=true;

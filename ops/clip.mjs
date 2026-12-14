@@ -60,7 +60,7 @@ async function inGame() {
 }
 
 async function record(dir, name, active, onReady) {
-  const secs = name === 'pilot' ? 4 : 13;
+  const secs = name === 'pilot' ? 4 : name === 'kitchen' ? 13 : 9;
   const file = '/data/local/tmp/gr-' + randomUUID() + '.mp4';
   const out = join(dir,name + '.mp4');
   need(active() && !existsSync(out));
@@ -152,6 +152,43 @@ async function main(action) {
   const result = await kitchenStep({phone,active})();
   console.log('probe',result);
   if (action === 'pilot' && result === 'observed') await record(dir,'pilot',active);
+}
+
+// A supervised run uses the same pinned phone, recorder and binary-safe transfer.
+// The operator can select only a visible dialog or two adjacent interior cells.
+export async function guidedRecording({ phone, dir, active, profile, verify }) {
+  const { name, gesture } = profile;
+  need(/^(guide|merge)[1-9]$/.test(name));
+  need(gesture && typeof verify === 'function');
+  const args = guideInput(gesture);
+  need(args && name.startsWith(args[0] === 'tap' ? 'guide' : 'merge'));
+  const observed = async () => {
+    need(active() && await phone.checkIdle() === true);
+    const frame = await phone.capture(game);
+    const at = performance.now();
+    try {
+      need(verify(frame,profile) === true);
+      need(active() && await phone.foreground(game) === true);
+      return at;
+    } finally { frame.fill(0); }
+  };
+  const start = await observed();
+  await record(dir,name,active,async () => {
+    const last = await observed();
+    need(last - start >= 400 && last - start < 9000 && performance.now() - last < 3000 && active());
+    writeFileSync(join(dir, name + '.reserved'),'one-shot\n',{flag:'wx',mode:0o600});
+    need(!((await adb(['shell','input',...args])).length));
+    console.log(name, 'input delivered');
+  });
+}
+
+export function guideInput(gesture) {
+  if (gesture === 'continue') return ['tap','551','756'];
+  if (!/^pair-[1-5][1-7][1-5][1-7]$/.test(gesture)) return null;
+  const [a,b,c,d] = [...gesture.slice(5)].map(Number);
+  if (Math.abs(a-c)+Math.abs(b-d) !== 1) return null;
+  const cell = (x,y) => [String(117+x*81),String(418+y*81)];
+  return ['swipe',...cell(a,b),...cell(c,d),'480'];
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch(() => { console.log('clip stopped'); process.exitCode=1; });

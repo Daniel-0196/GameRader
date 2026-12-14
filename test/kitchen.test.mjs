@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32, deflateSync } from 'node:zlib';
 import { inspectKitchen, kitchenPrompt } from '../kitchen.mjs';
+import { signature, verify } from '../ops/guided.mjs';
 
 function chunk(type, payload) {
   const bytes = Buffer.alloc(payload.length + 12);
@@ -38,6 +39,13 @@ function fixture(omit = '', channels = 3) {
 }
 
 const png = fixture();
+test('matching the reviewed scene and both target regions does not bypass a stop signal',()=>{
+  const profile={gesture:'continue',reference:signature(png,'continue')};
+  assert.equal(verify(png,profile,()=>['continue']),true);
+  assert.equal(verify(png,profile,()=>['hold']),false);
+  assert.equal(verify(fixture('dark'),profile,()=>['continue']),false);
+  assert.throws(()=>verify(png,{...profile,reference:'x'}));
+});
 const dialog = 'You must be my new partner!\nCome with me to the kitchen.';
 const read = (input) => input[0] === 0x89 ? 'Tap to continue' : dialog;
 

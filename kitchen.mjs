@@ -11,7 +11,7 @@ function paeth(a, b, c) {
 }
 
 // The private phone transport has already verified the PNG signature, chunks and CRC.
-function decode(png) {
+export function decode(png) {
   if (png.readUInt32BE(16) !== w || png.readUInt32BE(20) !== h ||
       png[24] !== 8 || ![2,6].includes(png[25]) || png[28] !== 0) throw Error();
   const parts = [], channels = png[25] === 6 ? 4 : 3, stride = w * channels + 1;
