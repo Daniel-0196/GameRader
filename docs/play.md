@@ -53,3 +53,17 @@ node play.mjs review run.json cloud.json
 - `framework` 统计执行器返回的状态。`outcomes` 统计独立证据。等待单列，普通等待被跳过。敏感目标或钻石、加速券减少会触发复核，额外阻断计入 `additionalBlocks`。这只标记已有记录，不能拦截游戏中的操作。
 - `effects` 只统计主动步骤，每步按天数推进、订单计数增加、棋盘版本增加、界面变化、证据不足的顺序保留一个信号。交单后订单增加或天数前进可确认进度，具体是哪张订单仍需额外核实。
 - `priorities` 按失败、阻断与部分完成总次数降序，再按阻断和未知次数排序。格子点击要复核新产出，拖格要同时核对源格消耗和目标格升级，遮挡处理要复核遮挡已解除。建议在相同初始条件下改用有后置断言的原语复测。单凭能量消耗、棋盘版本变化或坐标投递无法确定这些动作成功。
+
+## 人工核对云手机
+
+把手工核对的安装信息存到仓库外的 `observations.json`，运行 `node play.mjs device observations.json`。以下是示例数据。
+
+```json
+{"day":"2026-12-14","apps":[{"game":"yumtopia","version":"1.2.3","installer":"com.android.vending","stage":"tutorial"}]}
+```
+
+日期须为有效的 `YYYY-MM-DD`，每款游戏最多一行。版本号由数字和点组成，安装来源仅接受 `com.android.vending`。未知值填 `null`。缺少任一项时，阶段只能填 `untested` 或 `unavailable`。两项齐全时，还可以填 `loading`、`resources`（等待下载额外资源）、`consent`、`login`、`tutorial`、`home`、`events`。
+
+安装后若系统提示 `unable to resolve Intent`，先检查桌面图标对应的入口。某些应用没有声明 DEFAULT，按包名直接启动会失败。巡检改为向 Android 查询指定包唯一的 MAIN/LAUNCHER 组件，核实包名后显式启动。若有多个入口或没有收到启动回执，巡检会在截图前停止。
+
+清单列出五款游戏，漏填的按未测试处理。`verifiedInstalls` 只统计人工记录中版本和 Play 来源齐全的应用。`nextCheck` 提示下一项人工检查，Royal Match 和 MONOPOLY GO! 始终为 `publicOnly`。命令离线运行，不访问设备或数据库，不生成实机截图证据或已完成的游戏步骤。

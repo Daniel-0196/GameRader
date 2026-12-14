@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import eds from '@alicloud/eds-aic20230930';
 import { games } from '../history.mjs';
 import { inspectGame } from '../session.mjs';
@@ -11,7 +11,8 @@ const image = Buffer.from('mock');
 const items = [{ title: 'Winter' }];
 const idle = { AndroidInstanceId: phone, RegionId: 'cn-hongkong', AndroidInstanceStatus: 'RUNNING', SessionStatus: 'disConnect' };
 
-function setup({ device = () => idle, focus = () => game.pkg, status = 'Success', stop = '', launch = '' } = {}) {
+const started = 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.cola.game/com.unity3d.player.LaunchActivity }';
+function setup({ device = () => idle, focus = () => game.pkg, status = 'Success', stop = '', launch = started } = {}) {
   const env = { RADAR_ALI_KEY_ID: 'dummy', RADAR_ALI_KEY_SECRET: 'dummy-key', RADAR_PHONE_ID: phone,
     RADAR_SCREEN_GAMES: 'yumtopia, flambe,seaside' };
   const calls = [];
@@ -30,7 +31,7 @@ function setup({ device = () => idle, focus = () => game.pkg, status = 'Success'
     assert.equal(query['InstanceIds.1'], phone);
     assert.equal(query.ContentEncoding, 'PlainText');
     commands.push(query.CommandContent);
-    const starting = query.CommandContent.startsWith('am start ');
+    const starting = query.CommandContent.includes('am start ');
     calls.push(starting ? 'start' : 'focus' + ++f);
     return { body: { Data: [{ InstanceId: phone, InvocationStatus: status, Output: starting ? launch : focus(f) }] } };
   };
@@ -53,9 +54,42 @@ test('open one verified launcher, recheck the session and package around capture
   const { calls, commands, opts } = setup();
   assert.equal(await inspectGame(game, opts), items);
   assert.deepEqual(calls, ['session1', 'start', 'settle', 'session2', 'focus1', 'capture', 'session3', 'focus2', 'analyze']);
-  assert.equal(commands[0], 'am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.cola.game');
+  assert.ok(commands[0].startsWith('p=com.cola.game\n'));
   assert.equal(commands[1], commands[2]);
   assert.match(commands[1], /dumpsys window/);
+});
+
+test('use only a unique desktop entry from the target package even without DEFAULT', async () => {
+  const { opts, commands } = setup();
+  await inspectGame(game, opts);
+  const launcher = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
+  const script = [
+    'cmd() { [ "$*" = "package query-activities --brief --components ' + launcher + ' -p com.cola.game" ] || return 2; printf "%s\\n" "$ACTIVITIES"; }',
+    'am() { printf "%s" "$*"; }',
+    commands[0],
+  ].join('\n');
+  const run = activities => spawnSync('/bin/sh', ['-c', script], {
+    encoding: 'utf8', env: { PATH: '/bin:/usr/bin', ACTIVITIES: activities },
+  });
+  const main = 'com.cola.game/com.unity3d.player.LaunchActivity';
+  for (const name of [main, 'com.cola.game/.Home', 'com.cola.game/.Outer$Inner']) {
+    assert.equal(run(name).stdout, 'start ' + launcher + ' -n ' + name);
+  }
+  for (const bad of ['', 'No activities found', 'com.cola.game', 'com.cola.game/', 'com.cola.game/.Bad/Other',
+    'com.cola.game.alt/.Main', main + '\n' + main, main + ' -p other', main + ';echo wrong']) {
+    const result = run(bad);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('no capture or model request with missing, failed or contradictory launcher output', async () => {
+  for (const launch of ['', 'Success', started.replace('com.cola.game', 'other.app'),
+    started + '\nError: Activity not started, unable to resolve Intent']) {
+    const { calls, opts } = setup({ launch });
+    await assert.rejects(inspectGame(game, opts), /启动入口/);
+    assert.deepEqual(calls, ['session1', 'start']);
+  }
 });
 
 test('reject disabled games, package substitutions, and unsupported titles before the first request', async () => {

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { clock } from './history.mjs';
+import { clock, games as catalog } from './history.mjs';
 
 // Offline evidence only. Never deserialize executable plans, paths or screenshots.
 const schema = 'play-evidence/v1';
@@ -243,6 +243,42 @@ export function review(lab, radar) {
     unclassified: a.steps.filter(s => s.intent === 'other').length };
 }
 
+// This manual checklist deliberately has no play-evidence schema, verdict or steps.
+const deviceGames = catalog.map(game => game.id);
+const nextChecks = new Map([
+  ['untested', 'checkLauncher'], ['unavailable', 'checkLauncher'],
+  ['loading', 'recheckLoading'], ['resources', 'downloadResources'],
+  ['consent', 'manualConsent'], ['login', 'manualSignIn'],
+  ['tutorial', 'manualTutorial'], ['home', 'locateEvents'], ['events', 'verifyEvents'],
+]);
+
+export function fromDevice(input) {
+  check(record(input) && typeof input.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.day));
+  const { day, apps } = input;
+  const date = new Date(day);
+  check(Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day);
+  check(Array.isArray(apps) && apps.length <= deviceGames.length);
+  const observed = new Map();
+  for (const row of apps) {
+    check(record(row));
+    const { game, version, installer, stage } = row;
+    check(deviceGames.includes(game) && !observed.has(game) && nextChecks.has(stage));
+    check(version === null || (typeof version === 'string' && version.length <= 48 && /^\d+(?:\.\d+)*$/.test(version)));
+    check(installer === null || installer === 'com.android.vending');
+    const playInstalled = version !== null && installer !== null;
+    check(playInstalled || stage === 'untested' || stage === 'unavailable');
+    observed.set(game, { version, stage, playInstalled });
+  }
+  const rows = deviceGames.map(game => {
+    const { version, stage, playInstalled } = observed.get(game) ??
+      { version: null, stage: 'untested', playInstalled: false };
+    const nextCheck = !games.includes(game) ? 'publicOnly' :
+      playInstalled ? nextChecks.get(stage) : 'checkInstall';
+    return { game, version, stage, playInstalled, nextCheck };
+  });
+  return { source: 'manualDevice', day, verifiedInstalls: rows.filter(r => r.playInstalled).length, apps: rows };
+}
+
 function readTrace(path) {
   const file = statSync(path);
   check(file.isFile() && file.size <= 8 * 1024 * 1024);
@@ -263,6 +299,7 @@ function readRadar(day = clock().day) {
 }
 
 function main([op, ...args]) {
+  if (op === 'device' && args.length === 1) return fromDevice(readTrace(args[0]));
   if (op === 'coach' && args.length === 1) return coach(readTrace(args[0]));
   if (op === 'lab' && args.length === 1) return fromPlay(readTrace(args[0]));
   if (op === 'radar' && args.length <= 1) return readRadar(...args);

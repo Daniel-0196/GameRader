@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fromPlay, fromRadar, compare, review, coach } from '../play.mjs';
+import { fromPlay, fromRadar, compare, review, coach, fromDevice } from '../play.mjs';
 import { games, History } from '../history.mjs';
 
 const privateText = 'DO_NOT_EXPORT';
@@ -191,4 +191,75 @@ test('incomplete traces, unsupported goals and invented successes cannot be prom
   assert.throws(() => coach(trace));
   const idle = fromPlay(automatic([['wait','confirmed']]));
   assert.throws(() => compare(idle,idle));
+});
+
+const installed = { game: 'yumtopia', version: '1.2.3', installer: 'com.android.vending', stage: 'tutorial' };
+const device = apps => ({ day: '2024-02-29', apps });
+
+test('device checklists cover the catalog, redact extras and never become confirmed gameplay', () => {
+  const summary = fromDevice({ ...device([
+    { ...installed, game: 'monopoly', stage: 'events' },
+    { ...installed, account: privateText, screenshot: privateText, steps: [privateText] },
+    { ...installed, game: 'seaside', installer: null, stage: 'unavailable' },
+  ]), deviceId: privateText, verdict: 'PASS' });
+  assert.equal(summary.source, 'manualDevice');
+  assert.equal(summary.verifiedInstalls, 2);
+  assert.deepEqual(summary.apps.map(a => a.game), games.map(g => g.id));
+  assert.deepEqual(summary.apps.map(a => a.nextCheck),
+    ['manualTutorial', 'checkInstall', 'checkInstall', 'publicOnly', 'publicOnly']);
+  assert.deepEqual(summary.apps[1], { game: 'flambe', version: null, stage: 'untested',
+    playInstalled: false, nextCheck: 'checkInstall' });
+  assert.equal(summary.apps[2].playInstalled, false);
+  assert.doesNotMatch(JSON.stringify(summary), /DO_NOT_EXPORT|com.android.vending|steps|verdict|confirmed/);
+  assert.throws(() => compare(summary,summary));
+  assert.throws(() => review(summary,fromRadar({ entries: [screen] })));
+});
+
+test('manual stage guidance requires verified Play metadata except for unavailable and untested', () => {
+  const checks = { loading: 'recheckLoading', resources: 'downloadResources', consent: 'manualConsent', login: 'manualSignIn',
+    tutorial: 'manualTutorial', home: 'locateEvents', events: 'verifyEvents' };
+  for (const [stage, next] of Object.entries(checks)) {
+    const row = { ...installed, stage };
+    assert.equal(fromDevice(device([row])).apps[0].nextCheck, next);
+    for (const bad of [{ version: null }, { installer: null }]) {
+      assert.throws(() => fromDevice(device([{ ...row, ...bad }])));
+    }
+    assert.equal(fromDevice(device([{ ...row, game: 'royal' }])).apps[3].nextCheck, 'publicOnly');
+  }
+  for (const stage of ['untested','unavailable']) {
+    const row = { ...installed, stage };
+    assert.equal(fromDevice(device([row])).apps[0].nextCheck, 'checkLauncher');
+    assert.equal(fromDevice(device([{ ...row, version: null, installer: null }])).apps[0].nextCheck, 'checkInstall');
+  }
+  assert.equal(fromDevice(device([])).verifiedInstalls, 0);
+});
+
+test('manual inputs reject duplicate or unknown games, impossible dates and malformed metadata', () => {
+  for (const day of ['2025-02-29','2026-04-31','2026-1-01','2026-00-00','2026-01-01T00:00Z',null]) {
+    assert.throws(() => fromDevice({ day, apps: [] }));
+  }
+  for (const apps of [null, {}, [null], [installed, installed]]) assert.throws(() => fromDevice(device(apps)));
+  for (const invalid of [{ game: 'unknown' }, { stage: 'done' }, { stage: 'constructor' },
+    { installer: 'other' }, { installer: undefined, stage: 'untested' },
+    ...['1..2','1.','1a','-1','1.2.3 beta','','2\n','1'.repeat(49),2,undefined].map(version => ({ version }))]) {
+    assert.throws(() => fromDevice(device([{ ...installed, ...invalid }])));
+  }
+});
+
+test('device CLI is offline and returns only a manual summary or a redacted error', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'radar-device-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'observations.json');
+  const cli = () => spawnSync(process.execPath, ['--no-warnings',
+    fileURLToPath(new URL('../play.mjs', import.meta.url)), 'device', path],
+    { encoding: 'utf8', env: { RADAR_DATA: dir } });
+  writeFileSync(path, JSON.stringify(device([{ ...installed, extra: privateText }])));
+  const ok = cli();
+  assert.equal(ok.status, 0);
+  assert.deepEqual(JSON.parse(ok.stdout), fromDevice(device([installed])));
+  writeFileSync(path, JSON.stringify(device([{ ...installed, installer: privateText }])));
+  const bad = cli();
+  assert.equal(bad.status, 2);
+  assert.equal(bad.stdout, '');
+  assert.ok(!bad.stderr.includes(privateText) && !bad.stderr.includes(path));
 });

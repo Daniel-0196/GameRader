@@ -20,6 +20,19 @@ const foreground = String.raw`focus=$(dumpsys window | grep '^[[:space:]]*mCurre
 
 class SessionError extends Error {}
 
+// Android launchers need not declare DEFAULT. "am start -p" can fail even
+// with a valid desktop icon. Resolve exactly one MAIN/LAUNCHER component on
+// the phone and keep its name out of logs, shell source and model inputs.
+function launchCommand(pkg) {
+  return [
+    'p=' + pkg,
+    'a=$(cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$p") || exit 1',
+    '[ "${a%%/*}" = "$p" ] && [ "${a#*/}" != "$a" ] || exit 1',
+    "case \"${a#*/}\" in ''|*[!A-Za-z0-9_.$]*) exit 1;; esac",
+    'am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$a"',
+  ].join('\n');
+}
+
 /** Opens the declared launcher once. No taps, screen navigation or purchases. */
 export async function inspectGame(game, {
   env = process.env, paused = () => false, client, wait = sleep,
@@ -78,8 +91,11 @@ export async function inspectGame(game, {
     }
 
     await requireIdle();
-    const start = await runCommand('am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + target.pkg);
-    if (/error|exception|failure|unable to resolve/i.test(start)) throw new SessionError('游戏未能正常启动');
+    const start = await runCommand(launchCommand(target.pkg));
+    if (!start.startsWith('Starting: Intent {') || !start.includes(' cmp=' + target.pkg + '/') ||
+        /error|exception|failure|unable to resolve/i.test(start)) {
+      throw new SessionError('未能确认游戏的唯一桌面启动入口');
+    }
     await step(() => wait(30_000));
     await requireGame();
     const screenshotClient = {
