@@ -99,3 +99,16 @@ test('lab bridge distinguishes a validated merge and a board revision', () => {
   assert.deepEqual(summariseLab(auto), {intent:'cellDrag',steps:1,changed:1});
   assert.throws(() => summariseLab({...auto,stepsExecuted:2}));
 });
+
+test('skipped frames are neither additional evidence nor zero-cost observations', () => {
+  const frames = [0,60,120,180].map((ms,i) => i === 1 ? {ms,scene:'skipped'} :
+    {...next,ms,us:500});
+  const sample = {id:'sample',durationMs:220,sha256:'a'.repeat(64),frames};
+  const data = analyse([sample]);
+  assert.equal(data.analysedFrames, 3);
+  assert.equal(data.p50Ms, 0.5);
+  assert.deepEqual(data.clips[0].frames.map(f => f.state),
+    ['warming','skipped','warming','candidate']);
+  frames[1].ms = 130;
+  assert.throws(() => analyse([sample]));
+});

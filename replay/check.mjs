@@ -1,6 +1,20 @@
 // Independently reviewed presentation-time windows, not recognition inputs.
 // Windows refer to the original clips. Do not run these assertions on edits.
 import assert from 'node:assert/strict';
+import {tracker} from './track.mjs';
+
+export function studySampling({frames, trials}) {
+  function recovered(groups) {
+    return groups.filter(indices => {
+      const t = tracker();
+      for (const i of indices) t.push(frames[i]);
+      const upgrades = t.events.filter(e => e.kind === 'upgrade');
+      return upgrades.length === 1 && upgrades[0].ms >= 3890 && upgrades[0].ms <= 4110 &&
+        upgrades[0].pair.join() === '23,30';
+    }).length;
+  }
+  return {offsets:trials[0].length, fixed10:recovered(trials[0]), adaptive8:recovered(trials[1])};
+}
 
 export function verifyTutorial(data) {
   const first = [23, 30], next = [30, 31];
@@ -16,7 +30,7 @@ export function verifyTutorial(data) {
   }
 
   function window(id, start, end, state, pair) {
-    const frames = data.clips.find(c => c.id === id).frames.filter(f => f.ms >= start && f.ms <= end);
+    const frames = data.clips.find(c => c.id === id).frames.filter(f => f.state !== 'skipped' && f.ms >= start && f.ms <= end);
     assert.ok(frames.length, 'Missing review frames in ' + id);
     for (const f of frames) {
       const name = id + ' at ' + f.ms + 'ms';

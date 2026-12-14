@@ -66,12 +66,13 @@ nav button{padding:8px 3px;font-size:12px}section{padding:16px}.event{font-size:
 <hr>
 <h2>全部片段的识别耗时</h2>
 <div class="stats">
-<div><small>总帧数</small><strong id="count"></strong></div>
+<div><small>识别帧数</small><strong id="count"></strong></div>
 <div><small>中位数 P50</small><strong id="median"></strong></div>
 <div><small>P95</small><strong id="tail"></strong></div>
 </div>
 <p>只计算单帧识别，不含视频解码、设备传输和操作等待。</p>
 <div id="review" hidden><hr><h2>人工标注区间核对</h2><p id="labels"></p></div>
+<div id="study" hidden><hr><h2>采样时机对升级识别的影响</h2><p id="timings"></p></div>
 <div id="lab" hidden><hr><h2>GameLab 独立对照</h2><p id="labStats"></p></div>
 </section>
 </article>
@@ -81,7 +82,7 @@ nav button{padding:8px 3px;font-size:12px}section{padding:16px}.event{font-size:
 const data = ${payload};
 const names = new Map([['sample','新录像'],['pilot','开场'],['kitchen','进厨房'],['guide1','首次引导'],['merge1','首次合成'],['guide2','再次引导']]);
 const states = new Map([
-  ['outside',['场景外','#d6ddea']],['blocked',['遮挡或未知','#efbc71']],
+  ['skipped',['未采样','#ebeff8']],['outside',['场景外','#d6ddea']],['blocked',['遮挡或未知','#efbc71']],
   ['warming',['等待稳定','#7dbce5']],['transition',['过渡','#b89bda']],
   ['candidate',['合成候选','#787be5']],['upgrade',['观察到升级','#29bb97']]
 ]);
@@ -91,13 +92,20 @@ const seconds = ms => (ms / 1000).toFixed(2) + ' 秒';
 const cell = i => (1 + Math.floor(i / 7)) + '行' + (1 + i % 7) + '列';
 const clips = data.clips.filter(c => names.has(c.id));
 $('total').textContent = clips.length + ' 段实机录像 · 仅回放';
-$('count').textContent = clips.reduce((n,c) => n + c.frames.length, 0);
+$('count').textContent = data.analysedFrames;
 $('median').textContent = data.p50Ms.toFixed(2) + ' ms';
 $('tail').textContent = data.p95Ms.toFixed(2) + ' ms';
 if (data.review) {
   $('review').hidden = false;
   $('labels').textContent = data.review.negativeFrames + ' 帧非操作画面未报候选，' +
     data.review.candidateFrames + ' 帧清晰画面匹配预期。原片中观察到 ' + data.review.visualUpgrades + ' 次升级。';
+}
+if (data.sampling) {
+  $('study').hidden = false;
+  const s = data.sampling;
+  $('timings').textContent = '在同一段首次合成录像上模拟 ' + s.offsets + ' 个起点。固定每秒取 10 帧时有 ' +
+    s.fixed10 + ' 个起点能看到升级。通常每秒取 8 帧，拖动或结果出现后逐帧检查，有 ' + s.adaptive8 +
+    ' 个起点能看到升级。这个对比仅适用于当前片段。';
 }
 if (data.lab) {
   $('lab').hidden = false;
@@ -107,6 +115,7 @@ if (data.lab) {
     : '另一次测试有 ' + steps + ' 步合成意图，其中 ' + confirmed + ' 步有完整的执行证据。';
 }
 for (const [name,color] of states.values()) {
+  if (name === '未采样' && data.mode !== 'adaptive') continue;
   const label = document.createElement('span');
   label.style.setProperty('--tone',color);
   label.textContent = name;

@@ -66,7 +66,11 @@ export function analyse(clips) {
   const times = [];
   const summaries = clips.map(({id, sha256, durationMs, frames: observations}) => {
     const track = tracker();
+    let last = -1;
     const frames = observations.map(o => {
+      if (!integer(o.ms) || o.ms <= last) throw Error('Invalid frame order');
+      last = o.ms;
+      if (o.scene === 'skipped') return {ms:o.ms, state:'skipped'};
       if (!integer(o.us)) throw Error('Missing timing');
       times.push(o.us);
       return track.push(o);
@@ -79,5 +83,5 @@ export function analyse(clips) {
   times.sort((a,b) => a - b);
   const percentile = p => times[Math.ceil(times.length * p) - 1] / 1000;
   return {schema:'tutorial-replay/v1', source:'replay', game:'yumtopia', executed:0,
-    p50Ms:percentile(.5), p95Ms:percentile(.95), clips:summaries};
+    analysedFrames:times.length, p50Ms:percentile(.5), p95Ms:percentile(.95), clips:summaries};
 }

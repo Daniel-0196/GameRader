@@ -10,6 +10,7 @@
 python3.12 -m venv "$HOME/.venvs/gr-replay"
 export MAA_PYTHON="$HOME/.venvs/gr-replay/bin/python"
 "$MAA_PYTHON" -m pip install --only-binary=:all: -r replay/requirements.txt
+"$MAA_PYTHON" -B -m unittest replay.test_sampling
 node --test test/replay.test.mjs
 node replay/run.mjs "$CLIPS" --check
 ```
@@ -28,3 +29,9 @@ node replay/run.mjs "$CLIPS" --check
 2. 搜索 7×9 网格。第一步选择唯一上下相邻的折叠袋，按从上到下提出假设。第二步识别已打开的袋子和右侧对应格。连续至少 3 帧且跨越 120 毫秒才提出候选。引导手遮挡时重新等待，相同候选在同一段中只记一次。
 3. 第一对出现后，在 2.5 秒有效期内同时看到源格空、目标格升级、二级物品标签和计数器外观匹配，连续复核后记录一次画面变化。没有第二次升级样本，第二对只能形成候选。无法从回放证明执行来源、全盘状态或资源守恒。
 4. `tutorial-replay/v1` 使用与 play-cli 一致的 `mergeBestPair` 意图名，保留独立来源和 `executed: 0`。原片验证、GameLab 验收、云端采集分别计数。未改变 [merge-step.mjs](../merge-step.mjs) 对实际动作凭据和完整棋盘的要求。
+
+## 如何选择采样频率
+
+全帧模式的 `--check` 会另做一次采样实验。对同一段 merge1 录像，按每个采样周期内的 100 个等距起点分别模拟固定 10 Hz 和自适应 8 Hz。选择每个时刻到达的第一帧，时钟落后时不复制旧帧。比较相同判定条件下能否找回正确位置和时间的升级。复用原片观测，只向策略提供它选择的帧，未模拟网络延迟、丢包及输入。
+
+加 `--adaptive` 即可在解码过程中减少识别次数。通常每 125 毫秒分析一帧。发现选中拖动或结算提示后，接下来 650 毫秒内检查每帧，重复出现会顺延。跳过的帧标为未采样，不复用之前的判断。该方式仍解码每一帧，只减少识别开销。与 `--check` 一起使用时，只核对有采样的标注帧及关键事件，不运行全帧实验。
