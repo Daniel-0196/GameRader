@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { games } from '../history.mjs';
 import { privatePhone } from '../private-phone.mjs';
-import { kitchenPrompt } from '../kitchen.mjs';
+import { inspectKitchen } from '../kitchen.mjs';
 
 const dir = process.env.RADAR_DATA;
 const end = Date.now() + 60_000;
@@ -15,10 +15,10 @@ try {
   for (let i=0;i<2;i++) {
     const image = await phone.capture(game);
     try {
-      const status = kitchenPrompt(image);
+      const { result, scene, checks } = inspectKitchen(image);
       if (!active()) throw Error();
-      console.log('kitchen', i+1, status);
-      if (status !== 'kitchen-intro') break;
+      console.log('kitchen', i+1, result, scene, checks.join('/'));
+      if (scene !== 'kitchen-intro') break;
     } finally { image.fill(0); }
   }
 } catch { console.error('kitchen paused'); process.exitCode = 1; }

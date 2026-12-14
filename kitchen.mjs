@@ -50,12 +50,9 @@ function read(input, mode) {
       cwd:'/',env:{LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1'}});
 }
 
-export function kitchenPrompt(image, ocr = read) {
-  let frame, patch;
+function matchScene(frame, ocr) {
+  let patch;
   try {
-    frame = decode(image);
-    const risk = classifyPrompts([ocr(image,'11'),ocr(image,'6')]);
-    if (risk.includes('hold') || risk.includes('loading')) return 'hold';
     const cream = (r,g,b) => r > 220 && g > 210 && b > 185;
     const green = (r,g,b) => g > 122 && g > r+30 && g > b+65;
     const dark = (r,g,b) => Math.max(r,g,b) < 150;
@@ -78,6 +75,29 @@ export function kitchenPrompt(image, ocr = read) {
     finally { block.fill(0); }
     if (!/^you must be my new partner[!.]? come with me to the kitchen[!.]?$/.test(phrase)) return 'dialog';
     return 'kitchen-intro';
-  } catch { return 'unavailable'; }
-  finally { frame?.clear(); patch?.fill(0); }
+  } finally { patch?.fill(0); }
+}
+
+// Keep the stop signal separate from geometry for offline calibration.
+export function inspectKitchen(image, ocr = read) {
+  let frame;
+  try {
+    frame = decode(image);
+    const text = ['11','6'].map(mode => ocr(image, mode));
+    const checks = text.map(t => {
+      const risk = classifyPrompts([t,t]);
+      if (risk.includes('loading')) return 'loading';
+      if (!risk.includes('hold')) return 'clear';
+      if (typeof t !== 'string') return 'unreadable';
+      const rest = t.normalize('NFKC').replace(/[@$€£¥]/g, ' ');
+      return classifyPrompts([rest,rest]).includes('hold') ? 'restricted' : 'symbol';
+    });
+    const scene = matchScene(frame, ocr);
+    return { scene, checks, result: checks.every(s => s === 'clear') ? scene : 'hold' };
+  } catch { return { scene:'unavailable', checks:[], result:'unavailable' }; }
+  finally { frame?.clear(); }
+}
+
+export function kitchenPrompt(image, ocr = read) {
+  return inspectKitchen(image, ocr).result;
 }
