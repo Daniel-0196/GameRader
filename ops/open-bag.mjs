@@ -1,7 +1,7 @@
 // Supervised second Yumtopia tutorial step only. No scheduler or general input.
 import {createHash} from 'node:crypto';
 import {existsSync, lstatSync, readFileSync, writeFileSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {games} from '../history.mjs';
@@ -20,7 +20,7 @@ const need = ok => { if (!ok) throw Error('Not verified'); };
 const marker = dir => join(dir,'merge2.reserved');
 const free = dir => !existsSync(marker(dir)) && !existsSync(join(dir,'merge2.mp4'));
 
-function reviewed(dir, name, sha) {
+export function reviewed(dir, name, sha) {
   const file = join(dir,name+'.mp4');
   const stat = lstatSync(file);
   need(stat.isFile() && stat.size <= 12*1024**2 && !existsSync(join(dir,name+'-clear.png')));
@@ -111,13 +111,19 @@ async function main([mode, guide, merge, ...extra]) {
   try {
     const env = process.env;
     need(mode === '--once' && !extra.length && env.RADAR_DATA && env.GR_CLIP_DIR);
-    const dir = resolve(env.RADAR_DATA,'recording');
-    need(resolve(env.GR_CLIP_DIR) === dir && lstatSync(dir).isDirectory() &&
-      !(lstatSync(dir).mode & 0o077) && free(dir));
-    reviewed(dir,'guide1',guide);
-    reviewed(dir,'merge1',merge);
+    // The service account may inherit its working directory below an
+    // untraversable systemd parent. Keep reservations relative to that cwd.
+    const dir = join(env.RADAR_DATA,'recording');
+    need(free(dir));
+    for (const source of new Set([dir,env.GR_CLIP_DIR])) {
+      const stat = lstatSync(source);
+      need(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077));
+      reviewed(source,'guide1',guide);
+      reviewed(source,'merge1',merge);
+    }
     const active = () => !signal.aborted && clock()<deadline && existsSync(dir) &&
-      !existsSync(join(env.RADAR_DATA,'pause')) && !existsSync(join(dir,'pause'));
+      !existsSync(join(env.RADAR_DATA,'pause')) && !existsSync(join(dir,'pause')) &&
+      !existsSync(join(env.GR_CLIP_DIR,'pause'));
     const phone = privatePhone({env,active});
     let before;
     stage = 'observe';

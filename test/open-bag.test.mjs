@@ -2,11 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, existsSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,relative} from 'node:path';
+import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {once} from '../ops/open-bag.mjs';
+import {once,reviewed} from '../ops/open-bag.mjs';
 import {supervise} from '../live/stream.mjs';
 import {guideInput} from '../ops/clip.mjs';
 
@@ -115,4 +116,24 @@ test('one uninterrupted window must straddle a guard and contain a later frame',
   assert.ok(good.observed.checked <= good.observed.received && good.executed === 0);
   await Promise.all(['occluded','lost','batch','failure','contradiction'].map(fault=>
     assert.rejects(stream(fault),{message:'Stream not verified'})));
+});
+
+test('relative service originals and separate decoder copies must both match the reviewed bytes',t=>{
+  const root=fake(t).dir, copy=fake(t).dir;
+  function box(type,size) {
+    const b=Buffer.alloc(size);
+    b.writeUInt32BE(size);
+    b.write(type,4);
+    return b;
+  }
+  const data=Buffer.concat([box('ftyp',24),box('mdat',19000),box('moov',48)]);
+  data.write('avc1',14);
+  const digest=createHash('sha256').update(data).digest('hex');
+  for (const dir of [relative(process.cwd(),root),copy]) {
+    writeFileSync(join(dir,'guide1.mp4'),data);
+    reviewed(dir,'guide1',digest);
+    assert.throws(()=>reviewed(dir,'guide1','0'.repeat(64)));
+    writeFileSync(join(dir,'guide1-clear.png'),'override');
+    assert.throws(()=>reviewed(dir,'guide1',digest));
+  }
 });
