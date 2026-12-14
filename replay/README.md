@@ -10,7 +10,7 @@
 python3.12 -m venv "$HOME/.venvs/gr-replay"
 export MAA_PYTHON="$HOME/.venvs/gr-replay/bin/python"
 "$MAA_PYTHON" -m pip install --only-binary=:all: -r replay/requirements.txt
-"$MAA_PYTHON" -B -m unittest replay.test_sampling
+"$MAA_PYTHON" -B -m unittest replay.test_sampling replay.test_vision
 node --test test/replay.test.mjs
 node replay/run.mjs "$CLIPS" --check
 ```
@@ -22,6 +22,8 @@ node replay/run.mjs "$CLIPS" --check
 - 可另加 `--lab /path/to/acceptance-report.json` 或 `--lab /path/to/autonomous-play-report.json`。用 [play.mjs](../play.mjs) 在本地提取合成原语的确认数，或独立统计拖动和棋盘版本变化。不要把内部报告传到其他机器。
 
 在媒体目录里打开同名的 replay-*.html，点关键事件定位原片。JSON 的时间以毫秒计，格子按每行 7 列从 0 编号，网页行列从 1 编号。P50 和 P95 统计所有帧的视觉处理耗时，含未进入棋盘的快速筛除，不含解码和设备延迟。elapsedMs 包含启动、解码和分析，不含报告写盘。
+
+图标识别先用积分图计算每个可能偏移位置的四个分区色值总和。若每个位置的误差下界都已达到原有平均绝对误差上限，则跳过该模板。留下的模板仍要通过原有的相关系数和逐像素误差检查。测试覆盖全部 225 个偏移位置及误差边界。
 
 ## 如何读结果
 
