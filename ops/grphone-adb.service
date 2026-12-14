@@ -9,7 +9,8 @@ User=grphone
 Group=grphone
 Environment=HOME=/var/lib/grphone
 WorkingDirectory=/var/lib/grphone
-ExecStart=/usr/bin/adb -L tcp:127.0.0.1:5037 server nodaemon
+# ADB binds loopback by default. Debian's build rejects an explicit numeric host.
+ExecStart=/usr/bin/adb server nodaemon
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -19,7 +20,8 @@ ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/grphone
 IPAddressDeny=any
-IPAddressAllow=127.0.0.1/32 10.97.42.2/32
+IPAddressAllow=127.0.0.1/32 ::1/128 10.97.42.2/32
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target
