@@ -75,3 +75,24 @@ test('dashboard HTTP handler requires authentication and only serves known dates
   assert.equal(request('/?day=2026-12-12','GET',true).status,404);
   assert.match(request('/?day='+day,'GET',true).text,/Winter Pass/);
 });
+
+test('late first webhook activation posts exactly one linked card from the saved report', async t => {
+  const db = new History(':memory:');
+  t.after(() => db.close());
+  const messages = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    messages.push(JSON.parse(options.body));
+    return Response.json({code: 0});
+  });
+  const now = at('14:30');
+  await tick(db, config, { env, now, get: async () => [row] });
+  const opts = { env: { ...env, RADAR_FEISHU_WEBHOOK:
+    'https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-4123-8123-123456789abc' }, now,
+    get: async () => assert.fail('must not fetch store twice') };
+  await tick(db, config, opts);
+  await tick(db, config, opts);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].msg_type, 'interactive');
+  assert.match(JSON.stringify(messages[0].card), /eventdetails\/1234/);
+  assert.equal(db.delivery(day), 'sent');
+});

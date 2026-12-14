@@ -6,8 +6,11 @@ const STATUS = new Map([
   ['unseen', '本次未见，结束待确认'], ['baseline', '首次记录'],
 ]);
 
-// Store metadata and screenshots are untrusted. Send plain text only, with
-// no remote links, notification tags or additional lines from those fields.
+const priority = [...STATUS.keys(), 'same'];
+const baselineRank = priority.indexOf('baseline');
+
+// Store metadata and screenshots are untrusted. Remove embedded links,
+// notification tags and extra lines before rendering any of these fields.
 function clean(value, max = 80) {
   const text = String(value ?? '').normalize('NFKC')
     .replace(/[\p{Cf}\p{Cc}]/gu, ' ')
@@ -60,7 +63,6 @@ export function formatBrief({ day, country, entries }) {
     }
   }
 
-  const priority = [...STATUS.keys()];
   updates.sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status));
   const lines = ['竞品活动日报 · ' + clean(day, 10) + '  采集时间为北京时间', ...notes];
   if (!entries.length) lines.push('尚无采集记录');
@@ -76,15 +78,94 @@ export function formatBrief({ day, country, entries }) {
   return lines.join('\n');
 }
 
+// None of the Markdown syntax or URLs in a card come from remote metadata.
+function cardText(value, max) {
+  return clean(value, max).replace(/[\[\]\\`*_~|&#]/g, c =>
+    String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+}
+
+const markdown = content => ({ tag: 'markdown', content });
+const plain = content => ({ tag: 'plain_text', content });
+
+export function formatCard({ day, country, entries }) {
+  if (!/^[A-Z]{2}$/.test(country) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw Error('日报日期或地区错误');
+  const base = 'https://play.google.com/store/apps/';
+  const locale = 'hl=en&gl=' + country;
+  const groups = [];
+  const rows = [];
+  let visible = 0, changes = 0, failed = 0;
+  for (const { game, source, at, error, events } of entries) {
+    const name = cardText(game.name, 40);
+    const link = typeof game.pkg === 'string' && /^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$/.test(game.pkg)
+      ? '[' + name + '](' + base + 'details?id=' + game.pkg + '&' + locale + ')' : name;
+    const store = source === 'store';
+    const heading = [link, store ? 'Google Play' : '云手机', localTime(at)].join('  ·  ');
+    const group = { block: markdown(heading), rank: priority.length };
+    groups.push(group);
+    if (error || !events.length) {
+      failed++;
+      group.block.content += error ? '\n采集失败，排期待核实' : '\n没有可核实的活动';
+      continue;
+    }
+    for (const event of events) {
+      const rank = priority.indexOf(event.status);
+      if (rank < 0) continue;
+      if (event.status !== 'unseen') visible++;
+      if (rank < baselineRank) changes++;
+      group.rank = Math.min(group.rank, rank);
+      const text = cardText(event.title, 180) || '活动名称待核实';
+      const title = store && typeof event.id === 'string' && /^\d{1,24}$/.test(event.id)
+        ? '[' + text + '](' + base + 'eventdetails/' + event.id + '?' + locale + ')' : text;
+      const label = rank < baselineRank ? '**' + STATUS.get(event.status) + '**  ' : '';
+      const time = cardText(schedule(event), 100);
+      const line = '• ' + label + title + (time ? ' ' + time : event.status === 'unseen' ? '' : ' · 时间待核实');
+      rows.push({ group, rank, line });
+    }
+  }
+  const count = new Set(entries.map(e => e.game.id || e.game.name)).size;
+  const summary = ['**' + count + ' 款游戏**', '**' + visible + ' 条可见活动**',
+    changes ? changes + ' 条变化' : rows.some(r => r.rank === baselineRank)
+      ? '首次记录' : visible ? '暂无变化' : '尚无可核实的活动'];
+  if (failed) summary.push(failed + ' 个来源待核实');
+  const card = {
+    config: { wide_screen_mode: true },
+    header: { template: 'blue', title: plain('GameRader · 竞品活动日报　' + day) },
+    elements: [markdown(summary.join('　·　'))],
+  };
+  const footer = plain('商店地区 ' + country + ' · 北京时间采集 · 倒计时以采集时刻为准。点游戏名看商店，点活动标题看详情。');
+  for (const group of groups.sort((a, b) => a.rank - b.rank)) {
+    card.elements.push({ tag: 'hr' }, group.block);
+  }
+  card.elements.push({ tag: 'note', elements: [footer] });
+
+  // Reserve room for the envelope, signature and overflow notice. Keep each
+  // link intact and prioritize changes across all games if the report is long.
+  let remaining = 19_500 - Buffer.byteLength(JSON.stringify(card));
+  let omitted = 0;
+  for (const { group, line } of rows.sort((a, b) => a.rank - b.rank)) {
+    const bytes = Buffer.byteLength(JSON.stringify('\n' + line)) - 2;
+    if (bytes > remaining) { omitted++; continue; }
+    group.block.content += '\n' + line;
+    remaining -= bytes;
+  }
+  if (omitted) footer.content = '另有 ' + omitted + ' 条记录保留在服务器。' + footer.content;
+  return card;
+}
+
 // The caller owns scheduling and deduplication. A timeout may mean the bot
 // already accepted the message, so never replay a POST here.
-export async function sendBrief(text, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
+export async function sendBrief(text, { report, env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const webhook = env.RADAR_FEISHU_WEBHOOK;
   if (!webhook) return false;
   if (typeof webhook !== 'string' || !WEBHOOK.test(webhook)) throw new Error('日报机器人 Webhook 格式错误');
-  if (typeof text !== 'string' || !text.trim()) throw new Error('日报文本为空');
-  if (/[<>@]|:\/\/|www\./i.test(text.normalize('NFKC'))) throw new Error('日报包含链接或提醒标记');
-  const payload = { msg_type: 'text', content: { text } };
+  let payload;
+  if (report) {
+    payload = { msg_type: 'interactive', card: formatCard(report) };
+  } else {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('日报文本为空');
+    if (/[<>@]|:\/\/|www\./i.test(text.normalize('NFKC'))) throw new Error('日报包含链接或提醒标记');
+    payload = { msg_type: 'text', content: { text } };
+  }
   if (env.RADAR_FEISHU_SECRET) {
     payload.timestamp = String(Math.floor(Date.now() / 1000));
     payload.sign = createHmac('sha256', payload.timestamp + '\n' + env.RADAR_FEISHU_SECRET).digest('base64');

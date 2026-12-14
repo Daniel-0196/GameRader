@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatBrief, sendBrief } from '../notify.mjs';
+import { formatBrief, formatCard, sendBrief } from '../notify.mjs';
 
 const webhook = 'https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-4123-8123-123456789abc';
 const env = { RADAR_FEISHU_WEBHOOK: webhook };
@@ -94,4 +94,61 @@ test('upstream, network and timeout failures stay redacted with no retries', asy
     });
     assert.equal(calls, 1);
   }
+});
+
+const cardReport = entries => ({ day: '2026-12-14', country: 'US', entries });
+const sample = { ...entry, game: { ...game, id: 'flambe', pkg: 'com.cola.game' } };
+
+test('signed Feishu card preserves all twelve events and creates verified store links', async () => {
+  const entries = [2, 2, 1, 6, 1].map((n, i) => ({
+    ...entry, game: { name: 'Game ' + i, id: 'game' + i, pkg: 'com.game' + i },
+    events: Array.from({ length: n }, (_, j) => ({
+      status: 'baseline', title: 'Winter ' + i + j, id: '40000000000000000' + i + j,
+      end: 'Ends on 12/29', url: 'https://attacker.invalid/',
+    })),
+  }));
+  const report = cardReport(entries);
+  let request;
+  await sendBrief(formatBrief(report), { report, env: { ...env, RADAR_FEISHU_SECRET: 'test' },
+    fetchImpl: async (url, init) => { request = init; return Response.json({code: 0}); } });
+  const { msg_type, card, sign } = JSON.parse(request.body);
+  assert.equal(msg_type, 'interactive');
+  assert.ok(sign);
+  assert.match(card.header.title.content, /竞品活动日报.*2026-12-14/);
+  assert.match(card.elements[0].content, /5 款游戏.*12 条.*首次记录/);
+  assert.equal(request.body.match(/play\.google\.com\/store\/apps\/details\?id=com\.game\d&hl=en&gl=US/g).length, 5);
+  assert.equal(request.body.match(/play\.google\.com\/store\/apps\/eventdetails\/\d{19}\?hl=en&gl=US/g).length, 12);
+  assert.equal(request.body.match(/12\/29结束/g).length, 12);
+  assert.doesNotMatch(request.body, /attacker|另有/);
+});
+
+test('card rejects external Markdown, never links screenshots and hides diagnostics', () => {
+  const event = { status: 'new', id: '98765', end: 'Ends in 2 days',
+    title: 'Run](https://attacker.invalid)\n<at id=all>All</at> **hack** @all [X](javascript:alert(1))' };
+  const card = formatCard(cardReport([
+    { ...sample, events: [{ ...event, id: '98765?next=evil' }] },
+    { ...sample, source: 'screen', events: [event] },
+    { ...sample, error: 'private', events: [] },
+  ]));
+  const text = JSON.stringify(card);
+  assert.match(text, /2天后结束/);
+  assert.match(text, /采集失败/);
+  assert.doesNotMatch(text, /eventdetails|attacker|@|<at|private|\*\*hack\*\*|\]\(javascript/);
+  assert.throws(() => formatCard({ ...cardReport([]), country: 'US)[X](bad)' }));
+});
+
+test('card truncation preserves priority, valid complete links and signing headroom', () => {
+  const events = Array.from({length: 150}, (_, i) => ({
+    status: 'same', title: '🎉'.repeat(150), id: String(i + 10),
+  }));
+  const card = formatCard(cardReport([{ ...sample, events }, { ...sample, events: [
+    { status:'unseen', id:'2', title:'Unseen', end:'Ends on 01/01' },
+    { status:'changed', id:'3', title:'Changing' },
+    { status:'new', id:'1', title:'Important', start:'Begins in 3h' },
+  ] }]));
+  const text = JSON.stringify(card);
+  assert.ok(Buffer.byteLength(text) < 19_800);
+  assert.match(text, /新增.*Important.*3小时后开始.*有变化.*Changing.*本次未见.*Unseen.*另有/);
+  assert.doesNotMatch(text, /01\/01/);
+  assert.equal(text.match(/eventdetails\//g).length, text.match(/eventdetails\/\d+\?hl=en&gl=US\)/g).length);
 });

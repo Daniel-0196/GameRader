@@ -78,7 +78,7 @@ export async function tick(db, config, {
   }
   const finish = clock(now());
   if (finish.day === day && finish.time >= '10:00' && env.RADAR_FEISHU_WEBHOOK && !db.delivery(day)) {
-    await db.deliver(day, report => send(formatBrief(report),{env}));
+    await db.deliver(day, report => send(formatBrief(report),{env,report}));
   }
 }
 
