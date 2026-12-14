@@ -1,0 +1,45 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import { welcome, movieOK } from '../ops/clip.mjs';
+
+function simulated({ match=true, record=true, interrupt=false, delayed=false, slot=true } = {}) {
+  let t=0, actions=0, frames=0, idle=true;
+  const phone = {
+    checkIdle: async () => idle, foreground: async game => game.id === 'yumtopia' && idle,
+    capture: async () => Buffer.from([++frames]),
+  };
+  const run = () => welcome({ phone, active:()=>true, now:()=>t, sleep: async ms=>{t+=ms;},
+    reserve:async()=>slot, tap:async()=>{ actions++; return true; },
+    capture: async ready => {
+      if (!record) throw Error();
+      if (interrupt) idle = false;
+      t += delayed ? 5000 : 850;
+      await ready();
+    },
+    recognize: frame => match && frame[0] <= 2 ? 'kitchen-intro' : 'layout',
+  });
+  return {run,actions:()=>actions};
+}
+test('only one tap on a verified introduction with successful recorder startup',async()=>{
+  const ok=simulated();
+  assert.equal(await ok.run(),'changed-unverified');
+  assert.equal(ok.actions(),1);
+  for (const config of [{match:false},{record:false},{interrupt:true},{delayed:true},{slot:false}]) {
+    const bad=simulated(config);
+    await bad.run();
+    assert.equal(bad.actions(),0);
+  }
+});
+test('no publishing empty, incomplete or malformed video containers',()=>{
+  function box(id,len) {
+    const b=Buffer.alloc(len);
+    b.writeUInt32BE(len); b.write(id,4); return b;
+  }
+  const header=box('ftyp',24),index=box('moov',48),body=box('mdat',19000);
+  index.write('avc1',12);
+  const complete=Buffer.concat([header,body,index]);
+  assert.equal(movieOK(complete),true);
+  for(const data of [null,body,complete.subarray(0,-1),Buffer.concat([header,body]),Buffer.alloc(32000)]) {
+    assert.equal(movieOK(data),false);
+  }
+});

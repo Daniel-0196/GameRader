@@ -1,0 +1,151 @@
+// On-demand private recording for the reviewed, free Yumtopia welcome tutorial.
+// Kept outside the scheduled collector. No arbitrary input, paths or shell from users.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { privatePhone } from '../private-phone.mjs';
+import { kitchenStep } from '../kitchen-step.mjs';
+import { kitchenPrompt } from '../kitchen.mjs';
+import { games } from '../history.mjs';
+
+const run = promisify(execFile);
+const game = games.find(g => g.id === 'yumtopia');
+const only = '10.97.42.2';
+const size = 12 * 1024 * 1024;
+const hash = b => createHash('sha256').update(b).digest('hex');
+const need = ok => { if (!ok) throw Error('not confirmed'); };
+
+export function movieOK(data) {
+  if (!Buffer.isBuffer(data) || data.length < 16384 || data.length > size) return false;
+  const boxes = new Set();
+  let n = 0;
+  for (let i = 0; i < data.length;) {
+    if (i+8 > data.length || ++n > 64) return false;
+    const length = data.readUInt32BE(i);
+    const name = data.toString('latin1',i+4,i+8);
+    if (length < 8 || i+length > data.length || (!i && name !== 'ftyp')) return false;
+    if (name !== 'mdat' || length > 8192) boxes.add(name);
+    i += length;
+  }
+  return boxes.has('mdat') && boxes.has('moov') && data.includes(Buffer.from('avc1'));
+}
+
+const options = { cwd:'/', shell:false, encoding:'buffer', killSignal:'SIGKILL',
+  env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C'} };
+async function adb(args, timeout = 4500, maxBuffer = 4096) {
+  const route = await run('/usr/sbin/ip',['route','get',only],{...options,timeout:1500});
+  need(/^10\.97\.42\.2 dev grphone src 10\.97\.42\.1(?: uid \d+)?(?:\s+cache)?$/.test(route.stdout.toString().trim()));
+  const { stdout, stderr } = await run('/usr/bin/adb',['-s',only+':5555',...args],
+    {...options,timeout,maxBuffer});
+  need(!stderr.length);
+  return stdout;
+}
+
+async function inGame() {
+  const cmd = "dumpsys window | grep '^[[:space:]]*mCurrentFocus='";
+  const focus = (await adb(['shell',cmd])).toString().trim();
+  const m = /^mCurrentFocus=Window\{[a-fA-F0-9]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(focus);
+  need(m && m[1] === game.pkg && !/login|pay|purchase|billing|account|auth|webview|verify|consent/i.test(m[2]));
+}
+
+async function record(dir, name, active, onReady) {
+  const secs = name === 'pilot' ? 4 : 13;
+  const file = '/data/local/tmp/gr-' + randomUUID() + '.mp4';
+  const out = join(dir,name + '.mp4');
+  need(active() && !existsSync(out));
+  await inGame();
+  const cmd = 'umask 077; screenrecord --size 720x1280 --bit-rate 2400000 --time-limit ' + secs + ' ' + file;
+  let ended = false;
+  const writer = adb(['shell',cmd], (secs+12)*1000).then(b => !b.length, () => false)
+    .finally(() => { ended=true; });
+  try {
+    await wait(850);
+    need(!ended && active());
+    await inGame();
+    if (onReady) {
+      need(!ended && active());
+      await onReady();
+    }
+    while (!ended) {
+      await wait(650);
+      need(active());
+      await inGame();
+    }
+    need(await writer);
+    const data = await adb(['exec-out','cat',file], 35_000,size);
+    try {
+      need(active() && movieOK(data));
+      writeFileSync(out,data,{flag:'wx',mode:0o600});
+      console.log(name, 'mp4',data.length,hash(data));
+    } finally { data.fill(0); }
+  } finally {
+    await writer;
+    await adb(['shell','rm','-f',file]).catch(() => console.log('cleanup-incomplete'));
+  }
+}
+
+export async function welcome({ phone, active, reserve, capture, tap, recognize = kitchenPrompt, sleep, now }) {
+  let half = 0;
+  const step = kitchenStep({ phone, active, reserve, sleep, now,
+    recognize(frame) {
+      const result = recognize(frame);
+      console.log('scene', ++half, result);
+      return result;
+    },
+    enterKitchen: async fresh => {
+      let sent = false;
+      await capture(async () => {
+        need(!sent && active() && await phone.foreground(game) === true);
+        fresh();
+        sent = true;
+        need(await tap() === true);
+        console.log('kitchen input delivered');
+      });
+      return sent;
+    },
+  });
+  return step();
+}
+
+async function main(action) {
+  process.umask(0o077);
+  const env = process.env;
+  const dir = env.GR_CLIP_DIR;
+  const root = env.RADAR_DATA;
+  need(dir && root && statSync(dir).isDirectory() && (statSync(dir).mode & 0o077) === 0);
+  const end = Date.now()+155_000;
+  const active = () => existsSync(root) && !existsSync(join(root,'pause')) &&
+    !existsSync(join(dir,'pause')) && Date.now() < end;
+  const phone = privatePhone({active});
+  need(['pilot','kitchen','observe'].includes(action));
+  need(await phone.checkIdle() && await phone.foreground(game));
+  if (action === 'kitchen') {
+    const pilot = readFileSync(join(dir,'pilot.mp4'));
+    need(movieOK(pilot) && env.GR_REVIEWED_PILOT === hash(pilot));
+    pilot.fill(0);
+    const status = await welcome({phone,active,
+      reserve: async () => {
+        writeFileSync(join(dir,'enter.reserved'),'one-shot\n',{flag:'wx',mode:0o600});
+        return true;
+      },
+      capture: next => record(dir,'kitchen',active,next),
+      tap: async () => {
+        need(active());
+        const output = await adb(['shell','input','tap','612','1134']);
+        return !output.length;
+      },
+    });
+    console.log('result',status);
+    return;
+  }
+  const result = await kitchenStep({phone,active})();
+  console.log('probe',result);
+  if (action === 'pilot' && result === 'observed') await record(dir,'pilot',active);
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv[2]).catch(() => { console.log('clip stopped'); process.exitCode=1; });
+}
