@@ -1,0 +1,97 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import eds from '@alicloud/eds-aic20230930';
+import { games } from './history.mjs';
+import { takeScreenshot } from './phone.mjs';
+import { readScreen } from './vision.mjs';
+
+// Use a private snapshot of the catalog, never caller- or model-supplied text
+// in a command. Only the three opt-in titles are eligible.
+const targets = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].includes(g.id))
+  .map(g => [g.id, Object.freeze({ ...g })]));
+
+// Filter ON THE DEVICE. Only return a package name for a unique, focused
+// activity. Unexpected window formats, dialogs and sensitive activities fail closed.
+// This cannot classify views drawn within the game's own canvas.
+const foreground = String.raw`focus=$(dumpsys window | grep '^[[:space:]]*mCurrentFocus=')
+[ "$(printf '%s\n' "$focus" | wc -l)" -eq 1 ] && printf '%s\n' "$focus" |
+  sed -nE 's@^[[:space:]]*mCurrentFocus=Window[{][[:xdigit:]]+ u[0-9]+ ([[:alnum:]_.]+/[[:alnum:]_.$]+)[}][[:space:]]*$@\1@p' |
+  grep -Eiv 'login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview' |
+  cut -d/ -f1`;
+
+class SessionError extends Error {}
+
+/** Opens the declared launcher once. No taps, screen navigation or purchases. */
+export async function inspectGame(game, {
+  env = process.env, paused = () => false, client, wait = sleep,
+  capture = takeScreenshot, analyze = readScreen,
+} = {}) {
+  try {
+    const target = targets.get(game?.id);
+    const enabled = (env.RADAR_SCREEN_GAMES || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!target || game.pkg !== target.pkg || !/^[a-z0-9_.]+$/.test(target.pkg) ||
+        !enabled.includes(target.id) || enabled.some(id => !targets.has(id))) {
+      throw new SessionError('未启用此游戏的云手机巡检');
+    }
+    const { RADAR_ALI_KEY_ID: id, RADAR_ALI_KEY_SECRET: secret, RADAR_PHONE_ID: phone } = env;
+    if (!id?.trim() || !secret?.trim() || !/^acp-[a-zA-Z0-9-]{1,80}$/.test(phone)) {
+      throw new SessionError('云手机凭据或实例配置不完整');
+    }
+    const api = client ?? new eds.default({
+      accessKeyId: id.trim(), accessKeySecret: secret.trim(),
+      endpoint: 'eds-aic.cn-shanghai.aliyuncs.com', regionId: 'cn-shanghai',
+      connectTimeout: 4000, readTimeout: 8000,
+    });
+
+    function active() {
+      if (paused() !== false) throw new SessionError('已暂停云手机巡检');
+    }
+    async function step(run) {
+      active();
+      const result = await run();
+      active();
+      return result;
+    }
+    async function requireIdle() {
+      const { body } = await step(() => api.describeAndroidInstances(new eds.DescribeAndroidInstancesRequest({
+        bizRegionId: 'cn-hongkong', androidInstanceIds: [phone],
+      })));
+      const items = body?.instanceModel;
+      const device = items?.[0];
+      if (items?.length !== 1 || device?.androidInstanceId !== phone ||
+          (device.regionId && device.regionId !== 'cn-hongkong') ||
+          device.androidInstanceStatus !== 'RUNNING' || device.sessionStatus !== 'disConnect') {
+        throw new SessionError('设备忙或云手机会话无法确认');
+      }
+    }
+    async function runCommand(commandContent) {
+      const { body } = await step(() => api.runSyncCommand(new eds.RunSyncCommandRequest({
+        instanceIds: [phone], commandContent, contentEncoding: 'PlainText', waitTime: 3000,
+      })));
+      const result = body?.data?.[0];
+      if (body?.data?.length !== 1 || result?.instanceId !== phone ||
+          !/^success$/i.test(result.invocationStatus)) throw new SessionError('设备命令未确认成功');
+      return result.output?.trim() || '';
+    }
+    async function requireGame() {
+      await requireIdle();
+      if (await runCommand(foreground) !== target.pkg) throw new SessionError('无法确认游戏前台画面');
+    }
+
+    await requireIdle();
+    const start = await runCommand('am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + target.pkg);
+    if (/error|exception|failure|unable to resolve/i.test(start)) throw new SessionError('游戏未能正常启动');
+    await step(() => wait(30_000));
+    await requireGame();
+    const screenshotClient = {
+      createScreenshot: req => step(() => api.createScreenshot(req)),
+      describeTasks: req => step(() => api.describeTasks(req)),
+    };
+    const image = await step(() => capture({ env, client: screenshotClient }));
+    await requireGame();
+    return await step(() => analyze(target, image, { env }));
+  } catch (error) {
+    if (error instanceof SessionError) throw error;
+    // Neither OpenAPI diagnostics, signed URLs, nor model responses leave this module.
+    throw new SessionError('云手机巡检失败或画面无法确认');
+  }
+}

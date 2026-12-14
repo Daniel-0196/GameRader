@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!radar.mjs
+!history.mjs
+!phone.mjs
+!store.mjs
+!vision.mjs
+!dashboard.mjs
+!notify.mjs
+!session.mjs

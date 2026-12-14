@@ -1,0 +1,42 @@
+name: game-radar
+services:
+  radar:
+    build: .
+    env_file:
+      - path: ./.env
+        format: raw
+    environment:
+      RADAR_BIND: 0.0.0.0
+      RADAR_PORT: "8787"
+      RADAR_DATA: /var/lib/radar
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - radar-data:/var/lib/radar
+    user: node
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/healthz',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"
+      interval: 20s
+      timeout: 6s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  radar-data:

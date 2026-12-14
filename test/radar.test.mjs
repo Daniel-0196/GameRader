@@ -1,0 +1,77 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import { History } from '../history.mjs';
+import { handler, tick, settings } from '../radar.mjs';
+
+const env = {RADAR_DASHBOARD_TOKEN: 'a'.repeat(48)};
+const day = '2026-12-14';
+const row = {id:'1234',title:'Winter Pass',detail:'',start:'',end:'Ends on 12/18',url:''};
+const config = settings(env);
+const at = time => () => new Date(day + 'T' + time + ':00+08:00');
+
+test('invalid secrets or unintended cloud game settings prevent startup',()=>{
+  assert.throws(()=>settings({}));
+  assert.throws(()=>settings({...env,RADAR_SCREEN_GAMES:'royal'}));
+  assert.throws(()=>settings({...env,RADAR_SCREEN_GAMES:'seaside'}));
+  assert.equal(config.screen.size,0);
+});
+
+test('scheduler retries only failed games, sends once at 10 and never invokes unconfigured phone',async t=>{
+  const db = new History(':memory:');
+  t.after(()=>db.close());
+  const reads = [], sent = [];
+  const run = time => tick(db,config,{
+    env:{...env,RADAR_FEISHU_WEBHOOK:'stub'}, now:at(time),
+    get:async g=>{reads.push(g.id);if(reads.length===1)throw Error('private');return [row];},
+    inspect:async()=>assert.fail('phone disabled'),send:async text=>{sent.push(text);return true;},
+  });
+  await run('09:09');
+  assert.equal(reads.length,0);
+  await run('09:10');
+  await run('09:15');
+  assert.equal(reads.length,5);
+  assert.equal(db.report(day).entries.filter(e=>e.error).length,1);
+  await run('09:30');
+  await run('09:50');
+  assert.equal(reads.length,6);
+  assert.equal(sent.length,0);
+  await run('10:00');
+  await run('14:20');
+  assert.equal(sent.length,1);
+  assert.match(sent[0], /Winter Pass/);
+  assert.doesNotMatch(sent[0], /private/);
+  assert.equal(db.report(day).entries.length,5);
+});
+
+test('late launch supports independent store and authorized screenshot but does not send before configured',async t=>{
+  const db = new History(':memory:');
+  t.after(()=>db.close());
+  let captures=0;
+  const run = () => tick(db,{...config,screen:new Set(['flambe'])},{
+    env, now:at('16:50'),get:async()=>[row],
+    inspect:async g=>{captures++;assert.equal(g.id,'flambe');return [row];},
+  });
+  await run();
+  await run();
+  assert.equal(captures,1);
+  assert.equal(db.delivery(day),undefined);
+  assert.equal(db.report(day).entries.length,6);
+});
+
+test('dashboard HTTP handler requires authentication and only serves known dates',async t=>{
+  const db = new History(':memory:');
+  t.after(()=>db.close());
+  await tick(db,config,{env,now:at('11:00'),get:async()=>[row]});
+  const route = handler(db,config.token,at('11:00'));
+  function request(url,method='GET',auth=false){
+    const res = {setHeader(){},writeHead(status){this.status=status},end(text){this.text=text}};
+    const headers = auth ? {authorization:'Basic '+Buffer.from('radar:'+config.token).toString('base64')} : {};
+    route({method,url,headers},res);
+    return res;
+  }
+  assert.equal(request('/healthz').status,200);
+  assert.equal(request('/').status,401);
+  assert.equal(request('/','POST',true).status,405);
+  assert.equal(request('/?day=2026-12-12','GET',true).status,404);
+  assert.match(request('/?day='+day,'GET',true).text,/Winter Pass/);
+});
