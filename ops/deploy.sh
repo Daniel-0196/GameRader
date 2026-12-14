@@ -7,7 +7,7 @@ if [[ $# -ne 1 || ! $1 =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9
 fi
 cd "$(dirname "$0")/.."
 files=(Dockerfile .dockerignore compose.yaml package.json package-lock.json
-       radar.mjs history.mjs phone.mjs store.mjs vision.mjs dashboard.mjs notify.mjs session.mjs)
+       radar.mjs history.mjs phone.mjs store.mjs vision.mjs dashboard.mjs notify.mjs session.mjs play.mjs)
 for file in "${files[@]}"; do
   if [[ ! -f $file || -L $file ]]; then
     echo "Missing or linked deployment file: $file" >&2

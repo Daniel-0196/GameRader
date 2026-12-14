@@ -64,7 +64,7 @@ function datePicker(days, day) {
     <select name="day" id="day">${options.join('')}</select><button>查看</button></form>`;
 }
 
-export function renderDashboard({ days = [], report }) {
+export function renderDashboard({ days = [], report, exportEvidence = false }) {
   const { day = '', country, entries = [] } = report ?? {};
   const market = typeof country === 'string' && /^[A-Z]{2}$/.test(country) ? country : '';
   const games = new Map(entries.map(e => [e.game.id, e.game.name]));
@@ -93,7 +93,8 @@ ${entries.length ? `<dl aria-label="当日全部游戏统计">${metrics}</dl>
 <p class="note">上方统计涵盖全部游戏，按来源分别计算，首次记录不计入新增。本次未见仅表示这次未观察到该活动，无法确认是否已结束。</p>
 <div class="filters" role="group" aria-label="筛选游戏">${filters}<section>${cards}</section></div>`
     : '<p class="blank">当天暂无采集记录，可切换历史日期查看。</p>'}
-<footer>采集时间使用北京时间。活动日期与倒计时保留来源在采集时的显示，实际排期可能随地区、账号或版本变化。</footer>
+<footer>采集时间使用北京时间。活动日期与倒计时保留来源在采集时的显示，实际排期可能随地区、账号或版本变化。
+${exportEvidence ? `<a href="/play-evidence.json?day=${encodeURIComponent(day)}" download>下载 play-cli 实机观察摘要</a>` : ''}</footer>
 </main></body></html>`;
 }
 

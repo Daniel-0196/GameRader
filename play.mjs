@@ -1,0 +1,283 @@
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { clock } from './history.mjs';
+
+// Offline evidence only. Never deserialize executable plans, paths or screenshots.
+const schema = 'play-evidence/v1';
+const intents = ['observe', 'dismissPopups', 'routeTo', 'mergeBestPair', 'tapGenerator', 'submitReadyOrder', 'other'];
+const games = ['yumtopia', 'flambe', 'seaside'];
+const outcomes = ['confirmed', 'partial', 'failed', 'blocked', 'unknown', 'skipped'];
+const sensitive = /login|sign[ -]?in|password|account|credential|payment|paywall|purchase|checkout|buy|recharge|billing|wallet|verifycode|充值|支付|付款|购买|账号|密码|登录|验证码/i;
+const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+function check(cond) {
+  if (!cond) throw Error('无法验证样本格式或两次验收不匹配');
+}
+
+function classify(s) {
+  const label = typeof s.label === 'string' ? s.label : '';
+  if (Object.hasOwn(s, 'merges')) return 'mergeBestPair';
+  if (s.generator) return 'tapGenerator';
+  if (s.order) return 'submitReadyOrder';
+  if (s.route) return 'routeTo';
+  if (s.ui || s.action?.type === 'uiSnapshot') return 'observe';
+  if (label === '安全清理弹窗') return 'dismissPopups';
+  if (label === '语义界面快照') return 'observe';
+  const type = s.action?.type ?? label.split('(')[0];
+  return intents.includes(type) ? type : 'other';
+}
+
+function labStep(s) {
+  check(record(s));
+  const intent = classify(s);
+  const step = result => ({ intent, result });
+  // A delivered touch, permissive PASS, or missing postcondition is insufficient.
+  const targets = [s.label, s.action?.type, s.action?.target, s.route?.target, s.route?.resolvedTarget,
+    s.receivedBy, s.ui?.screen, s.ui?.window, ...(Array.isArray(s.ui?.activeWindows) ? s.ui.activeWindows : []),
+    ...(Array.isArray(s.route?.hops) ? s.route.hops.map(h => h?.target) : [])];
+  if (s.blockedBy || s.status === 'blocked' || targets.some(t =>
+    typeof t === 'string' && sensitive.test(t.normalize('NFKC')))) return step('blocked');
+  if (s.status === 'unknown') return step('unknown');
+  if (s.status === 'partial') return step('partial');
+  if (s.ok === false || s.error || s.status === 'failed') return step('failed');
+  if (s.status === 'none') return step('skipped');
+  const expected = intent === 'observe' ? 'uiSnapshot' : intent;
+  if (s.ok !== true || s.action?.expression || (s.action && s.action.type !== expected)) return step('unknown');
+  if (intent === 'observe' && s.ui?.ok === true) return step('confirmed');
+  if (s.status !== 'confirmed') return step('unknown');
+  switch (intent) {
+    case 'mergeBestPair':
+      if (Array.isArray(s.merges) && s.merges.length > 0 && s.merges.every(m => m?.confirmed === true)
+          && s.merges.length === s.confirmed && s.confirmed === s.executed) {
+        return step(s.requested === s.executed ? 'confirmed' : 'partial');
+      }
+      break;
+    case 'tapGenerator':
+      if (Number.isSafeInteger(s.requested) && s.requested > 0 && s.executed === s.requested &&
+          Number.isSafeInteger(s.confirmed) && s.generator?.spawnedCount === s.confirmed && s.confirmed > 0) {
+        return step(s.confirmed >= s.requested ? 'confirmed' : 'partial');
+      }
+      break;
+    case 'submitReadyOrder':
+      if (s.order?.submitted === true && s.order.afterReadable === true &&
+          s.order.orderStillPresent === false) return step('confirmed');
+      break;
+    case 'routeTo':
+      if (Array.isArray(s.route?.hops) && s.route.hops.length > 0) {
+        const last = s.route.hops.at(-1);
+        const reached = [s.route.target, s.route.resolvedTarget].some(t =>
+          typeof t === 'string' && t && (t === last?.landedScreen || t === last?.landedWindow));
+        if (reached) return step('confirmed');
+      }
+      break;
+    case 'dismissPopups':
+      if (s.popupRecovered === true && Array.isArray(s.dismissedPopups) &&
+          s.dismissedPopups.length) return step('confirmed');
+  }
+  return step('unknown');
+}
+
+function countResults(steps, field = 'result') {
+  return Object.fromEntries(outcomes.map(k => [k, steps.filter(s => s[field] === k).length]));
+}
+
+function evidence(source, verdict, steps) {
+  return { schema, source, verdict, steps, metrics: countResults(steps) };
+}
+
+// Autonomous reports have low-level inputs and deltas, not high-level skill proofs.
+// Keep a separate vocabulary so a cell drag can never count as a successful merge.
+const autoIntents = new Map([
+  ['tapCell', 'cellTap'], ['dragCell', 'cellDrag'], ['submitOrder', 'orderProgress'],
+  ['closeTopWindow', 'overlay'], ['resolveTopOverlay', 'overlay'],
+  ['advanceGuideOnce', 'guide'], ['takeFromChannel', 'collect'],
+  ['tapNode', 'navigation'], ['tapScreen', 'screenInput'], ['dragControls', 'controlDrag'],
+  ['wait', 'wait'],
+]);
+const checks = new Map([
+  ['cellTap', 'verifySpawnCount'], ['cellDrag', 'verifyConsumptionAndUpgrade'],
+  ['orderProgress', 'verifyOrderRemoval'], ['overlay', 'verifyOverlayCleared'],
+  ['guide', 'verifyGuideAdvance'], ['collect', 'verifyInventoryGain'],
+  ['navigation', 'verifyDestination'], ['screenInput', 'replaceWithSemanticProbe'],
+  ['controlDrag', 'verifyControlEffect'], ['other', 'classifyUnknownInput'],
+]);
+
+const positive = n => Number.isSafeInteger(n) && n > 0;
+function autoStep(s, i) {
+  check(s?.step === i + 1 && typeof s.action?.type === 'string' && typeof s.ok === 'boolean');
+  const a = s.action, e = s.evidence || {};
+  const intent = autoIntents.get(a.type) || 'other';
+  const framework = outcomes.includes(s.status) ? s.status : 'unknown';
+  const risky = [a.type, a.target, a.controlId, a.fromControlId, a.toControlId].some(t =>
+    typeof t === 'string' && sensitive.test(t.normalize('NFKC'))) ||
+    ['diamond', 'speedUpCoupon'].some(k => Number.isFinite(e.resourceDelta?.[k]) && e.resourceDelta[k] < 0);
+  const effect = positive(e.progressDelta?.completedDayDelta) ? 'day' :
+    positive(e.progressDelta?.ordersDelta) ? 'orders' :
+      positive(e.boardRevisionDelta) ? 'board' :
+        e.screenChanged === true || e.windowChanged === true ? 'ui' : 'unproven';
+  let result = 'unknown';
+  if (risky || framework === 'blocked') result = 'blocked';
+  else if (!s.ok || framework === 'failed') result = 'failed';
+  else if (intent === 'wait') result = 'skipped';
+  else if (framework === 'partial') result = 'partial';
+  else if (framework === 'confirmed' && intent === 'orderProgress' &&
+      (effect === 'orders' || effect === 'day')) result = 'confirmed';
+  return { intent, framework, effect, result };
+}
+
+function fromAutonomous(report) {
+  check(report.trace.length <= 2000 && report.trace.length === report.stepsExecuted &&
+    typeof report.goalReached === 'boolean' && typeof report.ok === 'boolean');
+  const steps = report.trace.map(autoStep);
+  const target = report.goal?.targetDay;
+  const verified = report.goal?.type === 'reach_day' && positive(target) &&
+    Number.isSafeInteger(report.completedDay) && report.completedDay >= target &&
+    report.finalProgress?.completedDay === report.completedDay;
+  const verdict = !report.ok || !report.goalReached ? 'FAIL' : verified && steps.length ? 'PASS' : 'INCONCLUSIVE';
+  return { ...evidence('lab', verdict, steps), mode: 'autonomous' };
+}
+
+// Review explicit failures before requests for stronger instrumentation.
+// Never replay an input or treat a wait as a skill, even if progress arrives while idle.
+export function coach(report) {
+  const sample = Array.isArray(report?.trace) ? fromAutonomous(report) : checkedTrace(report);
+  check(sample.mode === 'autonomous');
+  const { steps, verdict, metrics } = sample;
+  const active = steps.filter(s => s.intent !== 'wait');
+  const priorities = [];
+  for (const [intent, retest] of checks) {
+    const group = active.filter(s => s.intent === intent);
+    const { blocked, failed, partial, unknown } = countResults(group);
+    if (blocked + failed + partial + unknown) priorities.push({ intent, attempts: group.length,
+      blocked, failed, partial, unknown, retest });
+  }
+  const issues = p => p.blocked + p.failed + p.partial;
+  priorities.sort((a, b) => issues(b) - issues(a) || b.blocked - a.blocked || b.unknown - a.unknown);
+  return { verdict, total: steps.length, waits: steps.length - active.length, active: active.length,
+    framework: countResults(steps, 'framework'), outcomes: metrics,
+    additionalBlocks: steps.filter(s => s.result === 'blocked' && s.framework !== 'blocked').length,
+    effects: Object.fromEntries(['day','orders','board','ui','unproven'].map(k =>
+      [k, active.filter(s => s.effect === k).length])),
+    priorities };
+}
+
+export function fromPlay(report) {
+  if (Array.isArray(report?.trace) && !Array.isArray(report.steps)) return fromAutonomous(report);
+  check(report?.schemaVersion === 1 && Array.isArray(report.steps) && report.steps.length <= 2000 &&
+    ['PASS', 'FAIL', 'INCONCLUSIVE'].includes(report.verdict));
+  const steps = report.steps.map(labStep);
+  const failed = report.verdict === 'FAIL' || report.ok === false || report.diagnostics?.errors?.length ||
+    steps.some(s => s.result === 'failed' || s.result === 'blocked');
+  return evidence('lab', failed ? 'FAIL' : report.ok === true && steps.length ? report.verdict : 'INCONCLUSIVE', steps);
+}
+
+export function fromRadar(report) {
+  check(Array.isArray(report?.entries));
+  const steps = [];
+  for (const game of games) {
+    const matches = report.entries.filter(e => e?.source === 'screen' && e.game?.id === game);
+    check(matches.length <= 1);
+    if (!matches.length) continue;
+    const { error, events } = matches[0];
+    const verified = !error && Array.isArray(events) && events.length > 0 && events.length <= 12 &&
+      events.every(e => typeof e?.id === 'string' && /^screen-[a-f0-9]{24}$/.test(e.id) &&
+        typeof e.title === 'string' && e.title.trim() && !sensitive.test(e.title.normalize('NFKC')));
+    steps.push({ game, intent: 'observe', result: verified ? 'confirmed' : 'blocked' });
+  }
+  return evidence('radar', !steps.length ? 'INCONCLUSIVE' :
+    steps.every(s => s.result === 'confirmed') ? 'PASS' : 'FAIL', steps);
+}
+
+// Rebuild the allowlist at the file boundary. Never trust a claimed total.
+function checkedTrace(trace) {
+  check(trace?.schema === schema && ['lab', 'radar'].includes(trace.source) &&
+    ['PASS', 'FAIL', 'INCONCLUSIVE'].includes(trace.verdict) &&
+    Array.isArray(trace.steps) && trace.steps.length <= 2000);
+  const automatic = trace.source === 'lab' && trace.mode === 'autonomous';
+  const steps = trace.steps.map(s => {
+    if (automatic) {
+      check((checks.has(s?.intent) || s?.intent === 'wait') && outcomes.includes(s.result) &&
+        outcomes.includes(s.framework) && ['day','orders','board','ui','unproven'].includes(s.effect));
+      if (s.result === 'confirmed') check(s.intent === 'orderProgress' &&
+        s.framework === 'confirmed' && ['day','orders'].includes(s.effect));
+      return { intent: s.intent, result: s.result, framework: s.framework, effect: s.effect };
+    }
+    check(intents.includes(s?.intent) && outcomes.includes(s.result));
+    if (trace.source === 'lab') return { intent: s.intent, result: s.result };
+    check(s.intent === 'observe' && games.includes(s.game) && ['confirmed', 'blocked'].includes(s.result));
+    return { game: s.game, intent: 'observe', result: s.result };
+  });
+  if (trace.source === 'radar') check(new Set(steps.map(s => s.game)).size === steps.length);
+  const clean = evidence(trace.source, trace.verdict, steps);
+  return automatic ? { ...clean, mode: 'autonomous' } : clean;
+}
+
+export function compare(before, after) {
+  const a = checkedTrace(before), b = checkedTrace(after);
+  check(a.source === b.source && a.mode === b.mode && a.steps.length === b.steps.length &&
+    a.steps.some(s => !['other', 'wait'].includes(s.intent)));
+  const changes = [];
+  for (const [i, step] of a.steps.entries()) {
+    const next = b.steps[i];
+    check(step.intent === next.intent && step.game === next.game);
+    if (step.result !== next.result) changes.push({ step: i + 1, intent: step.intent,
+      ...(step.game ? { game: step.game } : {}), before: step.result, after: next.result });
+  }
+  const regressed = (a.verdict === 'PASS' && b.verdict !== 'PASS') ||
+    (a.verdict !== 'FAIL' && b.verdict === 'FAIL') ||
+    changes.some(c => c.before === 'confirmed' || c.after === 'failed' || c.after === 'blocked');
+  return { source: a.source, regressed, before: a.verdict, after: b.verdict,
+    confirmedDelta: b.metrics.confirmed - a.metrics.confirmed, changes };
+}
+
+// A cross-environment review queue, never a shared success rate or a list of commands.
+export function review(lab, radar) {
+  const a = checkedTrace(lab), b = checkedTrace(radar);
+  check(a.source === 'lab' && b.source === 'radar');
+  const gaps = new Set();
+  const cloudReady = b.steps.length > 0 && b.verdict === 'PASS' && b.metrics.confirmed === b.steps.length;
+  if (!cloudReady || !a.steps.some(s => s.intent === 'observe' && s.result === 'confirmed')) gaps.add('observe');
+  for (const s of a.steps) if (!['other', 'wait'].includes(s.intent) && s.result !== 'confirmed') gaps.add(s.intent);
+  return { cloudReady, labVerdict: a.verdict, cloudVerdict: b.verdict, review: [...gaps],
+    unclassified: a.steps.filter(s => s.intent === 'other').length };
+}
+
+function readTrace(path) {
+  const file = statSync(path);
+  check(file.isFile() && file.size <= 8 * 1024 * 1024);
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function readRadar(day = clock().day) {
+  check(/^\d{4}-\d{2}-\d{2}$/.test(day));
+  const db = new DatabaseSync(join(process.env.RADAR_DATA || './data', 'radar.sqlite'), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT game,error,payload FROM observations WHERE source='screen' AND day=? AND market=?")
+      .all(day, process.env.RADAR_COUNTRY || 'US');
+    return fromRadar({ entries: rows.map(row => ({ source: 'screen', game: { id: row.game },
+      error: row.error, events: JSON.parse(row.payload) })) });
+  } finally {
+    db.close();
+  }
+}
+
+function main([op, ...args]) {
+  if (op === 'coach' && args.length === 1) return coach(readTrace(args[0]));
+  if (op === 'lab' && args.length === 1) return fromPlay(readTrace(args[0]));
+  if (op === 'radar' && args.length <= 1) return readRadar(...args);
+  if (op === 'compare' && args.length === 2) return compare(...args.map(readTrace));
+  if (op === 'review' && args.length === 2) return review(...args.map(readTrace));
+  throw Error();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const output = main(process.argv.slice(2));
+    console.log(JSON.stringify(output, null, 2));
+    if (output.regressed) process.exitCode = 1;
+  } catch {
+    console.error('无法读取或匹配样本。请核对来源、日期、步骤顺序及 docs/play.md 中的用法。');
+    process.exitCode = 2;
+  }
+}

@@ -74,6 +74,18 @@ test('dashboard HTTP handler requires authentication and only serves known dates
   assert.equal(request('/','POST',true).status,405);
   assert.equal(request('/?day=2026-12-12','GET',true).status,404);
   assert.match(request('/?day='+day,'GET',true).text,/Winter Pass/);
+  assert.match(request('/','GET',true).text,/play-evidence\.json/);
+  const path='/play-evidence.json';
+  assert.equal(request(path).status,401);
+  assert.equal(request(path+'?day=1999-10-01','GET',true).status,404);
+  const before=JSON.parse(request(path,'GET',true).text);
+  assert.equal(before.verdict,'INCONCLUSIVE');
+  assert.deepEqual(before.steps,[]);
+  db.record({id:'flambe'},'screen',at('11:00')(),[{...row,id:'screen-'+'a'.repeat(24)}]);
+  const result=request(path+'?day='+day,'GET',true);
+  assert.equal(result.status,200);
+  assert.deepEqual(JSON.parse(result.text).steps,[{game:'flambe',intent:'observe',result:'confirmed'}]);
+  assert.doesNotMatch(result.text,/Winter Pass|screen-|http|RADAR|token/);
 });
 
 test('late first webhook activation posts exactly one linked card from the saved report', async t => {

@@ -7,6 +7,7 @@ import { games, clock, History } from './history.mjs';
 import { collectStore } from './store.mjs';
 import { formatBrief, sendBrief } from './notify.mjs';
 import { renderDashboard } from './dashboard.mjs';
+import { fromRadar } from './play.mjs';
 
 const required = ['RADAR_ALI_KEY_ID', 'RADAR_ALI_KEY_SECRET', 'RADAR_PHONE_ID',
   'RADAR_VISION_URL', 'RADAR_VISION_KEY', 'RADAR_VISION_MODEL'];
@@ -101,13 +102,18 @@ export function handler(db, token, now = () => new Date()) {
       return end(401);
     }
     const url = URL.parse(req.url, 'http://localhost');
-    if (url?.pathname !== '/') return end(404);
+    if (!url || !['/', '/play-evidence.json'].includes(url.pathname)) return end(404);
     try {
       const today = clock(now()).day;
       const days = [...new Set([today,...db.days()])];
       const day = url.searchParams.get('day') || today;
       if (!days.includes(day)) return end(404,'没有这个日期的记录');
-      return end(200,renderDashboard({days,report:db.report(day)}),'text/html');
+      const report = db.report(day);
+      if (url.pathname === '/play-evidence.json') {
+        res.setHeader('Content-Disposition','attachment; filename="radar-'+day+'.json"');
+        return end(200, JSON.stringify(fromRadar(report)), 'application/json');
+      }
+      return end(200,renderDashboard({days,report,exportEvidence:true}),'text/html');
     } catch {
       return end(500,'无法读取日报');
     }

@@ -34,6 +34,21 @@ curl --fail http://127.0.0.1:8787/healthz
 
 健康检查验证 HTTP 服务。采集结果与时间在看板查看。未启用实机或飞书时，公开采集和查询照常工作。单独使用 `node ops/preflight.mjs` 可在管理员授权的环境中检查当前阿里云身份和香港资源查询权限。该脚本只读，使用标准阿里云环境变量，查询成功不代表有购买权限。该脚本不会打包到服务器。
 
+## 与 GameLab 和 play-cli 联动
+
+在已登录的历史看板中选一天，使用页尾的「下载 play-cli 实机观察摘要」导出脱敏 JSON，可与本地验收结果一起复核。也可以直接读取服务器上的 SQLite。仅有商店活动时，导出结果会显示 INCONCLUSIVE。操作建议和回归对比见 [play-cli 联动指南](docs/play.md)。原始报告留在测试环境，云端不会自动获取团队内部数据。
+
+### 独立 systemd 部署的日常管理
+
+已按 systemd 方式部署的实例使用 `/opt/game-radar` 作为程序目录，Node.js 位于该目录的 runtime/bin，数据由 systemd 管理。服务监听 127.0.0.1，使用 SSH 隧道查看。配置文件位于 /etc/game-radar.env，仅允许管理员读取。不要把它粘贴到命令助手、群聊或版本库。更改配置后重启服务，观察状态和当天的投递记录。不要同时启动第二个 Compose 实例。
+
+```sh
+systemctl is-active game-radar
+curl --fail http://127.0.0.1:8787/healthz
+cd /opt/game-radar
+RADAR_DATA=/var/lib/game-radar ./runtime/bin/node play.mjs radar
+```
+
 ## 飞书配置
 
 仅设置团队指定的竞品日报群自定义机器人 `RADAR_FEISHU_WEBHOOK`，若开启签名校验，还需设置 `RADAR_FEISHU_SECRET`。可将机器人的关键词设为「竞品活动日报」。使用独立的机器人，不复用发版或玩家反馈群。更换凭据后重建容器。切勿提交真实配置文件。
