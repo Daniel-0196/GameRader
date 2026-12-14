@@ -47,12 +47,20 @@ export function distances(image,{gesture,reference}) {
   const avg=(a,b)=>Math.round(100*delta.slice(a,b).reduce((s,x)=>s+x,0)/(b-a));
   return [avg(0,192),avg(192,256),avg(256,320)];
 }
-export function verify(image,profile,scan=localPrompts) {
+export function assess(image,profile,scan=localPrompts) {
   const [board,from,to]=distances(image,profile);
   const hints=scan(image);
   const blocked=['loading','hold'].some(tag=>hints.includes(tag));
   console.log('review',board,from,to,blocked?'hold':'clear');
-  return !blocked && board<=45 && from<=65 && to<=65;
+  if (blocked || board>45) return 'stop';
+  if (from<=65 && to<=65) return 'match';
+  // Live review of the second bag tutorial established a moving hint over
+  // the destination. Only wait on this exact step. Never act on this frame.
+  if (profile.gesture==='pair-2434' && from<=65 && to>65 && to<=125) return 'moving';
+  return 'stop';
+}
+export function verify(image,profile,scan=localPrompts) {
+  return assess(image,profile,scan)==='match';
 }
 async function main([name,gesture,previous,checksum,reference]) {
   process.umask(0o077);
@@ -67,7 +75,7 @@ async function main([name,gesture,previous,checksum,reference]) {
   const active=()=>existsSync(root)&&!existsSync(join(root,'pause'))&&!existsSync(join(dir,'pause'))&&Date.now()<stop;
   if (!active() || existsSync(join(dir,name+'.reserved'))) throw Error();
   const phone=privatePhone({active});
-  await guidedRecording({phone,dir,active,profile:{name,gesture,reference},verify});
+  await guidedRecording({phone,dir,active,profile:{name,gesture,reference},assess});
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).catch(()=>{ console.log('guide stopped'); process.exitCode=1; });

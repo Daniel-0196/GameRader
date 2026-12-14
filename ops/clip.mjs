@@ -75,7 +75,7 @@ async function record(dir, name, active, onReady) {
     await inGame();
     if (onReady) {
       need(!ended && active());
-      await onReady();
+      await onReady(() => !ended && active());
     }
     while (!ended) {
       await wait(650);
@@ -156,10 +156,20 @@ async function main(action) {
 
 // A supervised run uses the same pinned phone, recorder and binary-safe transfer.
 // The operator can select only a visible dialog or two adjacent interior cells.
-export async function guidedRecording({ phone, dir, active, profile, verify }) {
+export async function waitForMatch(sample, pause = wait) {
+  for (let i = 0; i < 4; i++) {
+    const { state, at } = await sample();
+    if (state === 'match') return at;
+    need(state === 'moving' && i < 3);
+    await pause(230);
+  }
+  throw Error();
+}
+
+export async function guidedRecording({ phone, dir, active, profile, assess }) {
   const { name, gesture } = profile;
   need(/^(guide|merge)[1-9]$/.test(name));
-  need(gesture && typeof verify === 'function');
+  need(gesture && typeof assess === 'function');
   const args = guideInput(gesture);
   need(args && name.startsWith(args[0] === 'tap' ? 'guide' : 'merge'));
   const observed = async () => {
@@ -167,15 +177,15 @@ export async function guidedRecording({ phone, dir, active, profile, verify }) {
     const frame = await phone.capture(game);
     const at = performance.now();
     try {
-      need(verify(frame,profile) === true);
+      const state = assess(frame,profile);
       need(active() && await phone.foreground(game) === true);
-      return at;
+      return { state, at };
     } finally { frame.fill(0); }
   };
-  const start = await observed();
-  await record(dir,name,active,async () => {
-    const last = await observed();
-    need(last - start >= 400 && last - start < 9000 && performance.now() - last < 3000 && active());
+  const start = await waitForMatch(observed);
+  await record(dir,name,active,async recording => {
+    const last = await waitForMatch(observed);
+    need(last - start >= 400 && last - start < 9000 && performance.now() - last < 3000 && recording());
     writeFileSync(join(dir, name + '.reserved'),'one-shot\n',{flag:'wx',mode:0o600});
     need(!((await adb(['shell','input',...args])).length));
     console.log(name, 'input delivered');

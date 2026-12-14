@@ -1,6 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import { welcome, movieOK, guideInput } from '../ops/clip.mjs';
+import { welcome, movieOK, guideInput, waitForMatch } from '../ops/clip.mjs';
+
+test('wait for a fresh clear frame, immediately stop on a guard, bound sampling',async()=>{
+  const samples=['moving','match','stop','match'];
+  const noWait=async()=>{};
+  const sample=async()=>({state:samples.shift(),at:samples.length});
+  assert.equal(await waitForMatch(sample,noWait),2);
+  await assert.rejects(waitForMatch(sample,noWait));
+  assert.deepEqual(samples,['match']);
+  let calls=0;
+  await assert.rejects(waitForMatch(async()=>({state:'moving',at:++calls}),noWait));
+  assert.equal(calls,4);
+});
 
 test('only fixed dialog and adjacent inside-board moves can be recorded',()=>{
   assert.deepEqual(guideInput('continue'),['tap','551','756']);
