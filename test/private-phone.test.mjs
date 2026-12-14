@@ -54,7 +54,7 @@ function setup(data = {}) {
     calls.push({kind,file,args,options});
     const value = values[kind];
     const stdout = typeof value === 'function' ? value(calls.filter(c=>c.kind === kind).length,env) : value;
-    return {stdout: Buffer.from(stdout), stderr: Buffer.from(data.stderr || '')};
+    return {stdout: Buffer.from(stdout), stderr: Buffer.from(data.stderr || (kind === 'start' ? data.launchStderr : '') || '')};
   }});
   return {adapter,calls};
 }
@@ -122,6 +122,20 @@ test('only three catalog packages can be opened from approved idle games or the 
   }
   for (const failed of ['', 'Success', start.replace(game.pkg,'other'), start + '\nError: Activity not started']) {
     await assert.rejects(setup({start:failed}).adapter.launch(game),denied);
+  }
+});
+
+test('Android task-reuse notices only apply to verified launches, never other commands', async () => {
+  for (const notice of [
+    'Warning: Activity not started, its current task has been brought to the front',
+    'Warning: Activity not started, intent has been delivered to currently running top-most instance.',
+  ]) {
+    assert.equal(await setup({launchStderr: notice + '\n'}).adapter.launch(game),true);
+    assert.equal(await setup({start: start + '\n' + notice}).adapter.launch(game),true);
+    for (const data of [{launchStderr:notice+'\nError: unexpected'}, {launchStderr:notice,start:''},
+      {stderr:notice}, {launchStderr:notice,start:start.replace(game.pkg,'wrong')}, {start:start+'\nWarning: ambiguous'}]) {
+      await assert.rejects(setup(data).adapter.launch(game),denied);
+    }
   }
 });
 

@@ -13,6 +13,10 @@ const packages = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].inc
 const safeBeforeLaunch = new Set([...packages.values(), 'com.android.launcher3', 'com.android.launcher']);
 const sensitive = /login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview/i;
 const launcher = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
+const existingActivity = new Set([
+  'Warning: Activity not started, its current task has been brought to the front',
+  'Warning: Activity not started, intent has been delivered to currently running top-most instance.',
+]);
 
 function ensure(value) {
   if (!value) throw Error();
@@ -87,14 +91,17 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
     ensure(env.RADAR_PRIVATE_WINDOW === 'unattended' && typeof digest === 'string' &&
       /^[a-f0-9]{64}$/.test(digest) && digest === env.RADAR_DEVICE_SHA256);
   }
-  async function run(file, args, maxBuffer, timeout) {
+  async function run(file, args, maxBuffer, timeout, isLaunch = false) {
     allowed();
     const { stdout, stderr } = await execFile(file, args, {
       encoding: 'buffer', timeout, maxBuffer, killSignal: 'SIGKILL', shell: false, cwd: '/',
       env: { LANG: 'C', PATH: '/usr/bin:/bin', HOME: '/nonexistent' },
     });
     allowed();
-    ensure(!stderr?.length && Buffer.isBuffer(stdout) && stdout.length <= maxBuffer);
+    // Android 12 am start emits these exact notices on stderr for an existing
+    // task. Still require the component receipt and foreground around capture.
+    if (stderr?.length) ensure(isLaunch && existingActivity.has(stderr.toString('utf8').trim()));
+    ensure(Buffer.isBuffer(stdout) && stdout.length <= maxBuffer);
     return stdout;
   }
   async function checkRoute() {
@@ -157,7 +164,10 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
           "case \"${a#*/}\" in ''|*[!A-Za-z0-9_.$]*) exit 1;; esac",
           'am start ' + launcher + ' -n "$a"',
         ].join('\n');
-        const started = await adb(['shell', cmd]);
+        await checkRoute();
+        const response = await run('/usr/bin/adb', ['-s', serial, 'shell', cmd], 4096, 5000, true);
+        const [started, ...notices] = response.toString('utf8').trim().split(/\r?\n/);
+        ensure(!notices.length || (notices.length === 1 && existingActivity.has(notices[0])));
         ensure(started.startsWith('Starting: Intent {') && started.includes(' cmp=' + pkg + '/') &&
           !/error|exception|failure|unable to resolve/i.test(started));
         return true;
