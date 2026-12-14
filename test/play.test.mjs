@@ -217,7 +217,7 @@ test('device checklists cover the catalog, redact extras and never become confir
 
 test('manual stage guidance requires verified Play metadata except for unavailable and untested', () => {
   const checks = { loading: 'recheckLoading', resources: 'downloadResources', consent: 'manualConsent', login: 'manualSignIn',
-    tutorial: 'manualTutorial', home: 'locateEvents', events: 'verifyEvents' };
+    intro: 'checkTutorial', tutorial: 'manualTutorial', home: 'locateEvents', events: 'verifyEvents' };
   for (const [stage, next] of Object.entries(checks)) {
     const row = { ...installed, stage };
     assert.equal(fromDevice(device([row])).apps[0].nextCheck, next);

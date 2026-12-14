@@ -1,6 +1,6 @@
 # GameRadar 竞品活动日报
 
-服务运行在独立 Linux 主机。默认每天观察美区 Google Play 公开活动，保存 SQLite 历史，通过只读网页查询。可选接入香港无影云手机、兼容 Chat Completions 的视觉模型和飞书群机器人。电脑关机不会影响已部署的云服务。
+服务运行在独立 Linux 主机。默认每天观察美区 Google Play 公开活动，保存 SQLite 历史，通过只读网页查询。可选接入飞书群机器人。香港无影云手机接口、服务器离线 OCR 和百炼香港 Qwen3-VL-Plus 需要另行配置。电脑关机不会影响已部署的云服务。
 
 | 游戏 | 代号 | Android 包名 |
 |---|---|---|
@@ -59,8 +59,9 @@ RADAR_DATA=/var/lib/game-radar ./runtime/bin/node play.mjs radar
 
 先在无影控制台手工验证香港设备是否能安装目标游戏，测试账号进度在重启后是否保留。每款游戏分别确认服务条款及自动化授权。使用研究专用账号，人工完成登录、购买与存档恢复。请勿在自动采集设备上保存支付凭据。
 
-- 独立配置专用 RAM 身份及单台设备的 `RADAR_ALI_KEY_ID`、`RADAR_ALI_KEY_SECRET`、`RADAR_PHONE_ID`。所需接口包括 [DescribeAndroidInstances](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-describeandroidinstances)、[RunSyncCommand](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-overview)、[CreateScreenshot](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-createscreenshot) 和 DescribeTasks。核对控制台实际支持的最小授权范围。远程命令权限较强，应将设备、账号与生产资源隔离。应用不会自动申请权限。
-- 填写模型的 `RADAR_VISION_URL`（完整 HTTPS 地址，路径以 /chat/completions 结束）、`RADAR_VISION_KEY`、`RADAR_VISION_MODEL`。仅在确认有权将画面传至该供应商后开启。无影截图存到香港默认私有 OSS 桶，应配置访问限制和合理的过期清理周期。应用不在本地数据库留存原图。
+- 先核实 [DescribeAndroidInstances](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-describeandroidinstances)、[RunSyncCommand](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-runsynccommand)、[CreateScreenshot](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-createscreenshot) 和 [DescribeTasks](https://help.aliyun.com/zh/ecp/api-eds-aic-2023-09-30-describetasks) 的权限范围。[无影云手机 RAM 说明](https://www.alibabacloud.com/help/en/ecp/api-eds-aic-2023-09-30-ram) 标注服务级授权。若无法在云端限制到单台设备和指定服务器出口 IP，请保持停用。程序中的实例 ID 检查不能限制凭据的权限。不要授予全量访问或开放公网 ADB。
+- 仅在满足以上条件后，配置专用身份的 `RADAR_ALI_KEY_ID`、`RADAR_ALI_KEY_SECRET` 和单台设备的 `RADAR_PHONE_ID`。无影截图存到香港默认私有 OSS 桶，应核实访问限制和过期清理策略。应用不在本地数据库留存原图。
+- 默认 `RADAR_SCREEN_BACKEND=offline`。启用任何画面识别都需要服务器安装 Tesseract 英文模型，Docker 镜像已包含。先验证[离线识别和敏感界面拦截](docs/offline-ocr.md)。不能确认时停止该次识别，保留商店采集和日报。
 - 仅将获准巡检的游戏代号以逗号分隔写入 `RADAR_SCREEN_GAMES`。默认留空。当前可选 yumtopia、flambe、seaside。另两款仅用商店来源，参见 [MONOPOLY GO! 公告](https://www.monopolygo.com/news/36) 和 [Dream Games 条款](https://www.dreamgames.com/en/terms)。
 - 每日串行尝试打开已安装的游戏并读取首屏。没有自动过关、领取、支付或绕过验证的行为。未连实机前需验证实例连接状态、前台识别、截图结果格式和模型对游戏身份的判断。
 - 在登录、充值等操作前运行以下暂停命令，等在途请求结束后再接手。重启容器会保留暂停标记。系统界面的拦截不能识别全部游戏内部弹窗，模型也只能在收到画面后识别敏感内容。操作完成后先退出敏感页面，再断开云手机并恢复后续巡检。
@@ -70,6 +71,14 @@ docker compose --env-file /dev/null -p game-radar -f compose.yaml exec radar nod
 # 完成人工操作，确认设备上没有敏感画面后再恢复
 docker compose --env-file /dev/null -p game-radar -f compose.yaml exec radar node radar.mjs resume
 ```
+
+## 可选的百炼香港识别和首月预算
+
+必须先完成单台权限、敏感界面和预算测试，并取得外发画面的许可。设置 `RADAR_SCREEN_BACKEND=qwen-hk`，使用示例中的香港端点和 `qwen3-vl-plus`，配置独立的 `RADAR_VISION_KEY`。不跟随重定向，不切换模型。通过本机检查的整张图片会发往百炼，OCR 仍可能漏掉昵称、头像等信息。只将与 OCR 一致的活动名及时间写入日报，丢弃模型自由文本。
+
+仅使用一个持久数据目录、一个服务实例。首次启用时，以服务用户在同一环境执行一次 `node radar.mjs budget-init`。使用 `node radar.mjs budget-status` 查看状态。两者均需要显式指定 `RADAR_DATA`。初始化起连续 30 天额度 30 元，不自动续期。无账本、到期、冻结或余额不足都阻止新请求。切勿删除、重建或回滚账本来重置额度。
+
+每次先预留 0.10 元。按[百炼香港模型价格](https://help.aliyun.com/zh/model-studio/model-pricing)以每百万输入 1.458 元、输出 11.667 元估算，逐次向上取整到分。无回执或缺少用量时保留预留款。用量不合法、输入超过 32,000 或输出超过 1,024 个 token 时冻结。状态数字以百万分之一元为单位。启用前须复核费率。应用账本只约束当前实例，不能限制其他调用或替代云端账单。
 
 ## 验证
 

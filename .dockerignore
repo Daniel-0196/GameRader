@@ -7,6 +7,8 @@
 !phone.mjs
 !store.mjs
 !vision.mjs
+!offline-ocr.mjs
+!budget.mjs
 !dashboard.mjs
 !notify.mjs
 !session.mjs

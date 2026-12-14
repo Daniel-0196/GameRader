@@ -7,10 +7,11 @@ import { games, clock, History } from './history.mjs';
 import { collectStore } from './store.mjs';
 import { formatBrief, sendBrief } from './notify.mjs';
 import { renderDashboard } from './dashboard.mjs';
+import { initBudget, budgetStatus } from './budget.mjs';
+import { checkQwen } from './vision.mjs';
 import { fromRadar } from './play.mjs';
 
-const required = ['RADAR_ALI_KEY_ID', 'RADAR_ALI_KEY_SECRET', 'RADAR_PHONE_ID',
-  'RADAR_VISION_URL', 'RADAR_VISION_KEY', 'RADAR_VISION_MODEL'];
+const required = ['RADAR_ALI_KEY_ID', 'RADAR_ALI_KEY_SECRET', 'RADAR_PHONE_ID'];
 
 export function settings(env) {
   const country = env.RADAR_COUNTRY || 'US';
@@ -21,7 +22,9 @@ export function settings(env) {
   const dir = env.RADAR_DATA || './data';
   const port = Number(env.RADAR_PORT || 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('服务端口无效');
-  if (screen.size && (required.some(key => !env[key]?.trim()) ||
+  const backend = env.RADAR_SCREEN_BACKEND || 'offline';
+  if (screen.size && backend === 'qwen-hk') checkQwen(env);
+  if (screen.size && (!['offline','qwen-hk'].includes(backend) || required.some(key => !env[key]?.trim()) ||
     [...screen].some(id => !['yumtopia','flambe','seaside'].includes(id)))) {
     throw Error('请检查实机巡检游戏及专用凭据配置');
   }
@@ -68,7 +71,9 @@ export async function tick(db, config, {
       }
       let items;
       try {
-        items = await inspect(game,{env,paused});
+        const store = db.report(day).entries.find(row => row.source === 'store' && row.game.id === game.id);
+        const storeEvents = store?.error ? [] : store?.events.filter(e => e.status !== 'unseen') ?? [];
+        items = await inspect(game,{env,paused,storeEvents});
         if (paused()) throw Error();
       } catch {
         if (clock(now()).day === day) db.record(game,'screen',now(),[],'设备忙、采集暂停或画面无法确认');
@@ -135,6 +140,11 @@ async function main(command) {
     db.close();
     return;
   }
+  if (command === 'budget-init' || command === 'budget-status') {
+    const result = command === 'budget-init' ? initBudget(env.RADAR_DATA) : budgetStatus(env.RADAR_DATA);
+    console.log(JSON.stringify(result));
+    return;
+  }
   const config = settings(env);
   if (command === 'check') {
     console.log({country:config.country,screen:[...config.screen],notify:!!env.RADAR_FEISHU_WEBHOOK});
@@ -148,7 +158,7 @@ async function main(command) {
     console.log(command === 'pause' ? '已标记暂停。请等待在途请求完成后再接管。' : '下次定时任务将按配置巡检。');
     return;
   }
-  if (command !== 'serve') throw Error('命令为 serve、preview、check、pause、resume');
+  if (command !== 'serve') throw Error('命令为 serve、preview、check、pause、resume、budget-init、budget-status');
   const db = new History(join(config.dir,'radar.sqlite'),config.country);
   const server = createServer(handler(db,config.token));
   let stopping = false;

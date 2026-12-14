@@ -2,7 +2,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import eds from '@alicloud/eds-aic20230930';
 import { games } from './history.mjs';
 import { takeScreenshot } from './phone.mjs';
-import { readScreen } from './vision.mjs';
+import { readOfflineScreen } from './offline-ocr.mjs';
+import { checkQwen, readScreen } from './vision.mjs';
+import { budgetStatus } from './budget.mjs';
 
 // Use a private snapshot of the catalog, never caller- or model-supplied text
 // in a command. Only the three opt-in titles are eligible.
@@ -36,10 +38,13 @@ function launchCommand(pkg) {
 /** Opens the declared launcher once. No taps, screen navigation or purchases. */
 export async function inspectGame(game, {
   env = process.env, paused = () => false, client, wait = sleep,
-  capture = takeScreenshot, analyze = readScreen,
+  capture = takeScreenshot, analyze, storeEvents = [],
 } = {}) {
   try {
     const target = targets.get(game?.id);
+    const backend = env.RADAR_SCREEN_BACKEND || 'offline';
+    if (!['offline', 'qwen-hk'].includes(backend)) throw new SessionError('未知的画面识别方式');
+    const read = analyze ?? (backend === 'offline' ? readOfflineScreen : readScreen);
     const enabled = (env.RADAR_SCREEN_GAMES || '').split(',').map(s => s.trim()).filter(Boolean);
     if (!target || game.pkg !== target.pkg || !/^[a-z0-9_.]+$/.test(target.pkg) ||
         !enabled.includes(target.id) || enabled.some(id => !targets.has(id))) {
@@ -48,6 +53,12 @@ export async function inspectGame(game, {
     const { RADAR_ALI_KEY_ID: id, RADAR_ALI_KEY_SECRET: secret, RADAR_PHONE_ID: phone } = env;
     if (!id?.trim() || !secret?.trim() || !/^acp-[a-zA-Z0-9-]{1,80}$/.test(phone)) {
       throw new SessionError('云手机凭据或实例配置不完整');
+    }
+    // No device access when the external reader is unavailable. The actual
+    // reservation is a separate atomic check immediately before the HTTP call.
+    if (backend === 'qwen-hk') {
+      checkQwen(env);
+      if (!budgetStatus(env.RADAR_DATA).canReserve) throw new SessionError('视觉模型预算不可用');
     }
     const api = client ?? new eds.default({
       accessKeyId: id.trim(), accessKeySecret: secret.trim(),
@@ -104,7 +115,7 @@ export async function inspectGame(game, {
     };
     const image = await step(() => capture({ env, client: screenshotClient }));
     await requireGame();
-    return await step(() => analyze(target, image, { env }));
+    return await step(() => read(target, image, { env, paused, storeEvents }));
   } catch (error) {
     if (error instanceof SessionError) throw error;
     // Neither OpenAPI diagnostics, signed URLs, nor model responses leave this module.

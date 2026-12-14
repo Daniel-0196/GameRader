@@ -249,7 +249,7 @@ const nextChecks = new Map([
   ['untested', 'checkLauncher'], ['unavailable', 'checkLauncher'],
   ['loading', 'recheckLoading'], ['resources', 'downloadResources'],
   ['consent', 'manualConsent'], ['login', 'manualSignIn'],
-  ['tutorial', 'manualTutorial'], ['home', 'locateEvents'], ['events', 'verifyEvents'],
+  ['intro', 'checkTutorial'], ['tutorial', 'manualTutorial'], ['home', 'locateEvents'], ['events', 'verifyEvents'],
 ]);
 
 export function fromDevice(input) {

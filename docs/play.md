@@ -62,7 +62,7 @@ node play.mjs review run.json cloud.json
 {"day":"2026-12-14","apps":[{"game":"yumtopia","version":"1.2.3","installer":"com.android.vending","stage":"tutorial"}]}
 ```
 
-日期须为有效的 `YYYY-MM-DD`，每款游戏最多一行。版本号由数字和点组成，安装来源仅接受 `com.android.vending`。未知值填 `null`。缺少任一项时，阶段只能填 `untested` 或 `unavailable`。两项齐全时，还可以填 `loading`、`resources`（等待下载额外资源）、`consent`、`login`、`tutorial`、`home`、`events`。
+日期须为有效的 `YYYY-MM-DD`，每款游戏最多一行。版本号由数字和点组成，安装来源仅接受 `com.android.vending`。未知值填 `null`。缺少任一项时，阶段只能填 `untested` 或 `unavailable`。两项齐全时，还可以填 `loading`、`resources`（等待下载额外资源）、`consent`、`login`、`intro`（开场剧情，尚未核实交互）、`tutorial`、`home`、`events`。
 
 安装后若系统提示 `unable to resolve Intent`，先检查桌面图标对应的入口。某些应用没有声明 DEFAULT，按包名直接启动会失败。巡检改为向 Android 查询指定包唯一的 MAIN/LAUNCHER 组件，核实包名后显式启动。若有多个入口或没有收到启动回执，巡检会在截图前停止。
 

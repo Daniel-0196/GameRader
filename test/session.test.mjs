@@ -4,6 +4,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import eds from '@alicloud/eds-aic20230930';
 import { games } from '../history.mjs';
 import { inspectGame } from '../session.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initBudget } from '../budget.mjs';
+import { qwenHK } from '../vision.mjs';
 
 const game = games.find(g => g.id === 'flambe');
 const phone = 'acp-mock';
@@ -49,6 +54,18 @@ function setup({ device = () => idle, focus = () => game.pkg, status = 'Success'
     },
   };
 }
+
+test('without an active grant the HK backend stops before any phone operation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { opts, calls } = setup();
+  Object.assign(opts.env, { RADAR_SCREEN_BACKEND: 'qwen-hk', RADAR_VISION_URL: qwenHK,
+    RADAR_VISION_MODEL: 'qwen3-vl-plus', RADAR_DATA: dir, RADAR_VISION_KEY: 'mock' });
+  await assert.rejects(inspectGame(game, opts));
+  initBudget(dir, new Date(Date.now() - 31 * 86400000));
+  await assert.rejects(inspectGame(game, opts), /预算不可用/);
+  assert.deepEqual(calls, []);
+});
 
 test('open one verified launcher, recheck the session and package around capture, then analyze', async () => {
   const { calls, commands, opts } = setup();
