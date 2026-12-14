@@ -89,7 +89,9 @@ export async function inspectGame(game, {
       }
       await confirm(() => device.checkIdle());
       await confirm(() => device.launch(target));
-      await step(() => wait(30_000));
+      // Switching tasks can refresh Android's no-change-lights timer.
+      // Leave the 60 s inactivity guard intact and wait for a quiet frame.
+      await step(() => wait(75_000));
       await checkGame();
       const image = await step(() => device.capture(target));
       await checkGame();

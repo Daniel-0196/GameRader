@@ -199,7 +199,7 @@ function privateSetup() {
   };
   const opts = {
     env, client, storeEvents: items, now: () => new Date('2026-12-14T01:10:00Z'),
-    wait: async ms => { assert.equal(ms, 30000); record('wait'); },
+    wait: async ms => { assert.equal(ms, 75000); record('wait'); },
     capture: async () => assert.fail('cloud capture is disabled'),
     analyze: async (target, buffer, options) => {
       record('read', target);

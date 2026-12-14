@@ -9,7 +9,7 @@ import { publicScreenEvidence } from '../offline-ocr.mjs';
 
 const env = process.env;
 const requested = process.argv.slice(2);
-const end = Date.now() + 300_000;
+const end = Date.now() + 420_000;
 const active = () => Boolean(env.RADAR_DATA && existsSync(env.RADAR_DATA) &&
   !existsSync(join(env.RADAR_DATA, 'pause')) && Date.now() < end);
 const device = privatePhone({ env, active });
@@ -30,7 +30,7 @@ for (const id of requested) {
     await device.launch(game);
     console.log(id, 'launcher confirmed');
     stage = 'foreground';
-    await wait(30_000);
+    await wait(75_000);
     await device.foreground(game);
     stage = 'capture';
     const image = await device.capture(game);
