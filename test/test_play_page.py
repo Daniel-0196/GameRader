@@ -63,6 +63,23 @@ def invoke(root, game='gossip'):
 
 
 class PlayPage(unittest.TestCase):
+    def test_no_cta_diagnostics_are_redacted_and_never_a_grant(self):
+        explain = runpy.run_path(str(SCRIPT))['explain']
+        for text, code in [("This app won't work for your device", 'incompatible'),
+                           ("Your device isn't compatible with this version", 'incompatible'),
+                           ("This app isn't available in your country", 'region'),
+                           ('Install on a different device', 'install-label'),
+                           ('Free up storage', 'storage')]:
+            root=compact('travel')
+            del root[0][-1]
+            node(root[0], text+' PRIVATE', '[36,830][683,902]')
+            info=explain('travel', ET.tostring(root))
+            self.assertIn(code, info['reasons'])
+            self.assertNotIn('PRIVATE', json.dumps(info))
+            self.rejected(root, game='travel')
+            node(root[0], 'Sign in', '[36,920][682,1100]')
+            self.assertNotIn('reasons',explain('travel', ET.tostring(root)))
+
     def test_post_request_hints_never_authorize_input(self):
         explain = runpy.run_path(str(SCRIPT))['explain']
         for word, outcome in [('35% of 178 MB','downloading'), ('Installing…','installing'),

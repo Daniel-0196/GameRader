@@ -285,6 +285,32 @@ def structure(nodes, labels, titles, publisher):
     return {'labels': [size(title),size(dev)],'groups':buttons,'owners':len(set(clicks)),'flags':sorted(flags)}
 
 
+def unavailable_reasons(labels):
+    # Read-only diagnostics. Do not send page text, arbitrary token counts
+    # or suggestions for a different install target.
+    reasons=set()
+    patterns={
+        'incompatible':r"\bincompatible\b|(?:not|isn't|aren't|isn.t) compatible|(?:won't|won.t|will not|doesn't|doesn.t|does not|cannot|can't|can.t) (?:work|run|support|be installed).*device|not (?:available|supported) (?:for|on) (?:your|this|any of your) device|device (?:is not|isn.t) supported|made for an older version",
+        'region':r"\b(?:country|region|location)\b",
+        'device':r"\bdevices?\b",
+        'offline':r"\boffline\b|connection|connect to|try again",
+        'unavailable':r"\bunavailable\b|not available|isn.t available|no longer available",
+        'age':r"parental|age restriction|under [0-9]+|not old enough",
+        'install-label':r"\binstall\b",
+        'storage':r"free up|storage|not enough space",
+        'more-info':r"learn more|more details|see details|more info",
+        'wait':r"\bcoming soon\b|\bwaitlist\b|pre-register",
+        'play-games':r"play games|try now|instant play",
+        'open':r"^(play|open)$",
+    }
+    for group in labels.values():
+        for s in group:
+            for code,rx in patterns.items():
+                if re.search(rx,s,re.I):
+                    reasons.add(code)
+    return sorted(reasons)
+
+
 def explain(game, data):
     """Read-only shape summary. Never include markup, labels, account fields or a tap point."""
     try:
@@ -311,6 +337,8 @@ def explain(game, data):
                     n.get('password') == 'true' or any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words)):
                 blockers.add(blocked([n])['detail'])
         info['guards'] = sorted(blockers)
+        if info['titles']==info['publishers']==1 and info['installs']==0 and blockers <= {'other','disclosure'}:
+            info['reasons']=unavailable_reasons(labels)
         # Informational only. Do not use the classification of this line in
         # the button safety check, which still rejects "verified".
         accounts = {s for group in labels.values() for s in group if ACCOUNT.search(s)}

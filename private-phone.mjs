@@ -308,6 +308,10 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         && [titles,publishers,installs].every(n=>Number.isInteger(n) && n>=0 && n<=3000)
         && typeof hasDetails==='boolean' && Array.isArray(guards) && guards.every(g=>levels.includes(g)));
       const out={verdict,window,titles,publishers,installs,hasDetails,guards};
+      const reasons=['incompatible','region','device','offline','unavailable','age','install-label',
+        'storage','more-info','wait','play-games','open'];
+      if (Array.isArray(result.reasons) && result.reasons.length<=reasons.length &&
+          result.reasons.every(reason=>reasons.includes(reason))) out.reasons=result.reasons;
       if (result.protect===true) out.protect=true;
       if (['installing','waiting','downloading','retry','open'].includes(result.transfer))
         out.transfer=result.transfer;
