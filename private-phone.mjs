@@ -253,6 +253,9 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
   }
   async function page(game) {
     ensure(await focused()===play);
+    return readLayout(game);
+  }
+  async function readLayout(game) {
     await checkRoute();
     const bytes=await run('/usr/bin/adb',['-s',serial,'shell','-tt','uiautomator dump /dev/tty'],1024*1024,13000);
     try {
@@ -266,6 +269,43 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // Diagnostic APK component metadata only. Never return a window title,
+    // activity arguments, deep link, or any other app's identity.
+    async storeInfo(game) {
+      const pkg=target(game);
+      await idle();
+      const m=/^mCurrentFocus=Window\{[\da-fA-F]+ u0 com\.android\.vending\/([\w.$]+)\}$/.exec(await adb(['shell',focus]));
+      if (!m || sensitive.test(m[1])) return null;
+      const name=expand(m[1]);
+      const publicClass=s=>/^(?:com\.android\.vending|com\.google\.android\.(?:finsky|play))\.(?:[a-zA-Z_]+\.){0,10}[a-zA-Z_]+Activity$/.test(s) &&
+        s.length<=144 && !sensitive.test(s) ? s : null;
+      const info={activity:publicClass(name),link:null,launcher:null,screen:'unavailable'};
+      for (const [key,intent] of [['link','-a android.intent.action.VIEW -d market://details?id='+pkg],
+          ['launcher',launcher]]) {
+        try {
+          const out=await adb(['shell','cmd package resolve-activity --brief --user 0 '+intent+' -p '+play]);
+          const component=out.trim().split('\n').at(-1)?.trim().match(/^com\.android\.vending\/([\w.$]+)$/);
+          if (component) info[key]=publicClass(expand(component[1]));
+        } catch {}
+      }
+      if (!info.activity || /dialog|onboard|overlay|optin|setup|parent|challenge/i.test(name)) return info;
+      // No navigation or input on a window we do not yet recognize. Only
+      // report an enum from the local checker, never coordinates or XML.
+      try {
+        await idle();
+        const same=async()=>m[0]===await adb(['shell',focus]);
+        if (!await same()) return null;
+        const result=await readLayout(game);
+        await idle();
+        if (!await same()) return null;
+        info.screen=({ready:'details',blocked:'blocked','blocked-account':'account','blocked-safety':'safety',
+          'blocked-other':'other','blocked-subscription':'subscription','blocked-overlay':'overlay',
+          'blocked-payment':'payment','blocked-disclosure':'disclosure','invalid-xml':'invalid-xml',
+          title:'title',developer:'developer',install:'install',button:'button',layout:'layout',
+          window:'window',package:'package',obscured:'obscured',detail:'detail'})[result.status]||'unknown';
+      } catch {info.screen='read-failed';}
+      return info;
+    },
     // Only classify the page that is already visible. Neither a deep link nor
     // an input can be issued here, even when the button is ready.
     async inspectListing(game) {

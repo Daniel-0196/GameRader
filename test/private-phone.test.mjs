@@ -432,3 +432,18 @@ test('the device check must be refreshed after the full idle interval, before la
   assert.deepEqual(delays,[63000]);
   assert.equal(f.calls.some(c=>['tap','page'].includes(c.kind)),false);
 });
+
+test('Play metadata never surfaces unrelated windows, activity arguments or account data',async()=>{
+  const safe=listingPage.focus(2).replace('MainActivity','DetailsActivity');
+  const p=setup({...listingPage,focus:safe,resolve:'com.android.vending/.AssetBrowserActivity'});
+  assert.deepEqual(await p.adapter.storeInfo(phoneGames[0]),{activity:'com.google.android.finsky.activities.DetailsActivity',
+    launcher:'com.android.vending.AssetBrowserActivity',link:'com.android.vending.AssetBrowserActivity',screen:'details'});
+  assert.ok(!p.calls.some(c=>['listing','start','tap'].includes(c.kind)));
+  for (const focus of [safe.replace('DetailsActivity','LoginActivity'),safe.replace('DetailsActivity','DetailsActivity?PRIVATE'),
+      safe.replace('com.android.vending','com.other'),safe.replace('DetailsActivity','Screen123456Activity')]) {
+    const f=setup({...listingPage,focus});
+    const result=await f.adapter.storeInfo(phoneGames[0]);
+    assert.doesNotMatch(JSON.stringify(result),/123456|PRIVATE|Login|com.other/);
+    assert.ok(!f.calls.some(c=>['page','listing','tap'].includes(c.kind)));
+  }
+});

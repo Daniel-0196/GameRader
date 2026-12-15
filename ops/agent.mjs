@@ -262,7 +262,11 @@ async function watchFour(env) {
       if (item.game && selectedIds.includes(item.game) && active()) return save(item);
       throw Error();
     }});
-    return {focus:result,executed:0,modelCalls:0};
+    const output={focus:result,executed:0,modelCalls:0};
+    if (result.stage==='check-focus' && result.detail==='store-window' && active() && !process.env.INVOCATION_ID) {
+      output.play=await phone.storeInfo(games.find(g=>g.id===result.game)).catch(()=>null);
+    }
+    return output;
   } catch {return {stage:'check-device'};}
   finally {unlinkSync(lock);}
 }
