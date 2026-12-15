@@ -10,6 +10,17 @@ const priority = [...STATUS.keys(), 'same'];
 const baselineRank = priority.indexOf('baseline');
 const inconclusiveScreen = '已检查首屏，未能核实活动排期';
 
+// Codes travel across the reporter/observer boundary. Never retain upstream
+// messages, exceptions, response bodies or webhook parameters.
+const failurePattern=/^(?:config|oversize|render|timeout|network|invalid-response|unconfirmed|http-[1-5]\d\d|provider--?\d{1,9})$/;
+export function deliveryReason(error) {
+  const code=error?.deliveryCode;
+  return typeof code==='string' && failurePattern.test(code) ? code : 'unconfirmed';
+}
+function rejected(code,message) {
+  return Object.assign(new Error(message),{deliveryCode:code});
+}
+
 // Store metadata and screenshots are untrusted. Remove embedded links,
 // notification tags and extra lines before rendering any of these fields.
 function clean(value, max = 80) {
@@ -160,10 +171,11 @@ export function formatCard({ day, country, entries }) {
 export async function sendBrief(text, { report, env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const webhook = env.RADAR_FEISHU_WEBHOOK;
   if (!webhook) return false;
-  if (typeof webhook !== 'string' || !WEBHOOK.test(webhook)) throw new Error('日报机器人 Webhook 格式错误');
+  if (typeof webhook !== 'string' || !WEBHOOK.test(webhook)) throw rejected('config','日报机器人 Webhook 格式错误');
   let payload;
   if (report) {
-    payload = { msg_type: 'interactive', card: formatCard(report) };
+    try { payload = { msg_type: 'interactive', card: formatCard(report) }; }
+    catch { throw rejected('render','飞书日报卡片生成失败'); }
   } else {
     if (typeof text !== 'string' || !text.trim()) throw new Error('日报文本为空');
     if (/[<>@]|:\/\/|www\./i.test(text.normalize('NFKC'))) throw new Error('日报包含链接或提醒标记');
@@ -174,7 +186,7 @@ export async function sendBrief(text, { report, env = process.env, fetchImpl = g
     payload.sign = createHmac('sha256', payload.timestamp + '\n' + env.RADAR_FEISHU_SECRET).digest('base64');
   }
   const body = JSON.stringify(payload);
-  if (Buffer.byteLength(body) > 20_000) throw new Error('日报超过飞书单条消息上限');
+  if (Buffer.byteLength(body) > 20_000) throw rejected('oversize','日报超过飞书单条消息上限');
   let response;
   let result;
   try {
@@ -185,10 +197,15 @@ export async function sendBrief(text, { report, env = process.env, fetchImpl = g
     if (response.ok) result = await response.json();
     else await response.body?.cancel();
   } catch (e) {
-    throw new Error(e?.name === 'TimeoutError' ? '飞书日报发送超时，结果待确认' : '飞书日报请求异常，结果待确认');
+    if (e?.name === 'TimeoutError') throw rejected('timeout','飞书日报发送超时，结果待确认');
+    throw rejected(response?.ok?'invalid-response':'network','飞书日报请求异常，结果待确认');
   }
-  if (!response.ok) throw new Error('飞书日报发送失败，HTTP ' + response.status);
+  if (!response.ok) throw rejected('http-'+response.status,'飞书日报发送失败，HTTP ' + response.status);
   const code = result?.code ?? result?.StatusCode;
-  if (code !== 0) throw new Error('飞书机器人返回异常' + (Number.isInteger(code) ? '，错误码 ' + code : ''));
+  if (code !== 0) {
+    if (Number.isInteger(code) && Math.abs(code)<=999999999)
+      throw rejected('provider-'+code,'飞书机器人返回异常，错误码 '+code);
+    throw rejected('invalid-response','飞书机器人回执无效');
+  }
   return true;
 }

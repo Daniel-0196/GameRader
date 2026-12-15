@@ -151,6 +151,24 @@ test('separate an OCR guard from an energy hint without storing the text',async(
   }
 });
 
+test('status and queue revalidate OCR categories, with decisions across recurring checks',async t=>{
+  folder(t);enroll(cfg);
+  const f=fixture('seaside');
+  f.prompts=()=>({tags:['hold'],guard:{psm11:'currency',psm6:'none',agree:true,text:'private'}});
+  const row=await sample(f);
+  const now=Date.now();
+  for (const minutes of [15,0]) save(row,new Date(now-minutes*60000));
+  const {last,plan}=summary();
+  assert.deepEqual(last.guard,{psm11:'currency',psm6:'none',agree:false});
+  assert.equal(plan.nextCheck,'reviewGuard');
+  assert.equal(plan.streak,2);
+  assert.equal(queue().repeated,1);
+  assert.doesNotMatch(JSON.stringify(summary()),/private/);
+  assert.throws(()=>save({...row,current:{...row.current,guard:{psm11:'private',psm6:'none'}}}));
+  assert.throws(()=>save({...row,current:{...row.current,reason:'idle'}}));
+  assert.equal(summary().retained,2);
+});
+
 test('private snapshot reads committed WAL entries only and leaves no files',t=>{
   folder(t);
   const day='2026-12-15';
@@ -202,4 +220,20 @@ test('cloud cues nominate specific lab retests without claiming a successful ges
   assert.throws(()=>triage(lab,{...q,entries:[q.entries[0],q.entries[0]]}));
   q.entries[1].retest='submitReadyOrder';
   assert.throws(()=>triage(lab,q));
+});
+
+test('audit reports only allowed issue and one-shot recovery labels from newer senders',t=>{
+  folder(t);
+  const day='2026-12-15';
+  const db=new DatabaseSync('radar.sqlite');
+  try {
+    db.exec("CREATE TABLE observations(source,day,error,payload); CREATE TABLE delivery(day,state);"+
+      "CREATE TABLE delivery_issue(market,day,reason); CREATE TABLE delivery_recovery(market,day,result);"+
+      "INSERT INTO delivery_issue VALUES('US','2026-12-15','http-429');"+
+      "INSERT INTO delivery_recovery VALUES('US','2026-12-15','sent');");
+    assert.equal(daily(day).originalFailure,'http-429');
+    assert.equal(daily(day).recovery,'sent');
+    db.exec("UPDATE delivery_issue SET reason='private'; UPDATE delivery_recovery SET result='private';");
+    assert.doesNotMatch(JSON.stringify(daily(day)),/private/);
+  } finally { db.close(); }
 });

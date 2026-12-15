@@ -2,6 +2,7 @@
 import {constants, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {deliveryReason} from '../notify.mjs';
 
 const name='radar.sqlite';
 const meta=file=>lstatSync(file,{throwIfNoEntry:false,bigint:true});
@@ -14,8 +15,19 @@ function query(path,day,check=false) {
     if (check) valid(db.prepare('PRAGMA quick_check(1)').get().quick_check==='ok');
     const rows=db.prepare("SELECT source,count(*) total,sum(error='') ok FROM observations WHERE day=? AND source IN ('screen','store') GROUP BY source").all(day);
     const states=db.prepare('SELECT state FROM delivery WHERE day=?').all(day);
+    const has=table=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
+    const info={};
+    if(has('delivery_issue')) {
+      const issue=db.prepare("SELECT reason FROM delivery_issue WHERE market='US' AND day=?").get(day);
+      if (issue) info.originalFailure=deliveryReason({deliveryCode:issue.reason});
+    }
+    if(has('delivery_recovery')) {
+      const retry=db.prepare("SELECT result FROM delivery_recovery WHERE market='US' AND day=?").get(day);
+      if (retry) info.recovery=['reserved','sent','guard','accepted-receipt-unknown'].includes(retry.result)
+        ? retry.result : deliveryReason({deliveryCode:retry.result});
+    }
     db.exec('COMMIT');
-    return {day,rows,delivery:states.map(({state})=>['pending','sent','uncertain'].includes(state)?state:'other')};
+    return {day,rows,delivery:states.map(({state})=>['pending','sent','uncertain'].includes(state)?state:'other'),...info};
   } finally { db.close(); }
 }
 

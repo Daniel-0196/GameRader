@@ -6,7 +6,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {games} from '../history.mjs';
 import {privatePhone} from '../private-phone.mjs';
-import {localPrompts} from '../prompts.mjs';
+import {localDiagnosis,cleanGuard} from '../prompts.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 
 const game = games.find(g=>g.id==='yumtopia');
@@ -34,7 +34,7 @@ export function inspector(python,digest) {
     env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
 
-export async function observe({phone,active,inspect,prompts=localPrompts,sleep=wait,target=game}) {
+export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep=wait,target=game}) {
   let stage='idle';
   const stop = reason => ({observed:false,reason});
   try {
@@ -49,7 +49,13 @@ export async function observe({phone,active,inspect,prompts=localPrompts,sleep=w
       try {
         stage='screen';
         need(active() && image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
-        const tags = prompts(image);
+        const evidence = prompts(image);
+        const tags = Array.isArray(evidence) ? evidence : evidence.tags;
+        need(Array.isArray(tags));
+        if (evidence.guard!==undefined) {
+          need(tags.includes('hold'));
+          return {...stop('screen-guard'),guard:cleanGuard(evidence.guard)};
+        }
         if (tags.includes('hold')) return stop('screen-guard');
         if (tags.includes('energy')) return stop('energy-hint');
         if (tags.includes('loading')) return stop('loading');

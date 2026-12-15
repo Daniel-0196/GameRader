@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { deliveryReason } from './notify.mjs';
 
 export const games = [
   { id: 'yumtopia', name: 'Yumtopia', pkg: 'com.merge.foodie.cooking.restaurant' },
@@ -41,6 +42,9 @@ export class History {
       CREATE INDEX IF NOT EXISTS lookup ON observations(market,game,source,day);
       CREATE TABLE IF NOT EXISTS delivery(
         market TEXT, day TEXT, state TEXT, PRIMARY KEY(market,day)
+      );
+      CREATE TABLE IF NOT EXISTS delivery_issue(
+        market TEXT, day TEXT, reason TEXT NOT NULL, PRIMARY KEY(market,day)
       );
       CREATE TABLE IF NOT EXISTS schedules(
         market TEXT, day TEXT, slot TEXT, PRIMARY KEY(market,day,slot)
@@ -117,8 +121,9 @@ export class History {
       if (!await send(this.report(day))) throw Error('delivery failed');
       update.run('sent',this.country,day);
       return true;
-    } catch {
+    } catch (error) {
       update.run('uncertain',this.country,day);
+      this.db.prepare('INSERT OR IGNORE INTO delivery_issue VALUES(?,?,?)').run(this.country,day,deliveryReason(error));
       throw Error('日报回执未确认，已停止自动重发');
     }
   }

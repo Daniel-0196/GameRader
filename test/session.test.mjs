@@ -176,8 +176,10 @@ test('failed commands and raw SDK or model errors never leave the session', asyn
   for (const operation of ['callApi', 'capture', 'analyze']) {
     const { opts } = setup();
     const obj = operation === 'callApi' ? opts.client : opts;
-    obj[operation] = async () => { throw Error('private'); };
-    await assert.rejects(inspectGame(game, opts), error => !error.cause && !error.stack.includes('private'));
+    // The test itself can live under /private/tmp on macOS.
+    const marker = 'UNTRUSTED_SDK_DETAIL_437a';
+    obj[operation] = async () => { throw Error(marker); };
+    await assert.rejects(inspectGame(game, opts), error => !error.cause && !error.stack.includes(marker));
   }
 });
 

@@ -175,3 +175,16 @@ test('a countdown changing back to an explicit date deserves a new check', t => 
   db.record(game, 'store', date(second), [one]);
   assert.deepEqual(statuses(db, second), [[one.id, 'changed']]);
 });
+
+test('delivery failure labels retain only allowlisted codes and never clear the reservation',async t=>{
+  for(const [code,expected] of [['timeout','timeout'],['network','network'],['http-503','http-503'],
+    ['invalid-response','invalid-response'],['provider-19021','provider-19021'],['http-400-private','unconfirmed']]){
+    const db=open(t);
+    await assert.rejects(db.deliver(first,async()=>{
+      throw Object.assign(Error('private'),{deliveryCode:code});
+    }),/未确认/);
+    assert.equal(db.delivery(first),'uncertain');
+    assert.equal(db.db.prepare('SELECT reason FROM delivery_issue').get().reason,expected);
+    assert.equal(await db.deliver(first,async()=>{throw Error('must not retry');}),false);
+  }
+});

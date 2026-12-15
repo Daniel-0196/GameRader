@@ -7,7 +7,9 @@ export {daily} from './daily-status.mjs';
 import {fileURLToPath} from 'node:url';
 import {clock, games} from '../history.mjs';
 import {privatePhone} from '../private-phone.mjs';
+import {cleanGuard} from '../prompts.mjs';
 import {inspector, observe, settings} from './guide-status.mjs';
+import {plan} from './observer-policy.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 import {benchmark} from './agent-replay.mjs';
 
@@ -106,6 +108,10 @@ function redact({game,current:c,executed,modelCalls,source}) {
     need(['idle','paused','foreground','capture','screen','loading','cost-or-guard','screen-guard','energy-hint',
       'detector','unclassified','disagreement'].includes(c.reason));
     current={observed:false,reason:c.reason};
+    if (c.guard!==undefined) {
+      need(c.reason==='screen-guard');
+      current.guard=cleanGuard(c.guard);
+    }
   }
   return {source,game,current,...decision(current),executed,modelCalls};
 }
@@ -119,17 +125,27 @@ export function save(row,date=new Date()) {
   return data;
 }
 
+function recent() {
+  return records().slice(-96).map(file=>{
+    const row=JSON.parse(read(directory+'/'+file,2048));
+    const {at,previous}=row;
+    need(typeof at==='string' && new Date(at).toISOString()===at &&
+      file.startsWith(String(Date.parse(at))+'-'));
+    return {at,previous,...redact(row)};
+  });
+}
+
 // Compact the same cue across consecutive checks so that waiting on one
 // tutorial all day cannot outweigh genuinely different observation gaps.
 export function queue() {
   access();
   const entries=new Map();
   let last='', samples=0, repeated=0, skipped=0;
-  for (const file of records().slice(-96)) {
-    const {game,current,retest}=redact(JSON.parse(read(directory+'/'+file,2048)));
+  for (const {game,current,retest} of recent()) {
     samples++;
     if (!game || current.reason==='paused') { skipped++; last=''; continue; }
-    const cue=game+'/'+(current.phase||current.reason);
+    const cue=[game,current.phase||current.reason,current.cost,
+      current.guard?.psm11,current.guard?.psm6].join('/');
     if (cue===last) { repeated++; continue; }
     last=cue;
     const key=game+'/'+retest;
@@ -147,15 +163,13 @@ export function summary() {
   if (!stat(directory)) return data;
   access();
   if (stat(config)) data.enrolled=Boolean(parse(read(config,2048)));
-  const files=records();
-  data.retained=files.length;
-  if (files.length) {
-    const saved=JSON.parse(read(directory+'/'+files.at(-1),2048));
-    const {at}=saved;
-    need(typeof at==='string' && new Date(at).toISOString()===at);
-    const {game,current:c}=redact(saved);
+  const rows=recent();
+  data.retained=rows.length;
+  data.plan=plan(rows);
+  if (rows.length) {
+    const {at,game,current:c}=rows.at(-1);
     const status=c.observed?c.phase:c.reason;
-    data.last={game,at,status,...decision(c)};
+    data.last={game,at,status,...decision(c),...(c.guard?{guard:c.guard}:{})};
   }
   return data;
 }
@@ -171,7 +185,8 @@ async function main(op) {
   const end=performance.now()+80000;
   const active=()=>performance.now()<end && available();
   const phone=privatePhone({env,active});
-  return save(await sample({env,phone,active}));
+  const latest=save(await sample({env,phone,active}));
+  return {...latest,plan:plan(recent())};
 }
 
 if (process.argv[1]===fileURLToPath(import.meta.url)) {
