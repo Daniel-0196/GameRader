@@ -85,3 +85,52 @@ Yumtopia 的首段厨房引导可以在现有私网环境中用 `ops/kitchen-che
 安装后若系统提示 `unable to resolve Intent`，先检查桌面图标对应的入口。某些应用没有声明 DEFAULT，按包名直接启动会失败。巡检改为向 Android 查询指定包唯一的 MAIN/LAUNCHER 组件，核实包名后显式启动。若有多个入口或没有收到启动回执，巡检会在截图前停止。
 
 清单列出五款游戏，漏填的按未测试处理。`verifiedInstalls` 只统计人工记录中版本和 Play 来源齐全的应用。`nextCheck` 提示下一项人工检查，Royal Match 和 MONOPOLY GO! 始终为 `publicOnly`。命令离线运行，不访问设备或数据库，不生成实机截图证据或已完成的游戏步骤。
+
+## 香港服务器前台观察与 GameLab 复测
+
+`ops/agent.mjs` 作为单独的离线任务运行。每轮验证私网、设备、空闲、解锁和已启用的前台游戏，再核对两张截图。Yumtopia 使用已校验的引导录像、资源栏模板和提示框 OCR。Flambé 和 Seaside Escape 只输出两次一致的通用文字提示类别。观察程序没有切换游戏、触屏、调用模型或发送消息的路径。
+
+### 部署验收
+
+在独立非 root 服务账号下使用经过核对的 Git 版本。使用 Node 24、系统 Tesseract 英文数据和与 `src` 同级的 `venv`，依赖见 [回放说明](../replay/README.md)。数据目录下应已有私有 `recording` 目录和四段已审核的 MP4。回放校验文件哈希，把临时副本放在独立的私有目录，结束时清理。回放结束后检查 `matchesBaseline`，只把其中的数字用于离线验收。
+
+以下以 Ubuntu 主机、固定服务账号为例。将 `base` 设为已验证的源码及虚拟环境所在目录。交由管理员在已经登录的 Shell 执行，应用在降权后才开始运行。通过管道仅传递私网所需的配置，后续每轮只读独立副本。修改设备或游戏范围后需单独核对，原配置不会自动覆盖。
+
+```bash
+set -o pipefail
+base=/path/to/reviewed-release
+observer=(/usr/bin/env -C /var/lib/private/game-radar /usr/sbin/runuser -u game-radar -- /opt/game-radar/runtime/bin/node "$base/src/ops/agent.mjs")
+sudo -n "${observer[@]}" status
+sudo -n "${observer[@]}" replay
+sudo -n grep -E '^RADAR_(PHONE_TRANSPORT|PRIVATE_WINDOW|SCREEN_BACKEND|SCREEN_GAMES|DEVICE_SHA256)=' /etc/game-radar.env | sudo -n "${observer[@]}" enroll
+sudo -n "${observer[@]}" watch
+sudo -n "${observer[@]}" status
+```
+
+`status` 的 `windowOpen` 只表示时段和暂停状态允许尝试，`enrolled` 只表示已验证观察配置。日报数据库使用只读模式，仅返回北京时间当天的聚合数据。若系统无法从隔离目录打开 SQLite，`daily.unavailable` 表示没有查询结果，日报服务可能仍正常。`previous` 的 `reserved-unknown` 表示旧的手势已预留而结果未知，不能补写成功、重放或继续后续动作。
+
+### 独立定时运行
+
+首测确认正确后可使用下面的临时系统定时器。它在 SSH 断开后继续工作，服务器重启后需要重新启动。先检查同名任务，避免多开。源码和虚拟环境必须在任务期间保持可读且版本固定。每轮最长 120 秒。北京时间 09:07 到 09:27 让出设备，避免与日报晨检重叠。
+
+```bash
+sudo -n systemd-run --unit=gr-observer --on-active=3s --on-unit-active=15min --timer-property=AccuracySec=1s -p RuntimeMaxSec=120s -p LimitCORE=0 -p UMask=0077 "${observer[@]}" watch
+systemctl list-timers gr-observer.timer --no-pager
+sudo -n "${observer[@]}" status
+```
+
+停用时执行 `sudo -n systemctl stop gr-observer.timer`，等在途观察结束。需要人工接管时先使用日报服务的 `pause` 机制并确认请求已结束。观察任务同时识别数据目录中的 `pause`、`recording/pause` 和 `observer/pause`。设备空闲检测无法确认是否有人仅观看无影画面。
+
+### 对照历史验收
+
+`observer/` 保存最近 96 次的脱敏结果，不保留截图和 OCR 原文。队列按连续相同提示合并。暂停和前台不明的记录计入跳过次数。只把队列 JSON 带到本地验收环境，不要复制设备配置或录屏。
+
+```bash
+# 香港服务器
+sudo -n "${observer[@]}" queue
+# 在本地用上面的 JSON 保存为 queue.json 后，与已有的 play-cli 验收对照
+node play.mjs lab acceptance-report.json > lab.json
+node play.mjs triage lab.json queue.json
+```
+
+`segments` 统计不同提示段，`blocked` 统计其中无法确认的段数。复测项只使用 `uiSnapshot`、`mergeBestPair`、`tapGenerator`、`routeTo`。其中 `labEvidence` 的 `missing` 表示该报告未覆盖对应原语，`review` 表示需复核，`confirmed` 只代表该 GameLab 报告中的同名原语已通过。队列不包含坐标、技能参数或触屏指令。云手机观察不能证明任何一次动作已完成，也不会写回团队技能库或改动日报。

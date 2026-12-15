@@ -27,7 +27,14 @@ export function settings(lines) {
   return env;
 }
 
-export async function observe({phone,active,inspect,prompts=localPrompts,sleep=wait}) {
+export function inspector(python,digest) {
+  const script = fileURLToPath(new URL('../replay/tutorial.py',import.meta.url));
+  return input => JSON.parse(execFileSync(python,['-B',script,'status',digest],{
+    input,timeout:18000,maxBuffer:1024,stdio:['pipe','pipe','ignore'],
+    env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
+}
+
+export async function observe({phone,active,inspect,prompts=localPrompts,sleep=wait,target=game}) {
   let stage='idle';
   const stop = reason => ({observed:false,reason});
   try {
@@ -36,23 +43,35 @@ export async function observe({phone,active,inspect,prompts=localPrompts,sleep=w
     for (let i=0;i<2;i++) {
       if (i) await sleep(650);
       stage='foreground';
-      need(active() && await phone.foreground(game)===true);
+      need(active() && await phone.foreground(target)===true);
       stage='capture';
-      const image = await phone.capture(game);
+      const image = await phone.capture(target);
       try {
         stage='screen';
         need(active() && image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
         const tags = prompts(image);
-        if (tags.some(t=>['hold','loading','energy'].includes(t))) return stop('cost-or-guard');
+        if (tags.includes('loading')) return stop('loading');
+        if (tags.some(t=>['hold','energy'].includes(t))) return stop('cost-or-guard');
         need(active());
-        const {phase,cost}=inspect(image);
-        if (phase==='hold' || ['sensitive','energy','premium'].includes(cost)) return stop('cost-or-guard');
-        need(['order','other-merge','generator','adjacent-boxes'].includes(phase) &&
-          ['free','unknown'].includes(cost));
-        frames.push({phase,cost});
+        if (target.id===game.id) {
+          need(target.pkg===game.pkg);
+          stage='detector';
+          const {phase,cost}=inspect(image);
+          if (phase==='hold' || ['sensitive','energy','premium'].includes(cost)) return stop('cost-or-guard');
+          if (phase==='unknown') return stop('unclassified');
+          need(['order','other-merge','generator','adjacent-boxes'].includes(phase) &&
+            ['free','unknown'].includes(cost));
+          frames.push({phase,cost});
+        } else {
+          // No cross-game templates. Generic OCR signals never claim a free action.
+          const cues=['event','order','merge','continue'].filter(t=>tags.includes(t));
+          if (!cues.length && tags.includes('instruction')) cues.push('instruction');
+          if (cues.length!==1) return stop('unclassified');
+          frames.push({phase:'hint-'+cues[0],cost:'unknown'});
+        }
       } finally { image.fill(0); }
       stage='foreground';
-      need(active() && await phone.foreground(game)===true && active());
+      need(active() && await phone.foreground(target)===true && active());
     }
     return frames[0].phase===frames[1].phase && frames[0].cost===frames[1].cost
       ? {observed:true,...frames[0]} : stop('disagreement');
@@ -69,10 +88,7 @@ if (process.argv[1]===fileURLToPath(import.meta.url)) {
     const env = settings(readFileSync(0,'utf8'));
     const end = performance.now()+65000;
     const active = () => performance.now()<end && !existsSync('pause') && !existsSync('recording/pause');
-    const script = fileURLToPath(new URL('../replay/tutorial.py',import.meta.url));
-    const inspect = input => JSON.parse(execFileSync(python,['-B',script,'status',digest],{
-      input,timeout:18000,maxBuffer:1024,stdio:['pipe','pipe','ignore'],
-      env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
+    const inspect = inspector(python,digest);
     result.current = await observe({phone:privatePhone({env,active}),active,inspect});
   } catch { result.current={observed:false,reason:'unavailable'}; }
   console.log(JSON.stringify(result));

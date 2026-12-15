@@ -243,6 +243,34 @@ export function review(lab, radar) {
     unclassified: a.steps.filter(s => s.intent === 'other').length };
 }
 
+// A review queue is not an action list. Report only comparable semantic
+// evidence, never a success rate shared between two different games.
+export function triage(lab, queue) {
+  const trace = checkedTrace(lab);
+  const vocabulary = new Map([['uiSnapshot','observe'],['routeTo','routeTo'],
+    ['mergeBestPair','mergeBestPair'],['tapGenerator','tapGenerator']]);
+  const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 96;
+  check(trace.source === 'lab' && queue?.schema === 'observer-review/v1' &&
+    [queue.samples,queue.skipped,queue.repeated].every(count) &&
+    Array.isArray(queue.entries) && queue.entries.length <= games.length * vocabulary.size);
+  let total = queue.skipped + queue.repeated;
+  const seen = new Set();
+  const review = queue.entries.map(({game,retest,segments,blocked}) => {
+    check(games.includes(game) && vocabulary.has(retest) && count(segments) && segments > 0 &&
+      count(blocked) && blocked <= segments && (!blocked || retest === 'uiSnapshot'));
+    const key = game + '/' + retest;
+    check(!seen.has(key));
+    seen.add(key);
+    total += segments;
+    const results = trace.steps.filter(step => step.intent === vocabulary.get(retest));
+    const labEvidence = !results.length ? 'missing' :
+      trace.verdict === 'PASS' && results.every(step=>step.result === 'confirmed') ? 'confirmed' : 'review';
+    return {game,retest,segments,blocked,labEvidence};
+  });
+  check(total === queue.samples);
+  return {source:'review',labVerdict:trace.verdict,review};
+}
+
 // This manual checklist deliberately has no play-evidence schema, verdict or steps.
 const deviceGames = catalog.map(game => game.id);
 const nextChecks = new Map([
@@ -299,6 +327,7 @@ function readRadar(day = clock().day) {
 }
 
 function main([op, ...args]) {
+  if (op === 'triage' && args.length === 2) return triage(...args.map(readTrace));
   if (op === 'device' && args.length === 1) return fromDevice(readTrace(args[0]));
   if (op === 'coach' && args.length === 1) return coach(readTrace(args[0]));
   if (op === 'lab' && args.length === 1) return fromPlay(readTrace(args[0]));

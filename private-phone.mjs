@@ -179,13 +179,27 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
         return true;
       });
     },
+    async visibleGame() {
+      return guarded(async () => {
+        const pkg = await focused();
+        const enabled = (env.RADAR_SCREEN_GAMES || '').split(',').map(s=>s.trim());
+        for (const [id, name] of packages) if (pkg === name && enabled.includes(id)) return id;
+        return null;
+      });
+    },
     async capture(game) {
       return guarded(async () => {
         const pkg = target(game);
         ensure(await focused() === pkg);
-        const image = checkPng(await adb(['exec-out', 'screencap', '-p'], true));
-        ensure(await focused() === pkg);
-        return image;
+        const image = await adb(['exec-out', 'screencap', '-p'], true);
+        try {
+          checkPng(image);
+          ensure(await focused() === pkg);
+          return image;
+        } catch (error) {
+          image.fill(0);
+          throw error;
+        }
       });
     },
   });

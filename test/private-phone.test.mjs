@@ -61,7 +61,7 @@ function setup(data = {}) {
 
 test('private phone reconnects only its routed peer at the start and rechecks the route on every command', async () => {
   const { adapter, calls } = setup({connect:'already connected to ' + serial});
-  assert.deepEqual(Object.keys(adapter), ['checkIdle','launch','foreground','capture']);
+  assert.deepEqual(Object.keys(adapter), ['checkIdle','launch','foreground','visibleGame','capture']);
   assert.equal(await adapter.checkIdle(),true);
   assert.equal(await adapter.launch(game),true);
   assert.equal(await adapter.foreground(game),true);
@@ -86,6 +86,14 @@ test('private phone reconnects only its routed peer at the start and rechecks th
   assert.deepEqual(adb[1].args.slice(2),['shell','settings','get','secure','android_id']);
   assert.deepEqual(adb.find(c=>c.kind==='capture').args.slice(2),['exec-out','screencap','-p']);
   assert.doesNotMatch(JSON.stringify(calls),/kill-server|input tap|tcpip|do-not-pass/);
+});
+
+test('visibleGame never reports another app or an unconfigured game', async () => {
+  const env = { RADAR_SCREEN_GAMES:'yumtopia,flambe' };
+  assert.equal(await setup({env}).adapter.visibleGame(),'flambe');
+  assert.equal(await setup().adapter.visibleGame(),null);
+  assert.equal(await setup({env,focus:focus.replace('com.cola.game','com.other')}).adapter.visibleGame(),null);
+  await assert.rejects(setup({env,focus:focus.replace('GameActivity','Login')}).adapter.visibleGame(),denied);
 });
 
 test('Android 12 filters unrelated power fields and requires one complete idle pair', async () => {
