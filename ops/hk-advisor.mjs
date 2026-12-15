@@ -1,12 +1,12 @@
 // Optional layout evidence only. No device commands and no executable output.
 import {execFileSync} from 'node:child_process';
-import {lstatSync,constants,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {lstatSync,constants,readFileSync,writeFileSync,renameSync,linkSync,unlinkSync,readdirSync,openSync,closeSync,fsyncSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {budgetStatus,initBudget,reserveBudget,settleBudget} from '../budget.mjs';
 import {localDiagnosis} from '../prompts.mjs';
-import {classifyLayout} from './hk-screen.mjs';
+import {classifyLayout,validKey} from './hk-screen.mjs';
 import {enabledFor} from './pilot.mjs';
 import {focusStatus} from './focus.mjs';
 
@@ -24,15 +24,35 @@ function trusted(d,file,size) {
   return p;
 }
 
-function info(d=dir) {
+const db='qwen-budget.sqlite';
+const paused=reason=>({stage:'paused',reason});
+// Only metadata and the budget are needed to diagnose an interrupted setup.
+// Do not open the credential for status, even when it already exists.
+export function info(d=dir) {
+  let failure='directory';
   try {
     if(!stat(d))return {stage:'off'};
-    need(eligible(d));
-    trusted(d,auth,150);
-    trusted(d,'qwen-budget.sqlite',1<<26);
+    need(owned(stat(d)) && stat(d).isDirectory());
+    if(stat('qwen-budget.sqlite'))return paused('other-budget');
+    if(stat(join(d,'pause')))return paused('operator-pause');
+    const keyFile=stat(join(d,auth)),ledger=stat(join(d,db));
+    if(!ledger){
+      if(keyFile || readdirSync(d).length)return paused('incomplete-ledger');
+      return paused('needs-key');
+    }
+    failure='ledger';
+    trusted(d,db,1<<26);
     const budget=budgetStatus(d);
-    const stage=budget.canReserve&&!budget.reservedMicros?'ready':'paused';
-    const result={stage,budget};
+    if(!budget.canReserve||budget.reservedMicros)return {...paused('budget-blocked'),budget};
+    if(!keyFile){
+      const unused=budget.requests===0 && !budget.spentMicros && budget.availableMicros===budget.limitMicros;
+      return {...paused(unused && readdirSync(d).every(f=>f===db)?'resume-key':'key-missing'),budget};
+    }
+    failure='key-file';
+    trusted(d,auth,131);
+    need(keyFile.size>=27);
+    const result={stage:'ready',budget};
+    failure='observation';
     if (stat(join(d,note))) {
       const raw=readFileSync(trusted(d,note,512),{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW});
       const {at,game,scene}=JSON.parse(raw);
@@ -40,7 +60,7 @@ function info(d=dir) {
       result.last={at,game,scene};
     }
     return result;
-  } catch {return {stage:'paused'};}
+  } catch {return paused(failure);}
 }
 export function advisorStatus() {return info();}
 function prepare(frame,python,remaining) {
@@ -68,7 +88,7 @@ export async function reviewUnknown({game,observation,active,left,phone,python},
     need(Buffer.isBuffer(thumbnail)&&thumbnail.length>24&&thumbnail.length<=300000);
     need(await phone.foreground(game) && left()>11500 && okay());
     const key=readFileSync(trusted(vault,auth,150),{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW});
-    need(/^sk-[A-Za-z0-9_-]{24,128}$/.test(key));
+    need(validKey(key));
     const hold=reserveBudget(vault);
     need(active() && eligible(vault) && left()>11000);
     const {scene,usage}=await request({key,png:thumbnail});
@@ -84,29 +104,67 @@ export async function reviewUnknown({game,observation,active,left,phone,python},
   } finally {thumbnail?.fill(0);}
 }
 
-function setup(){
-  need(process.argv.length===3 && process.argv[2]==='setup' && process.getuid()!==0 &&
-    process.stdin.isTTY && process.stderr.isTTY && enabledFor(focusStatus()) && eligible(dir));
-  need(!stat(join(dir,auth)) && !stat(join(dir,'qwen-budget.sqlite')));
-  const helper='import getpass,sys,warnings; warnings.simplefilter("error", getpass.GetPassWarning); sys.stdout.write(getpass.getpass("GameRader HK Qwen3-VL-Plus API Key (hidden): "))';
-  const input=execFileSync('/usr/bin/python3',['-I','-B','-c',helper],
-    {timeout:180000,stdio:['inherit','pipe','inherit'],maxBuffer:150,env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}});
+// Reuse a verified, unspent grant when the first install stopped between the
+// ledger commit and publishing the key. No overwrite, no change to the expiry.
+export function provision(d,prompt) {
+  const state=info(d);
+  if(state.stage==='ready')return 'ALREADY_READY';
+  if(!['needs-key','resume-key'].includes(state.reason))return 'CHECK_'+(state.reason||'directory').replaceAll('-','_').toUpperCase();
+  let input,phase='TERMINAL';
   try {
-    need(/^sk-[A-Za-z0-9_-]{24,128}$/.test(input.toString('utf8')));
-    initBudget(dir);
-    writeFileSync(join(dir,auth),input,{flag:'wx',mode:0o600,flush:true});
-    need(info().stage==='ready');
-  } finally {input.fill(0);}
+    input=prompt();
+    if (!Buffer.isBuffer(input)||!validKey(input.toString('utf8')))return 'INPUT_FORMAT';
+    phase='STATE_CHANGED';
+    if (info(d).reason!==state.reason)return phase;
+    if (state.reason==='needs-key') {
+      phase='BUDGET_CREATE';
+      initBudget(d);
+    }
+    phase='BUDGET_VERIFY';
+    const current=info(d);
+    if(current.reason!=='resume-key' ||
+       (state.budget && state.budget.startedAt!==current.budget.startedAt))return phase;
+    phase='KEY_WRITE';
+    const temp=join(d,'.setup-'+randomUUID());
+    let created=false;
+    try {
+      const fd=openSync(temp,'wx',0o600);
+      created=true;
+      try {
+        writeFileSync(fd,input);
+        fsyncSync(fd);
+      } finally {closeSync(fd);}
+      phase='KEY_PUBLISH';
+      linkSync(temp,join(d,auth));
+    } finally {
+      if (created)unlinkSync(temp);
+    }
+    phase='CHECK_FINAL';
+    return info(d).stage==='ready'?'READY':phase;
+  } catch (error) {
+    if(phase==='TERMINAL' && (error?.status===2 || error?.signal==='SIGINT'))return 'CANCELLED';
+    return phase;
+  } finally {if(Buffer.isBuffer(input))input.fill(0);}
+}
+
+function setup(){
+  if(process.argv.length!==3 || process.argv[2]!=='setup' || process.getuid()===0 ||
+    !process.stdin.isTTY || !process.stderr.isTTY || !enabledFor(focusStatus()))return 'SESSION';
+  const prompt=fileURLToPath(new URL('./hk-prompt.py',import.meta.url));
+  // Do not time out and unexpectedly return to an echoing shell during paste.
+  return provision(dir,()=>execFileSync('/usr/bin/python3',['-I','-B',prompt],
+    {stdio:['inherit','pipe','inherit'],maxBuffer:256,env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}}));
 }
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){
   process.umask(0o077);
-  try {
-    console.error('Hong Kong only. Masked layout classification on eligible screens. Limit CNY 30 for 30 days. Ctrl+C to cancel.');
-    setup();
-    console.log('GameRader HK advisor ready. No API requests made during setup.');
-  } catch {
-    console.error('GameRader HK advisor setup incomplete. Do not reset the budget.');
+  console.error('Hong Kong only. Masked scene classification. Limit CNY 30 for 30 days. Ctrl+C cancels.');
+  let result='SESSION';
+  try {result=setup();} catch { /* Never print exception text or subprocess output. */ }
+  if (result==='READY'||result==='ALREADY_READY'){
+    console.log('HK_'+result+' - local setup verified. No API request made.');
+  } else {
+    console.error('HK_'+result+' - setup stopped. Do not paste a key at the shell prompt.');
     process.exitCode=1;
   }
 }

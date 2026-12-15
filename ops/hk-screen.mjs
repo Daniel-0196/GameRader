@@ -78,11 +78,13 @@ async function receipt(response,signal) {
   return {scene,usage:{prompt_tokens,completion_tokens,total_tokens}};
 }
 
+export const validKey=key=>typeof key==='string' && /^sk-(?!sp-)[A-Za-z0-9_-]{24,128}$/.test(key);
+
 export async function classifyLayout(options) {
   let timer;
   try {
     const {key,png,fetchImpl=globalThis.fetch}=options;
-    need(typeof key==='string' && /^sk-[A-Za-z0-9_-]{24,128}$/.test(key) && typeof fetchImpl==='function');
+    need(validKey(key) && typeof fetchImpl==='function');
     const body=JSON.stringify({model,n:1,stream:false,temperature:0,enable_thinking:false,max_tokens:128,
       response_format:{type:'json_object'},messages:[
         {role:'system',content:instruction},

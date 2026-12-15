@@ -837,3 +837,71 @@ test('no observation retry for sensitive or interrupted screens, and no decision
   }
   assert.equal(timer.inputs.length,0);
 });
+
+import {info as hkInfo,provision} from '../ops/hk-advisor.mjs';
+import {initBudget as createHKGrant,budgetStatus as hkBudget,reserveBudget as holdHK} from '../budget.mjs';
+import {fileURLToPath as fromFile} from 'node:url';
+
+function emptyVault(t){
+  folder(t);
+  const d=join(process.cwd(),'vault');
+  mkdirSync(d,{mode:0o700});
+  return d;
+}
+const mockKey=()=>Buffer.from('sk-'+'X'.repeat(32));
+
+test('the HK prompt waits through blank, masked and wrong-plan pastes without echoing',()=>{
+  const check=fromFile(new URL('./hk-prompt-check.py',import.meta.url));
+  const p=spawnSync('/usr/bin/python3',['-I','-B',check,process.execPath],{timeout:12000});
+  assert.equal(p.status,0);
+});
+test('HK setup detects input failure before initializing anything and publishes once',t=>{
+  const d=emptyVault(t);
+  assert.equal(hkInfo(d).reason,'needs-key');
+  for(const bad of ['','sk-***','sk-sp-'+'X'.repeat(32),'PRIVATE']){
+    const b=Buffer.from(bad);
+    assert.equal(provision(d,()=>b),'INPUT_FORMAT');
+    assert.ok(b.every(x=>x===0));
+  }
+  assert.equal(provision(d,()=>{throw Error('PRIVATE');}),'TERMINAL');
+  assert.deepEqual(readdirSync(d),[]);
+  const key=mockKey();
+  assert.equal(provision(d,()=>key),'READY');
+  assert.ok(key.every(x=>x===0));
+  assert.equal(hkInfo(d).stage,'ready');
+  assert.equal(hkBudget(d).requests,0);
+  assert.equal(statSync(join(d,'pilot-hk.key')).mode&0o777,0o600);
+  assert.equal(provision(d,()=>assert.fail()),'ALREADY_READY');
+  assert.doesNotMatch(JSON.stringify(hkInfo(d)),/sk-|PRIVATE/);
+});
+test('HK setup can fill only the missing key of an untouched grant preserving every budget field',t=>{
+  const d=emptyVault(t);
+  const start=createHKGrant(d,new Date(Date.now()-120000));
+  assert.equal(hkInfo(d).reason,'resume-key');
+  assert.equal(provision(d,mockKey),'READY');
+  assert.deepEqual(hkBudget(d),start);
+});
+test('an existing hold, partial key, or interrupted budget cannot be replaced',t=>{
+  const d=emptyVault(t);
+  createHKGrant(d);
+  writeFileSync(join(d,'pilot-hk.key'),'x',{mode:0o600});
+  assert.equal(hkInfo(d).reason,'key-file');
+  assert.equal(provision(d,mockKey),'CHECK_KEY_FILE');
+  holdHK(d);
+  assert.equal(provision(d,mockKey),'CHECK_BUDGET_BLOCKED');
+  assert.equal(hkBudget(d).reservedMicros,100000);
+  const other=join(d,'other');
+  mkdirSync(other,{mode:0o700});
+  writeFileSync(join(other,'qwen-budget.sqlite'),'',{mode:0o600});
+  assert.equal(provision(other,mockKey),'CHECK_LEDGER');
+  assert.equal(statSync(join(other,'qwen-budget.sqlite')).size,0);
+});
+test('a concurrent HK enrollment cannot replace or reinitialize an existing credential',t=>{
+  const d=emptyVault(t);
+  const r=provision(d,()=>{
+    assert.equal(provision(d,mockKey),'READY');
+    return mockKey();
+  });
+  assert.equal(r,'STATE_CHANGED');
+  assert.equal(hkInfo(d).stage,'ready');
+});
