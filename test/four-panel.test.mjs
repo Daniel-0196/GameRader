@@ -109,6 +109,32 @@ test('piped status shows just the linked private board with clear credit, no dec
   assert.doesNotMatch(first,/<svg|<meter|<script|PRIVATE|<img[^>]+src="http|↗/);
   assert.equal((first.match(/<article id=/g)||[]).length,4);
   assert.ok(first.indexOf('云手机实拍')<first.indexOf('查看运行记录'));
+  const countdown={topic:'season',phase:'end',unit:60,seconds:5400};
+  snapshot.experience=[{game,at,kind:'hint-event',features:['timer','season'],countdown,raw:'PRIVATE'},
+    {game,at:'2026-12-15T09:02:09.020Z',kind:'proposal-merge'},
+    {game,at:'2026-12-15T09:03:09.030Z',kind:'<script>PRIVATE'}];
+  const checked={stage:'complete',schema:'merge-vision/v1',mode:'shadow',model:'qwen3-vl-plus',game,
+    at:'2026-12-15T09:03:10.000Z',sourceAt:at,studyAt:'2026-12-15T09:02:00.000Z',
+    traceAt:'2026-12-15T09:03:00.000Z',frames:63,votes:2,expected:[[3,4],[3,5]],predicted:[[3,5],[3,4]],
+    verdict:'reversed',ms:1246,feeMicros:10000,metadata:'PRIVATE'};
+  snapshot.visualReview={mode:'shadow',limit:3,trials:[checked]};
+  const timed=render();
+  assert.match(timed,/起点和终点相反/);
+  assert.match(timed,/模型选择第 3 行第 5 格到第 4 格/);
+  assert.match(timed,/实机引导为第 3 行第 4 格到第 5 格/);
+  assert.doesNotMatch(timed,/与引导一致|PRIVATE/);
+  checked.verdict='matched';
+  assert.doesNotMatch(render(),/视觉模型判断|与引导一致|PRIVATE/);
+  delete snapshot.visualReview;
+  assert.match(timed,/实机时间线/);
+  assert.match(timed,/赛季活动提示，当时显示距结束 1 小时 30 分/);
+  assert.match(timed,/模型建议合成/);
+  assert.doesNotMatch(timed,/设备已收到合成动作|原格腾空|PRIVATE/);
+  snapshot.privateBoard.source='clock';snapshot.privateBoard.countdown=countdown;
+  const event=render();
+  assert.match(event,/云手机活动局部/);
+  assert.doesNotMatch(event,/云手机棋盘局部/);
+  delete snapshot.privateBoard.source;delete snapshot.privateBoard.countdown;
   snapshot.advisor.last.at='2026-12-15T09:06:01.010Z';
   const next=render();
   assert.doesNotMatch(next,/云手机实拍|data:image|<img/);

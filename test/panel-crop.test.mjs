@@ -4,7 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync,readFileSync,statSync,readdirSync,chmodSync
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {deflateSync,inflateSync} from 'node:zlib';
-import {rememberBoard,privateBoard,panelPhoto} from '../ops/panel-crop.mjs';
+import {rememberBoard,rememberEvent,privateBoard,panelPhoto} from '../ops/panel-crop.mjs';
 
 function sample(t) {
   const cwd=process.cwd(),dir=mkdtempSync(join(tmpdir(),'gr-crop-'));
@@ -61,4 +61,33 @@ test('ineligible scenes, stale apps, trailing content and corrupt buffers never 
   data.device.apps[0].version='71.0.0';
   assert.equal(privateBoard(data),undefined);
   assert.throws(()=>rememberBoard(last,pixels,data.device));
+});
+
+test('a masked clock replaces the board only with the exact local receipt, never from another source',t=>{
+  const {data,pixels,file}=sample(t);
+  const {last}=data.advisor;
+  const {game,at}=last;
+  rememberBoard(last,pixels,data.device,at);
+  assert.equal(privateBoard(data).capturedAt,at);
+  assert.throws(()=>rememberBoard(last,pixels,data.device,new Date(Date.parse(at)+1).toISOString()));
+  const features=['album','timer'],countdown={topic:'album',phase:'end',unit:1,seconds:640};
+  const row={game,at,source:'foreground',modelCalls:0,executed:0,current:{observed:true,cost:'unknown',
+    phase:'hint-event',features,countdown,raw:'PRIVATE'}};
+  for(const wrong of [{source:'web'},{executed:1},{modelCalls:1},{game:'travel'},
+    {current:{...row.current,guard:'consent'}},{current:{...row.current,features:['timer']}}])
+    assert.throws(()=>rememberEvent({...row,...wrong},pixels,data.device));
+  assert.equal(privateBoard(data).capturedAt,at);
+  rememberEvent(row,pixels,data.device);
+  assert.equal(privateBoard(data),undefined);
+  data.experience=[{game,at,kind:'hint-event',features,countdown}];
+  data.privateBoard=privateBoard(data);
+  assert.equal(panelPhoto(data,game).scene,'event');
+  assert.equal(readdirSync('observer').length,1);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/PRIVATE/);
+  data.experience[0].countdown={...countdown,seconds:641};
+  assert.equal(panelPhoto(data,game),null);
+  assert.equal(privateBoard(data),undefined);
+  data.experience[0].countdown=countdown;
+  data.experience.push(data.experience[0]);
+  assert.equal(privateBoard(data),undefined);
 });

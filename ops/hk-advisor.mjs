@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {budgetStatus,initBudget,reserveBudget,settleBudget} from '../budget.mjs';
 import {localDiagnosis} from '../prompts.mjs';
-import {classifyLayout,validKey} from './hk-screen.mjs';
+import {classifyLayout,proposeGesture,validKey} from './hk-screen.mjs';
 import {enabledFor} from './pilot.mjs';
 import {focusStatus} from './focus.mjs';
 
@@ -100,6 +100,41 @@ function prepare(frame,python,remaining,panel) {
   const evidence=localDiagnosis(frame,remaining,{explain:true});
   need(!evidence.guard && evidence.reading==='no-cue' && evidence.tags.length===1 && evidence.tags[0]==='unknown');
   enough(remaining()>16000);
+  return redactBuffers(frame,python,panel);
+}
+// Remain inside the existing observer, endpoint, privacy gate and budget.
+// This path has no device input capability and never updates scene evidence.
+export function maskedForVision(frame,python,remaining) {
+  need(Buffer.isBuffer(frame) && frame.length>24 && frame.length<=6*1024*1024 &&
+    frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
+  return prepare(frame,python,remaining,true);
+}
+export async function assessVisual({images,sourceAt,active,left},{vault=dir,request=proposeGesture}={}) {
+  const state=info(vault);
+  need(active() && eligible(vault) && state.stage==='ready' && state.last?.game==='tasty' &&
+    state.last.scene==='board' && state.last.at===sourceAt && state.review?.stage==='success' &&
+    state.review.game==='tasty' && state.review.at>=sourceAt &&
+    Date.parse(state.review.at)-Date.parse(sourceAt)<2500 &&
+    Array.isArray(images) && images.length===3 && images.every(f=>Buffer.isBuffer(f)&&f.length>24&&f.length<300000));
+  const key=readFileSync(trusted(vault,auth,150),{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW});
+  need(validKey(key) && left()>12500 && active());
+  const hold=reserveBudget(vault);
+  need(eligible(vault) && active() && left()>11000);
+  const start=performance.now();
+  const {decision,usage}=await request({key,images});
+  const ms=Math.ceil(performance.now()-start);
+  const feeMicros=settleBudget(vault,hold,usage);
+  need(usage && usage.prompt_tokens<=32000 && usage.completion_tokens<=128);
+  return {decision,ms,feeMicros};
+}
+export function eventPixels(frame,python,remaining) {
+  enough(remaining()>7000);
+  need(Buffer.isBuffer(frame) && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
+  const {small,pixels}=redactBuffers(frame,python,true);
+  small.fill(0);
+  return pixels;
+}
+function redactBuffers(frame,python,panel) {
   const result=execFileSync(python,['-I','-B',fileURLToPath(new URL('./hk_redact.py',import.meta.url)),...(panel?['--panel']:[])],
     {input:frame,maxBuffer:panel?900000:300000,timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],
       env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1'}});
@@ -124,6 +159,7 @@ export async function reviewUnknown({game,observation,active,left,phone,python,o
     need(await phone.foreground(game) && okay());
     stage='capture';
     const frame=await phone.capture(game);
+    const capturedAt=new Date().toISOString();
     try {
       need(okay() && Buffer.isBuffer(frame) && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
       stage='redaction';
@@ -157,7 +193,7 @@ export async function reviewUnknown({game,observation,active,left,phone,python,o
     renameSync(tmp,join(vault,note));
     stage='success';
     if (scene==='board' && typeof onBoard==='function' && pixels?.length===432*456*3 && active()) {
-      try {onBoard(receipt,pixels);} catch { /* A panel failure cannot influence billing or gameplay. */ }
+      try {onBoard(receipt,pixels,capturedAt);} catch { /* A panel failure cannot influence billing or gameplay. */ }
     }
   } catch (error) {
     if(error===deadline)stage='deadline';

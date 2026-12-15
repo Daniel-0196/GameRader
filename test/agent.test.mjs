@@ -1041,3 +1041,33 @@ test('high confidence over a notice button does not itself authorize accepting a
   assert.equal(result.outcome,'guard');assert.equal(result.submitted,0);
   assert.doesNotMatch(JSON.stringify(result.barrier),/PRIVATE|240|800/);
 });
+
+test('two actual foreground frames required for a clock, failure in mask does not alter a decision',async t=>{
+  folder(t);enroll(cfg);
+  const e=fixture('tasty');e.env.RADAR_SCREEN_GAMES='tasty';
+  let seconds=21,seen=0;
+  e.prompts=()=>{
+    const s='Sticker album event ends in 1:10:'+seconds--;
+    return diagnosePrompts([s,s],{eventTime:true});
+  };
+  e.onEvent=img=>{seen++;assert.equal(img,e.images.at(-1));throw Error('no preview');};
+  const r=await sample(e);
+  assert.equal(seen,1);
+  assert.deepEqual(save(r).current.countdown,{phase:'end',topic:'album',unit:1,seconds:4220});
+  assert.equal(r.executed,0);
+  assert.equal(r.modelCalls,0);
+  assert.ok(e.images.every(i=>!i.some(Boolean)));
+  assert.throws(()=>save({...r,current:{...r.current,countdown:{phase:'PRIVATE'}}}));
+  const s='Event starts in 1:10:00';
+  let round=0;
+  e.prompts=()=>diagnosePrompts(Array(2).fill(++round===1?s:s+' Privacy'),{eventTime:true});
+  assert.equal((await sample(e)).current.reason,'screen-guard');
+  assert.equal(seen,1);
+  e.prompts=()=>diagnosePrompts([s,s],{eventTime:true});
+  let foreground=0;
+  e.phone.foreground=async()=>++foreground<4;
+  const changed=await sample(e);
+  assert.equal(changed.current.observed,false);
+  assert.equal(changed.current.countdown,undefined);
+  assert.ok(e.images.every(i=>!i.some(Boolean)));
+});

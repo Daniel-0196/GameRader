@@ -5,9 +5,12 @@ import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
-import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
+import {advisorStatus,reviewUnknown,eventPixels} from './hk-advisor.mjs';
 import {timeline} from './session-view.mjs';
-import {rememberBoard,privateBoard} from './panel-crop.mjs';
+import {reviewGesture,visualStatus} from './visual-review.mjs';
+import {experience,updateExperience} from './device-history.mjs';
+import {cleanCountdown} from '../event-clock.mjs';
+import {rememberBoard,rememberEvent,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -88,7 +91,7 @@ export function decision(current) {
   return {intent:'observe',result:'confirmed',retest};
 }
 
-export async function sample({env,active,phone,inspect=inspector(python,digest),prompts,sleep,expected}) {
+export async function sample({env,active,phone,inspect=inspector(python,digest),prompts,sleep,expected,onEvent}) {
   let game=null, reason='idle';
   const done=current=>({source:'foreground',game,current,...decision(current),executed:0,modelCalls:0});
   try {
@@ -100,7 +103,7 @@ export async function sample({env,active,phone,inspect=inspector(python,digest),
       (expected===undefined || id===expected));
     game=id;
     const target=games.find(g=>g.id===id);
-    const result=await observe({phone,target,active,inspect,prompts,sleep});
+    const result=await observe({phone,target,active,inspect,prompts,sleep,onEvent});
     return done(active()?result:{observed:false,reason:'paused'});
   } catch { return done({observed:false,reason}); }
 }
@@ -126,6 +129,11 @@ function redact({game,current:c,executed,modelCalls,source}) {
       need(selectedIds.includes(game));
       current.features=cleanCues(c.features);
       need(current.features.length>0);
+    }
+    if (c.phase==='hint-event' && current.features?.includes('timer') && c.countdown!==undefined){
+      const value=cleanCountdown(c.countdown);
+      need(value && (value.topic==='event' || current.features.includes(value.topic)));
+      current.countdown=value;
     }
   } else {
     need(['idle','paused','foreground','capture','screen','loading','cost-or-guard','screen-guard','energy-hint',
@@ -218,6 +226,10 @@ export function summary() {
       if(entries.length)data.notices=entries;
       const session=timeline(data);
       if(session)data.session=session;
+      if (data.pilot.enabled && enabledFor(data.focus)) {
+        const prediction=visualStatus();
+        if(prediction)data.visualReview=prediction;
+      }
     }
   }
   if (stat(inventoryFile)) {
@@ -225,6 +237,7 @@ export function summary() {
     catch { data.device={unavailable:true}; }
   }
   data.coverage=coverage(rows);
+  if(data.pilot?.enabled && enabledFor(data.focus))data.experience=experience(data,rows);
   if (rows.length) {
     const {at,game,current:c}=rows.at(-1);
     const status=c.observed?c.phase:c.reason;
@@ -373,10 +386,20 @@ async function watchFour(env) {
     const device=await refreshInventory(phone,active);
     const grant=focusStatus();
     const observeTitle=async(expected,allowed)=>{
-      const item=await sample({env:scope,phone,active:allowed,expected,sleep:wait,
-        prompts:image=>localDiagnosis(image,remaining,{explain:true})});
-      if (item.game===expected && selectedIds.includes(item.game) && allowed()) return save(item);
-      throw Error();
+      let pixels;
+      try {
+        const item=await sample({env:scope,phone,active:allowed,expected,sleep:wait,
+          prompts:image=>localDiagnosis(image,remaining,{explain:true,eventTime:true}),
+          onEvent:image=>{
+            if(pilot && allowed() && scheduled())pixels=eventPixels(image,python,remaining);
+          }});
+        need(item.game===expected && selectedIds.includes(item.game) && allowed());
+        const saved=save(item);
+        if(pixels && saved.current.countdown && pilot && allowed() && scheduled()){
+          try {rememberEvent(saved,pixels,device);} catch { /* Do not affect the observation. */ }
+        }
+        return saved;
+      } finally {pixels?.fill(0);}
     };
     if (pilot) {
       const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
@@ -385,7 +408,7 @@ async function watchFour(env) {
       const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
       const entry=await noticeStudy(context);
       if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
-      const series=await boardSeries(context);
+      const series=await boardSeries({...context,reviewMotion:input=>reviewGesture(context,input)});
       const still=series?.still;
       if (series && !still?.proof) {
         if (series.stage==='decoration')await examineBlock(context);
@@ -408,7 +431,7 @@ async function watchFour(env) {
                 view.reading==='no-cue' && !view.guard && remaining()<20500)return {layoutTimeShort:true};
             if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
               game:games.find(g=>g.id===id),left:remaining,
-              onBoard:(receipt,pixels)=>{if(valid())rememberBoard(receipt,pixels,device);}});
+              onBoard:(receipt,pixels,capturedAt)=>{if(valid())rememberBoard(receipt,pixels,device,capturedAt);}});
             return observation;
           },
           read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
@@ -438,7 +461,13 @@ async function watchFour(env) {
     }
     return output;
   } catch {return {stage:'check-device'};}
-  finally {release();}
+  finally {
+    try {
+      if(active() && scheduled() && enabledFor(focusStatus()) && remaining()>1400)
+        updateExperience(summary(),recent());
+    } catch { /* Never let a diagnostic failure change the decision or reservation. */ }
+    finally {release();}
+  }
 }
 
 async function main(op) {

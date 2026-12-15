@@ -8,6 +8,7 @@ import {games} from '../history.mjs';
 import {privatePhone} from '../private-phone.mjs';
 import {localDiagnosis,cleanGuard,cleanCues} from '../prompts.mjs';
 import {selectedIds} from '../phone-catalog.mjs';
+import {repeatedCountdown} from '../event-clock.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 
 const game = games.find(g=>g.id==='yumtopia');
@@ -35,18 +36,19 @@ export function inspector(python,digest) {
     env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
 
-export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep=wait,target=game}) {
+export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep=wait,target=game,onEvent}) {
   let stage='idle';
   const stop = reason => ({observed:false,reason});
   try {
     need(active() && await phone.checkIdle()===true);
-    const frames=[];
+    const frames=[],clocks=[];
     for (let i=0;i<2;i++) {
       if (i) await sleep(650);
       stage='foreground';
       need(active() && await phone.foreground(target)===true);
       stage='capture';
       const image = await phone.capture(target);
+      const sampled=performance.now();
       try {
         stage='screen';
         need(active() && image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
@@ -80,14 +82,25 @@ export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep
             ['empty','partial','advance','no-cue','mixed'].includes(evidence.reading)
               ?{reading:evidence.reading}:{})};
           frames.push({phase:'hint-'+cues[0],cost:'unknown',...(features.length?{features}:{})});
+          if(cues[0]==='event' && selectedIds.includes(target.id)) {
+            clocks.push({at:sampled,value:evidence.countdown,only:tags.length===1});
+            if(i===1 && onEvent && clocks.length===2 && clocks.every(c=>c.only) &&
+                JSON.stringify(frames[0].features)===JSON.stringify(features) &&
+                repeatedCountdown(clocks[0].value,clocks[1].value,sampled-clocks[0].at)) {
+              // The caller may prepare a mask in memory. Persistence waits
+              // for the final foreground check and the saved observation.
+              try {onEvent(image);} catch { /* An unavailable preview is optional. */ }
+            }
+          }
         }
       } finally { image.fill(0); }
       stage='foreground';
       need(active() && await phone.foreground(target)===true && active());
     }
+    const counter=clocks.length===2?repeatedCountdown(clocks[0].value,clocks[1].value,clocks[1].at-clocks[0].at):null;
     return frames[0].phase===frames[1].phase && frames[0].cost===frames[1].cost &&
       JSON.stringify(frames[0].features)===JSON.stringify(frames[1].features)
-      ? {observed:true,...frames[0]} : stop('disagreement');
+      ? {observed:true,...frames[0],...(counter?{countdown:counter}:{})} : stop('disagreement');
   } catch { return stop(stage); }
 }
 

@@ -147,7 +147,9 @@ test('only an approved board receipt makes the separate, already masked crop ava
     const {input,options,preview,vault}=fixture(t);
     const pixels=Buffer.alloc(432*456*3,8);
     let count=0;
-    input.onBoard=(receipt,data)=>{
+    input.onBoard=(receipt,data,capturedAt)=>{
+      assert.equal(new Date(capturedAt).toISOString(),capturedAt);
+      assert.ok(capturedAt<=receipt.at);
       count++;
       assert.equal(data,pixels);
       assert.deepEqual(receipt,info(vault).last);

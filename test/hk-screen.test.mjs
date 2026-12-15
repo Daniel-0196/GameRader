@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {crc32,deflateSync} from 'node:zlib';
-import {classifyLayout,validKey} from '../ops/hk-screen.mjs';
+import {classifyLayout,proposeGesture,validKey} from '../ops/hk-screen.mjs';
 
 // Synthetic transport fixtures only. Every call injects an offline fetch.
 const key='sk-'+'x'.repeat(32);
@@ -159,4 +159,26 @@ test('retain only known response categories for a failed HK review',async()=>{
     [400,'http-400'],[404,'http-404'],[200,'receipt'],[418,'request']]) {
     await assert.rejects(invoke(async()=>new Response('PRIVATE',{status})),e=>safe(e) && e.stage===stage);
   }
+});
+
+test('the shadow prompt has exactly three masked thumbnails in temporal order, no device telemetry or answer',async()=>{
+  const images=[png,fixture({color:6}),fixture({filter:1})];
+  let calls=0;
+  const request=(content,photos=images)=>proposeGesture({key,images:photos,expected:'PRIVATE',fetchImpl:async(url,opts)=>{
+    calls++;
+    const body=JSON.parse(opts.body);
+    assert.equal(url,'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1/chat/completions');
+    assert.equal(body.model,'qwen3-vl-plus');
+    const messages=body.messages[1].content;
+    assert.equal(messages.length,4);
+    for(let i=0;i<3;i++)assert.equal(messages[i].image_url.url,'data:image/png;base64,'+images[i].toString('base64'));
+    assert.doesNotMatch(body.messages[0].content+messages[3].text,/左右|向右|向左|第\d行|PRIVATE|tasty|46,338/i);
+    return reply({choices:[{finish_reason:'stop',message:{role:'assistant',content}}],usage});
+  }});
+  const decision={action:'drag',from:[140,718],to:[328,719]};
+  assert.deepEqual(await request(JSON.stringify(decision)),{decision,usage});
+  assert.deepEqual(await request('{"action":"tap","at":[31,9]}'),{decision:null,usage});
+  for(const bad of [images.slice(0,2),[...images,png],[png,png,fixture({metadata:true})],[png,png,Buffer.alloc(0)]])
+    await assert.rejects(request('{}',bad),safe);
+  assert.equal(calls,2);
 });

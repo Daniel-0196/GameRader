@@ -1,5 +1,7 @@
 // Offline renderer. Pipe the private status or supply an owner-only file.
 // node ops/four-panel.mjs - /absolute/panel.html [logos.json]
+import {cleaned} from './device-history.mjs';
+import {checkedTrial,referenceFor} from './visual-decision.mjs';
 import {panelPhoto} from './panel-crop.mjs';
 import {selectedLogo} from './four-media.mjs';
 import {readFileSync, writeFileSync, lstatSync, constants, openSync, closeSync, fstatSync, ftruncateSync, fchmodSync, readSync} from 'node:fs';
@@ -339,7 +341,8 @@ const noticeTime=g=>{
   return n?.stage==='measured' && g.pilot?.at && utc(n.sourceAt)===g.pilot.at &&
     utc(n.at)>=g.pilot.at && utc(n.at)-g.pilot.at<22*60000?utc(n.at):0;
 };
-const last=Math.max(posted,inventoryAt,refreshed,evidenceAt,...games.flatMap(g=>[g.checkAt,g.pilot?.at||0,noticeTime(g)]));
+const trail=auto?cleaned(data.experience).filter(r=>utc(r.at) && byId(r.game)?.installed):[];
+const last=Math.max(utc(trail.at(-1)?.at),posted,inventoryAt,refreshed,evidenceAt,...games.flatMap(g=>[g.checkAt,g.pilot?.at||0,noticeTime(g)]));
 function handSummary(){
   const m=data.handTrace?.motion;
   if(!latest?.hand || !['tracked','animation'].includes(latest.hand.stage) ||
@@ -386,21 +389,107 @@ function reading(g) {
   return [g.detail,g.features?'实机记录曾出现'+g.features+'提示。':g.next];
 }
 const shortTime=t=>fmt(t).slice(0,9)===fmt(last).slice(0,9)?fmt(t).slice(-5):fmt(t);
+const kinds=new Map(Object.entries({
+  'scene-board':'识别到棋盘','scene-story':'识别到剧情画面','scene-event':'画面疑似活动页，时间未确认',
+  'board-measured':'已核对棋盘布局','motion-right':'引导手势重复向右拖动','motion-left':'引导手势重复向左拖动',
+  'no-action':'本轮未识别到可执行操作','paid-guard':'疑似付费提示，未操作','terms-guard':'隐私或协议提示，未操作',
+  'entry-guard':'入口待核实，未操作','study-held':'独立复核未通过，未执行合成','proposal-merge':'模型建议合成，尚需核对发送结果',
+  'post-cells':'原格腾空，目标格变化','post-changed':'操作后画面变化','post-unknown':'后续画面无法核实',
+  'post-same':'操作后未确认变化','pending':'已预留操作，发送结果待核实',
+  'sent-merge':'设备已收到合成动作','sent-story':'设备已收到剧情操作','sent-terms':'设备已收到协议操作',
+  'sent-google-login':'设备已收到登录操作','sent-play':'设备已收到开始操作'
+}));
+function describe(r) {
+  if(r.kind!=='hint-event')return kinds.get(r.kind)??'两帧都出现'+phases.get(r.kind);
+  const c=r.countdown;
+  if(!c)return '两帧都有活动相关提示，时间未确认';
+  const title={event:'活动',album:'相册活动',season:'赛季活动',workshop:'工坊活动',milestone:'阶段目标'}[c.topic];
+  const when={start:'距开始',end:'距结束',left:'剩余'}[c.phase];
+  let left=c.seconds;
+  const parts=[];
+  for(const [u,s] of [[86400,'天'],[3600,'小时'],[60,'分'],[1,'秒']]){
+    if(u<c.unit)break;
+    if(left>=u || u===c.unit)parts.push(Math.floor(left/u)+' '+s);
+    left%=u;
+  }
+  return title+'提示，当时显示'+when+' '+parts.join(' ');
+}
+function activity(g) {
+  const records=trail.filter(r=>r.game===g.id && ['hint-event','scene-event'].includes(r.kind));
+  const row=records.findLast(r=>r.countdown)??records.at(-1);
+  return row?fmt(utc(row.at))+'，'+describe(row)+'。':'';
+}
+function historyBlock() {
+  if(!trail.length)return '';
+  const list=trail.slice().reverse().map(r=>{
+    const g=byId(r.game);
+    const when=shortTime(utc(r.at))+':'+r.at.slice(17,19);
+    return '<li><time datetime="'+r.at+'">'+when+'</time><b>'+(g.cn||g.name)+'</b><span>'+describe(r)+'</span></li>';
+  });
+  const more=list.length>5?'<details><summary><span>查看更早的 '+(list.length-5)+' 条记录</span><span>收起早期记录</span></summary><ol>'+list.slice(5).join('')+'</ol></details>':'';
+  return '<section class="list log"><h2>实机时间线</h2><ol>'+list.slice(0,5).join('')+'</ol>'+more+'</section>';
+}
+function visionPanel(){
+  const list=data.visualReview;
+  if(!auto || !byId('tasty').installed || list?.mode!=='shadow' || !Array.isArray(list.trials) ||
+    list.limit!==3 || !list.trials.length || list.trials.length>3 || list.unavailable)return '';
+  const reasons={
+    samples:'没有取得三张连续的引导画面。',mask:'脱敏检查未通过，没有把这一组图片交给模型。',
+    obscured:'目标物品被遮挡，本轮没有调用视觉模型。',focus:'前台游戏发生变化。',timing:'可用时间不足。',pending:'正在等候返回结果。',request:'未收到可核验的模型回执。'
+  };
+  const desc={matched:'与引导一致',reversed:'起点和终点相反',different:'选中了其他格子',
+    'off-grid':'落点不明确',wait:'需要更多画面',abstained:'建议暂不操作',invalid:'回答不符合约定'};
+  const coords=pair=>'第 '+pair[0][0]+' 行第 '+pair[0][1]+' 格到'+
+    (pair[1][0]===pair[0][0]?'':'第 '+pair[1][0]+' 行')+'第 '+pair[1][1]+' 格';
+  const rows=[];
+  const seen=new Set();
+  for(const item of list.trials){
+    if(!utc(item?.traceAt) || !utc(item?.at) || item.at<item.traceAt || seen.has(item.traceAt))return '';
+    seen.add(item.traceAt);
+    const time=fmt(utc(item.at));
+    if(item.stage!=='complete'){
+      if(!Object.hasOwn(reasons,item.stage))return '';
+      rows.push('<li><time>'+time+'</time><strong>本轮未评分</strong><span>'+reasons[item.stage]+'</span></li>');
+      continue;
+    }
+    try {
+      const trial=checkedTrial(item);
+      if(trial.traceAt===data.handTrace?.at){
+        const check=referenceFor(data.boardStudy,data.handTrace);
+        if(check.studyAt!==trial.studyAt || check.sourceAt!==trial.sourceAt ||
+          check.frames!==trial.frames || check.votes!==trial.votes ||
+          JSON.stringify(check.expected)!==JSON.stringify(trial.expected))return '';
+      }
+      const guess=trial.predicted?'模型选择'+coords(trial.predicted)+'。':'';
+      const actual='实机引导为'+coords(trial.expected)+'。';
+      rows.push('<li><time>'+time+'</time><strong>'+desc[trial.verdict]+'</strong><span>'+guess+
+        (trial.verdict==='matched'?'':actual)+'<small>'+trial.frames+' 帧 · '+trial.votes+' 次同向手势 · 模型用时 '+
+        (trial.ms/1000).toFixed(2)+' 秒 · 账本记入 '+(trial.feeMicros/1000000).toFixed(2)+' 元</small></span></li>');
+    } catch {return '';}
+  }
+  return '<section class="list log vision"><h2>Tasty Travels · 视觉模型判断</h2><p>Qwen3-VL-Plus 根据三张脱敏画面判断拖动方向。服务器用同一段实机录屏核对，没有按这个建议操作手机。</p><ol>'+
+    rows.reverse().join('')+'</ol></section>';
+}
 function credits(p) {return '云手机实拍 · '+shortTime(utc(p.at))+' · 已脱敏';}
 function card(g) {
   const p=g.photo;
-  const [state,copy]=reading(g);
+  const [state,copy]=p?.scene==='event' && utc(p.recordedAt)>=(g.pilot?.at||0)-10000?
+    ['发现活动倒计时','两次画面中的活动提示和时间读数相符。活动名称还需确认。']:reading(g);
   const title=g.cn?g.cn:g.name;
-  const at=Math.max(noticeTime(g),g.id==='tasty' && latest?evidenceAt:0,g.pilot?.at||g.checkAt);
+  const at=Math.max(utc(p?.recordedAt),noticeTime(g),g.id==='tasty' && latest?evidenceAt:0,g.pilot?.at||g.checkAt);
   const logo=g.logo?'<img class="logo" width="48" height="48" src="'+g.logo+'" alt="">':'';
   const time=at?shortTime(at):'';
   const label=g.install==='设备不兼容'?'未安装':g.pilot?.at?'最近观察 '+time:g.install;
   const caption=p?credits(p):'';
-  const illustration=p?'<figure class="lead"><button type="button" class="shot" popovertarget="images-'+g.id+'" aria-label="放大查看 '+title+' 实机截图"><img alt="'+title+' 云手机棋盘局部" src="'+p.src+'"></button><figcaption>'+caption+
+  const illustration=p?'<figure class="lead"><button type="button" class="shot" popovertarget="images-'+g.id+'" aria-label="放大查看 '+title+' 实机截图"><img alt="'+title+' 云手机'+(p.scene==='event'?'活动':'棋盘')+'局部" src="'+p.src+'"></button><figcaption>'+caption+
      '</figcaption></figure><div class="gallery" id="images-'+g.id+'" popover="auto" aria-label="'+title+' 实机截图"><div class="gallerytop"><strong>'+title+'</strong><button type="button" popovertarget="images-'+g.id+'" popovertargetaction="hide">关闭</button></div><figure><img src="'+p.src+'" alt="实机画面"><figcaption>'+caption+'</figcaption></figure></div>':'';
   const action=g.pilot?.counts?'已发送 '+g.pilot.submitted+' 次操作，确认 '+g.pilot.confirmed+' 次画面变化。':'';
   const step=latest?.batch?.stage==='ready'?'棋盘和引导已通过独立检查。':'';
-  const record=p?'<div class="trace"><h4>游玩进度</h4><p>'+action+(g.id==='tasty'?step:'')+'</p><h4>游戏内活动</h4><p>本次画面未能确认活动名称或排期。</p></div>':'';
+  const event=activity(g);
+  const progress=action+(g.id==='tasty' && p?.scene==='board'?step:'');
+  const record=p?'<div class="trace">'+(progress?'<h4>游玩进度</h4><p>'+progress+'</p>':'')+
+    '<h4>游戏内活动</h4><p>'+(event||'本次画面未能确认活动名称或排期。')+'</p></div>':
+    (event?'<p class="summary">'+event+'</p>':'');
   return '<article id="'+g.id+'" class="game '+(p?'real':'textonly')+'">'+
     '<div class="identity">'+logo+'<div><h2>'+title+'</h2><small>'+[g.cn?g.name:'',label].filter(Boolean).join(' · ')+'</small></div></div>'+
     illustration+'<div class="body"><h3>'+state+'</h3><p class="summary">'+copy+'</p>'+record+'</div>'+
@@ -426,7 +515,7 @@ const html=`<!doctype html>
 *{box-sizing:border-box}
 :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#192228;background:#fafaf8;line-height:1.64;--muted:#59676e;--line:#dfe4e3;--ink:#173630;--link:#096458;font-variant-numeric:tabular-nums}
 body,figure,p,h1,h2,h3,h4,ol,ul{margin:0}ul,ol{list-style:none;padding:0}
-body{overflow-wrap:anywhere}main{width:min(1320px,93%);margin:0 auto;padding:30px 0}
+body{overflow-wrap:anywhere}main{width:min(1070px,91%);margin:0 auto;padding:30px 0}
 a,button{font:inherit;cursor:pointer;color:var(--link);text-underline-offset:4px;text-decoration-thickness:1px}
 button{display:inline-block;color:var(--link);border:0;padding:0;background:none;text-align:left}
 a:hover,button:hover,summary:hover{color:#083b34;text-decoration:underline}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #167c70;outline-offset:3px}
@@ -434,9 +523,9 @@ header{display:flex;align-items:end;justify-content:space-between;flex-wrap:wrap
 .brand{font:650 15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.2px;color:var(--link)}
 h1{font-size:31px;letter-spacing:-1px;line-height:1.35;margin:4px 0 0;font-weight:660}
 header p{text-align:right;font-size:14px;color:var(--muted)}header p span{display:block;font-size:13px;margin-top:3px}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+
 .game{display:grid;grid-template-columns:38% minmax(0,1fr);grid-template-rows:max-content 1fr auto;grid-template-areas:"lead identity" "lead body" "lead links";gap:14px 22px;background:white;border:1px solid var(--line);padding:21px;border-radius:16px;min-width:0;align-items:start}
-.game.textonly{grid-template-columns:1fr;grid-template-areas:"identity" "body" "links"}
+
 .identity{grid-area:identity;display:flex;align-items:center;gap:12px;min-width:0}
 .logo{display:block;border-radius:11px;object-fit:contain;flex:none}
 h2{font-size:22px;line-height:1.28;font-weight:660;letter-spacing:-.6px}
@@ -446,7 +535,7 @@ small,figcaption{color:var(--muted);font-size:12px;line-height:1.55}.identity sm
 .lead figcaption{margin-top:9px;font-size:12px}
 .body{grid-area:body;font-size:14px;line-height:1.7}
 h3{font-size:17px;font-weight:650;line-height:1.5;letter-spacing:-.15px;margin:3px 0 5px}
-.summary{font-size:15px;color:#313f46}.caption{margin-top:11px;color:var(--muted)}.caption b{font-weight:600;color:#34464c;margin-right:8px}
+.summary{font-size:15px;color:#313f46}
 .links{grid-area:links;display:flex;gap:6px 16px;align-items:center;align-self:end;flex-wrap:wrap;font-size:13px;line-height:1.8}
 .links a,.links button{text-decoration:underline;text-underline-offset:3px;text-decoration-color:#7ca99e}
 .real{grid-template-columns:51% minmax(0,1fr);align-content:start}
@@ -454,9 +543,6 @@ h3{font-size:17px;font-weight:650;line-height:1.5;letter-spacing:-.15px;margin:3
 .gallery{padding:18px 22px 22px;color:inherit;border:0;border-radius:13px;max-height:94vh;width:fit-content;max-width:min(95vw,1220px);overscroll-behavior:contain}
 .gallery::backdrop{background:rgba(11,17,19,.75)}
 .gallerytop{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 12px;background:white;position:sticky;top:-18px;padding:10px 0}
-.photos{display:flex;flex-wrap:wrap;gap:22px;justify-content:center}.photos figure{min-width:0;max-width:min(370px,39vh);flex:1 1 210px}
-.photos img{display:block;width:100%;height:auto;border-radius:9px}.photos figcaption{font-size:14px;margin-top:9px}
-.photos b{display:block;font-size:14px;color:var(--ink);margin-bottom:2px}
 .foot,details{font-size:13px;color:var(--muted)}.foot{margin:19px 0}.foot span{margin-right:12px}
 details{border-top:1px solid var(--line);padding-top:16px}
 summary{cursor:pointer;list-style:none;width:fit-content;color:var(--link);font-weight:550;font-size:14px}
@@ -469,7 +555,9 @@ summary span:last-child,details[open] summary span:first-child{display:none}deta
 .session li b,.session time{display:block;font-weight:500}.session b{color:#1e3641}.session time{font-size:12px}
 @media(max-width:1220px){.game{padding:17px;gap:12px 17px}.real{grid-template-columns:46% minmax(0,1fr)}.grid{gap:16px}h2{font-size:20px}.identity small{font-size:12px}.summary{font-size:14px}.logo{width:43px;height:43px}}
 
-main{width:min(1070px,91%)}.grid{display:block}
+.log li{display:grid;grid-template-columns:160px 168px minmax(0,1fr);gap:10px 16px;border-top:1px solid var(--line);padding:10px 0;font-size:14px}
+.vision p{font-size:14px;color:var(--muted);margin-bottom:12px}.vision small{display:block;margin-top:4px}.log time{color:var(--muted);font-size:13px}.log b{font-weight:550}.log details{padding:10px 0}.log summary{margin-bottom:8px}
+@media(max-width:730px){.log li{grid-template-columns:auto minmax(0,1fr);gap:3px 12px}.log li span{grid-column:1/-1}}
 .game{gap:22px 34px;padding:25px 30px 25px 25px}
 .game.real{grid-template-columns:min(44%,432px) minmax(0,1fr);align-items:start}
 .real .identity{padding-top:12px}.real .body{font-size:16px}.real .summary{font-size:16px}
@@ -478,7 +566,7 @@ main{width:min(1070px,91%)}.grid{display:block}
 .trace h4{margin:16px 0 4px;font-size:15px;color:var(--muted);font-weight:500}
 .trace p{font-size:15px}.gallery img{display:block;width:min(620px,85vw,67vh);height:auto}.gallery figcaption{text-align:center}
 .list{margin-top:26px}.list>h2{font-size:18px;color:#34454b;font-weight:600;margin-bottom:7px}
-.textonly.game{padding:19px 0;grid-template-areas:"identity body";grid-template-columns: minmax(226px,31%) 1fr;align-items:center;border:0;border-radius:0;border-top:1px solid var(--line);background:none}
+.textonly.game{grid-template-rows:auto;padding:19px 0;grid-template-areas:"identity body";grid-template-columns: minmax(226px,31%) 1fr;align-items:center;border:0;border-radius:0;border-top:1px solid var(--line);background:none}
 .textonly h2{font-size:18px;letter-spacing:-.25px}.textonly .logo{width:42px;height:42px}
 .textonly h3{font-size:15px;margin:0 0 2px}.textonly .summary{font-size:14px;color:var(--muted)}
 @media(max-width:820px){
@@ -498,8 +586,10 @@ main{padding:18px 0}header p{font-size:13px}header{margin-bottom:20px}
 <header><div><div class="brand">GameRader</div><h1>云手机游玩实录</h1></div>
 <p>香港云手机已安装 ${installed} 款　·　${countPhotos} 张实机截图<span>${day}　北京时间</span></p></header>
 <div class="grid">${ordered.filter(g=>g.photo).map(card).join('')}</div>
+${visionPanel()}
 ${countPhotos<games.length?'<section class="list"><h2>暂无实机截图</h2>'+ordered.filter(g=>!g.photo).map(card).join('')+'</section>':''}
-<p class="foot">只展示服务器取得并通过安全检查的游戏画面。登录、协议、支付页面不留图。没有实机证据时，不推断活动开放时间。</p>
+${historyBlock()}
+<p class="foot">只展示服务器取得并通过安全检查的游戏画面。登录、协议、支付页面不留图。只保留最新一张脱敏图。倒计时按观察时记录，实际排期以游戏内为准。</p>
 <details><summary><span>查看运行记录和模型费用</span><span>收起运行记录和模型费用</span></summary>
 <div class="details"><p>${identified?modelName+'　·　':''}${agentStatus}</p>${visualBudget()}
 <p>费用按应用账本统计。已发送表示设备收到操作，画面变化不能单独证明游戏目标已完成。</p>

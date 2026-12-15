@@ -1,5 +1,6 @@
 // Diagnostic only. No raw OCR, coordinates, device metadata or action requests.
 import { execFileSync } from 'node:child_process';
+import {countdown} from './event-clock.mjs';
 
 // First matching category in each layout. A hint such as a currency symbol
 // can be an OCR artifact. Even a weak or one-sided match still blocks.
@@ -81,7 +82,7 @@ export function cleanCues(value) {
   return [...cues.keys()].filter(k=>value.includes(k));
 }
 
-export function diagnosePrompts(readings,{explain=false}={}) {
+export function diagnosePrompts(readings,{explain=false,eventTime=false}={}) {
   if (!Array.isArray(readings) || readings.length !== 2) return {tags:['unknown']};
   const results = [readings[0],readings[1]].map(s => typeof s === 'string' && s.length <= 8192
     ? s.normalize('NFKC').replace(/\s+/g, ' ') : null);
@@ -92,6 +93,10 @@ export function diagnosePrompts(readings,{explain=false}={}) {
   const features=[...cues].filter(([,pattern])=>results.every(s=>pattern.test(s))).map(([key])=>key);
   const out={tags:shared.length ? shared.map(([key]) => key) : ['unknown'],
     ...(features.length?{features}:{})};
+  if(eventTime && out.tags.includes('event') && !out.tags.some(k=>['energy','loading'].includes(k))){
+    const timer=countdown(results,features);
+    if(timer)out.countdown=timer;
+  }
   if (explain) {
     const blank=results.filter(s=>!s.trim()).length;
     out.reading=blank===2?'empty':blank===1?'partial':out.tags.includes('advance')?'advance':

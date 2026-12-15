@@ -1,14 +1,17 @@
 // Local panel only. One cropped, text-masked RGB buffer tied to the exact
-// successful board receipt. No path, URL or file metadata from the phone.
+// board receipt or two-frame event clock. No path, URL or file metadata from the phone.
 import {constants,lstatSync,openSync,readFileSync,writeFileSync,renameSync,unlinkSync,closeSync,fstatSync} from 'node:fs';
 import {crc32,deflateSync,inflateSync} from 'node:zlib';
 import {randomUUID} from 'node:crypto';
+import {cleanCountdown} from '../event-clock.mjs';
+import {referenceFor,checkedTrial} from './visual-decision.mjs';
 
 const versions=new Map([['gossip','4.14.0'],['tasty','70.0.0'],['foodstars','1.60.0']]);
 const file='observer/latest-masked-board.v1';
 const width=432,height=456,stride=1+width*3,size=height*stride;
 const need=ok=>{if(!ok)throw Error('Private board unavailable');};
-const iso=t=>typeof t==='string' && new Date(t).toISOString()===t;
+const iso=t=>typeof t==='string' && Number.isFinite(Date.parse(t)) && new Date(t).toISOString()===t;
+const within=(t,at)=>iso(t) && t<=at && Date.parse(at)-Date.parse(t)<108000;
 const secure=s=>s.uid===process.getuid() && !(s.mode&0o077);
 function folder(){
   const s=lstatSync('observer');
@@ -30,10 +33,31 @@ function prepare(pixels) {
     try {return compressed.toString('base64');} finally {compressed.fill(0);}
   } finally {scan.fill(0);}
 }
-export function rememberBoard({game,scene,at},pixels,device) {
+export function rememberBoard({game,scene,at},pixels,device,capturedAt) {
   need(scene==='board' && supported(device,game) && iso(at));
+  if(capturedAt!==undefined)need(within(capturedAt,at));
+  save({game,at,...(capturedAt?{capturedAt}:{})},pixels);
+}
+export function rememberMotion(trial,pixels,device,capturedAt) {
+  const {game,traceAt:at,studyAt}=checkedTrial(trial);
+  need(supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt);
+  save({game,at,capturedAt,source:'motion'},pixels);
+}
+function clock(row){
+  const timer=cleanCountdown(row?.countdown);
+  return timer && Array.isArray(row.features) && row.features.includes('timer') &&
+    (timer.topic==='event'||row.features.includes(timer.topic))?timer:undefined;
+}
+export function rememberEvent({game,at,source,executed,modelCalls,current},pixels,device) {
+  need(source==='foreground' && executed===0 && modelCalls===0 && supported(device,game) && iso(at) &&
+    current?.observed===true && current.phase==='hint-event' && current.cost==='unknown' && !current.guard);
+  const countdown=clock(current);
+  need(countdown);
+  save({game,at,source:'clock',countdown},pixels);
+}
+function save(meta,pixels){
   folder();
-  const out={game,at,sub:prepare(pixels)};
+  const out={...meta,sub:prepare(pixels)};
   const tmp=file+'.'+randomUUID();
   let created=false;
   try {
@@ -47,9 +71,31 @@ export function rememberBoard({game,scene,at},pixels,device) {
 
 function matches(data,shot) {
   const {stage,last,review}=data.advisor??{};
-  return stage==='ready' && data.pilot?.enabled===true && data.pilot.mode==='autonomous' &&
-    supported(data.device,shot.game) && last?.scene==='board' &&
-    last.game===shot.game && iso(shot.at) && last.at===shot.at &&
+  if(data.pilot?.enabled!==true || data.pilot.mode!=='autonomous' || !supported(data.device,shot.game) ||
+     !iso(shot.at))return false;
+  if(shot.source==='motion'){
+    const v=data.visualReview,ref=referenceFor(data.boardStudy,data.handTrace);
+    if(!within(shot.capturedAt,shot.at) || shot.game!==ref.game || shot.at!==ref.traceAt ||
+        shot.capturedAt<ref.studyAt || v?.mode!=='shadow' || v.limit!==3 || !Array.isArray(v.trials) ||
+        v.trials.length>3 || v.unavailable || stage!=='ready' || last?.scene!=='board' || last.game!==shot.game ||
+        last.at!==ref.sourceAt || review?.stage!=='success' || review.game!==shot.game || !iso(review.at) ||
+        review.at<ref.sourceAt || Date.parse(review.at)-Date.parse(ref.sourceAt)>=2500)return false;
+    const rows=v.trials.filter(t=>t?.stage==='complete' && t.traceAt===shot.at);
+    if(rows.length!==1)return false;
+    const evidence=checkedTrial(rows[0]);
+    return ref.studyAt===evidence.studyAt && ref.sourceAt===evidence.sourceAt &&
+      ref.frames===evidence.frames && ref.votes===evidence.votes &&
+      JSON.stringify(ref.expected)===JSON.stringify(evidence.expected);
+  }
+  if(shot.source==='clock'){
+    if(!Array.isArray(data.experience) || data.experience.length>96 || shot.capturedAt!==undefined)return false;
+    const rows=data.experience.filter(r=>r?.game===shot.game && r.at===shot.at && r.kind==='hint-event');
+    const timer=cleanCountdown(shot.countdown);
+    return rows.length===1 && timer && JSON.stringify(clock(rows[0]))===JSON.stringify(timer);
+  }
+  return shot.source===undefined && (shot.capturedAt===undefined || within(shot.capturedAt,shot.at)) &&
+    stage==='ready' && last?.scene==='board' &&
+    last.game===shot.game && last.at===shot.at &&
     review?.stage==='success' && review.game===shot.game && iso(review.at) &&
     review.at>=shot.at && Date.parse(review.at)-Date.parse(shot.at)<2500;
 }
@@ -79,7 +125,10 @@ export function privateBoard(data) {
     } finally {closeSync(fd);}
     need(matches(data,item));
     const packed=verify(item.sub);
-    try {return {game:item.game,at:item.at,sub:packed.toString('base64')};}
+    try {return {game:item.game,at:item.at,sub:packed.toString('base64'),
+      ...(item.capturedAt?{capturedAt:item.capturedAt}:{}),
+      ...(item.source==='motion'?{source:'motion'}:{}),
+      ...(item.source==='clock'?{source:'clock',countdown:cleanCountdown(item.countdown)}:{})};}
     finally {packed.fill(0);}
   } catch {return undefined;}
 }
@@ -102,7 +151,7 @@ export function panelPhoto(data,game) {
       header.writeUInt32BE(height,4);
       header[8]=8;header[9]=2;
       const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',packed),chunk('IEND')]);
-      try {return {at:item.at,src:'data:image/png;base64,'+png.toString('base64')};}
+      try {return {at:item.capturedAt??item.at,recordedAt:item.at,scene:item.source==='clock'?'event':'board',src:'data:image/png;base64,'+png.toString('base64')};}
       finally {png.fill(0);}
     } finally {packed.fill(0);}
   } catch {return null;}

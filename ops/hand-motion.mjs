@@ -1,5 +1,5 @@
-// Motion observations stay on the observer host. A successful track does not
-// count as a submitted gesture. No external requests or raw clips are retained.
+// Motion observations stay on the observer host. A separate, optional shadow
+// review may use masked thumbnails. The full clip never leaves the host.
 import {constants,lstatSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -89,7 +89,7 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   const prior=traceStatus();
   if (!active() || left()<62000 || !canTrace(ctx,study,prior))return;
   const finish=data=>save(study.at,{...data,resampled:prior?.studyAt===study.at});
-  let stage='foreground', stream, clip;
+  let stage='foreground', stream, clip, capturedAt;
   const chunks=[];
   try {
     need(await phone.checkIdle()===true && active());
@@ -111,7 +111,7 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         }
       }
       if (i===0 && active() && left()>52000) {
-        try {clip=await phone.tutorialMotion(title);} catch {clip=null;}
+        try {capturedAt=new Date().toISOString();clip=await phone.tutorialMotion(title);} catch {clip=null;}
         need(active() && await phone.foreground(title));
       }
     }
@@ -123,7 +123,13 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     const data=cleanTrace(analyze(stream,python));
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
-    return finish(data);
+    const saved=finish(data);
+    if(clip?.length && ['tracked','animation'].includes(saved.stage) && typeof ctx.reviewMotion==='function'){
+      try {
+        await ctx.reviewMotion({study,trace:saved,capturedAt,video:stream.subarray(stream.length-clip.length)});
+      } catch { /* A forecast is never a permission or a reason to replace a measurement. */ }
+    }
+    return saved;
   } catch {
     if (active())return finish({stage});
   } finally {
