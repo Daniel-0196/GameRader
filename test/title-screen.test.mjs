@@ -1,0 +1,81 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {crc32,deflateSync} from 'node:zlib';
+import {inspectTitle,releaseTitle,matchTitle} from '../ops/title-screen.mjs';
+
+function chunk(type,bytes) {
+  const b=Buffer.alloc(bytes.length+12);
+  b.writeUInt32BE(bytes.length);b.write(type,4);bytes.copy(b,8);
+  b.writeUInt32BE(crc32(b.subarray(4,-4)),b.length-4);
+  return b;
+}
+
+function png(change='') {
+  const header=Buffer.alloc(13);
+  header.writeUInt32BE(720);header.writeUInt32BE(1280,4);
+  header[8]=8;header[9]=2;
+  const stride=720*3+1,raw=Buffer.alloc(stride*1280,90);
+  for(let y=0;y<1280;y++) {
+    raw[y*stride]=0;
+    if(change==='modal' && y>=260 && y<500)raw.fill(216,y*stride+640,y*stride+1330);
+    if(change==='light' && y>=240 && y<255)raw.fill(212,y*stride+240,y*stride+364);
+  }
+  if(change==='button')raw[810*stride+1+355*3]=98;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+    chunk('IDAT',deflateSync(raw,{level:1})),chunk('IEND',Buffer.alloc(0))]);
+}
+const box=[280,790,160,64];
+function testCase(second='light') {
+  const shots=[png(),png(second)];
+  let at=0;
+  const phone={checkIdle:async()=>true,visibleGame:async()=>'foodstars',launchState:async()=>'target',
+    foreground:async g=>g.id==='foodstars',capture:async()=>shots[at++]};
+  const context={phone,active:()=>true,wait:async()=>{},left:()=>35000,
+    device:{apps:[{game:'foodstars',playInstalled:true,version:'1.60.0'}]}};
+  return {shots,context};
+}
+const measure=()=>({stage:'matched',box});
+
+test('the ticket binds an exact button and the surrounding screen and expires on first use',async()=>{
+  const {shots,context}=testCase();
+  const proof=await inspectTitle(context,measure);
+  assert.equal(proof.stage,'matched');
+  assert.ok(shots.every(b=>!b.some(Boolean)));
+  assert.deepEqual(proof.box,box);
+  assert.equal(matchTitle({},png(),proof.first,box),false);
+  assert.equal(matchTitle(proof.ticket,png('light'),proof.first,box),true);
+  assert.equal(matchTitle(proof.ticket,png(),proof.first,box),false);
+  for(const change of ['button','modal','shift','released','digest']){
+    const p=await inspectTitle(testCase().context,measure);
+    if(change==='released')releaseTitle(p.ticket);
+    const v=matchTitle(p.ticket,png(change),change==='digest'?'a'.repeat(64):p.first,
+      change==='shift'?[281,...box.slice(1)]:box);
+    assert.equal(v,false,change);
+    assert.equal(matchTitle(p.ticket,png(),p.first,box),false);
+  }
+});
+test('a new overlay, a one-pixel change in Play or an OCR hold cannot yield a ticket',async()=>{
+  for(const change of ['button','modal']) {
+    const {shots,context}=testCase(change);
+    const p=await inspectTitle(context,measure);
+    assert.deepEqual(p,{stage:change==='button'?'moved':'scene'});
+    assert.ok(shots.every(b=>!b.some(Boolean)));
+  }
+  const {shots,context}=testCase();
+  const p=await inspectTitle(context,()=>({stage:'price',ocr:'SECRET',box}));
+  assert.deepEqual(p,{stage:'price'});
+  assert.ok(shots.every(b=>!b.some(Boolean)));
+});
+test('verify identity, time, foreground and idle before using title frames',async()=>{
+  for(const change of ['version','focus','idle','time','policy']) {
+    const {context,shots}=testCase();
+    if(change==='version')context.device.apps[0].version='1.61.0';
+    if(change==='focus')context.phone.foreground=async()=>false;
+    if(change==='idle')context.phone.checkIdle=async()=>false;
+    if(change==='time')context.left=()=>9300;
+    if(change==='policy')context.active=()=>false;
+    const p=await inspectTitle(context,measure);
+    assert.equal(p.ticket,undefined);
+    assert.ok(shots.every(b=>b.some(Boolean)));
+  }
+});

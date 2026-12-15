@@ -139,11 +139,11 @@ const get=(rows,id)=>Array.isArray(rows) && rows.filter(r=>r?.game===id).length=
 // receipts. Never pass model output, OCR, URLs or diagnostics into the page.
 const modelName='SmolLM2-135M-Instruct-Q8_0';
 const facts=new Map(Object.entries({
-  terms:'疑似协议提示','google-login':'疑似 Google 登录',story:'剧情提示',merge:'合成提示',
+  terms:'疑似协议提示','google-login':'疑似 Google 登录',story:'剧情提示',merge:'合成提示',play:'开始游戏按钮',
   loading:'加载中',blocked:'操作受限',unknown:'画面待识别',observe:'观察画面'
 }));
 const proposals=new Map(Object.entries({
-  terms:'处理协议提示','google-login':'处理 Google 登录提示',story:'推进剧情',merge:'合成物品',
+  terms:'处理协议提示','google-login':'处理 Google 登录提示',story:'推进剧情',merge:'合成物品',play:'进入游戏',
   hold:'暂停操作',observe:'只观察',wait:'等待'
 }));
 const results=new Map(Object.entries({
@@ -356,6 +356,14 @@ function reading(g) {
   const raw=identified && a?.counts && a.at?get(pilot.games,g.id):null;
   if(g.install==='设备不兼容')return ['这台云手机无法安装','没有进入游戏，暂无游玩和活动记录。'];
   if(!g.installed)return [g.install,g.detail+'。'];
+  if(g.id==='foodstars' && raw?.intro && a.used===1) {
+    if(raw.intro==='sent' && raw.outcome==='submitted' && a.submitted===1)
+      return ['已发送 Play 操作','设备已收到一次操作，等待核对游戏内画面。'];
+    if(raw.intro==='departed' && raw.outcome==='changed' && a.confirmed===1)
+      return ['已进入游戏','连续两次看到游戏内引导。尚未确认新手引导完成。'];
+    if(raw.intro==='same')return ['仍在开始页','操作后仍读到 Play，未重复点击。'];
+    if(raw.intro==='unverified')return ['等待核实游戏进度','操作后尚未看到明确的游戏内引导。'];
+  }
   if(raw?.outcome==='changed' && a.confirmed>0 && a.submitted>0)
     return ['操作后画面已变化',g.id==='tasty' && latest?.effect?.stage==='source-clear-target-changed'?
       '原格已腾空，目标格发生变化。还需确认物品等级和资源变化。':'设备已收到操作，后续画面发生变化。游戏进度还需核对。'];

@@ -5,12 +5,14 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {selectedGames} from '../phone-catalog.mjs';
+import {consentStatus} from './entry-review.mjs';
+import {inspectTitle,releaseTitle,titleStages} from './title-screen.mjs';
 import {takeProof,reference,postResult} from './still-board.mjs';
 
 const ids=['gossip','tasty','foodstars'];
 const versions={gossip:'4.14.0',tasty:'70.0.0',foodstars:'1.60.0'};
 const limit=20;
-const actions=['terms','google-login','story','merge'];
+const actions=['terms','google-login','story','merge','play'];
 const facts=[...actions,'observe','blocked','unknown','loading'];
 const decisions=[...actions,'hold','observe','wait'];
 const cues=['agree','accept','sign','play','start','continue','tap','merge','privacy','terms','age','tracking','settings','data','connect','purchase','verify','loading','resource','spend','privacy-risk'];
@@ -114,6 +116,10 @@ function clean(r) {
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
   if(r.barrier && fact==='blocked')result.barrier=sanitizeBarrier(r.barrier);
+  if(r.intro!==undefined) {
+    need(game==='foodstars' && titleStages.includes(r.intro));
+    result.intro=r.intro;
+  }
   if(r.tutorial) {
     need(game==='tasty');
     result.tutorial=receipt(r.tutorial);
@@ -200,14 +206,27 @@ export function describe(s) {
   if (s?.kind==='loading')return 'loading';
   return s?.kind==='blocked'?'ambiguous':s?.kind==='unknown'?'unknown':'none';
 }
+function firstTitle(r) {
+  return r.game==='foodstars' && r.used===0 && r.submitted===0 &&
+    consentStatus().some(e=>e.game===r.game && e.terms==='submitted');
+}
+function titleHint(r) {
+  if(!firstTitle(r) || !r.cues?.both.includes('play') || r.cues.both.length!==1 ||
+     !r.cues.one.every(k=>['agree','purchase','spend'].includes(k)))return false;
+  const b=r.barrier;
+  return b?.targets===0 && b.reports.length===2 && b.reports.every(list=>
+    list.some(([k,c])=>k==='play' && c===2) && list.every(([k,c,alone])=>
+      k==='play' || (['agree','symbol'].includes(k) && c===0 && !alone)));
+}
 export function onBudget(r) {
+  if(r.fact==='play')return firstTitle(r);
   if(['story','merge'].includes(r.fact)) return r.used<limit;
   if (!['terms','google-login'].includes(r.fact)) return false;
   return !info(slot(r.game,r.fact)) && !(r.fact==='terms' && info(dir+'entry-'+r.game+'-terms.reserved'));
 }
 function reserve(r) {
   need(onBudget(r));
-  const sequence=['story','merge'].includes(r.fact)?++r.used:r.fact;
+  const sequence=['story','merge','play'].includes(r.fact)?++r.used:r.fact;
   writeFileSync(slot(r.game,sequence),'reserved\n',{mode:0o600,flag:'wx',flush:true});
   r.outcome='pending';persist(r);
 }
@@ -218,6 +237,11 @@ export function nextTitle(rows,now=Date.now()) {
   const healthy=rows.filter(r=>r.reason!=='ledger');
   const post=healthy.find(r=>['submitted','pending'].includes(r.outcome));
   if(post)return post;
+  // Only a first, uninspected Play prompt may skip the repeated-block
+  // cooldown. Never override a receipt or use this hint as action evidence.
+  const intro=healthy.find(r=>r.game==='foodstars' && r.outcome==='guard' && r.fact==='blocked' &&
+    (!r.intro || r.intro==='time') && titleHint(r));
+  if(intro)return intro;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
   const ready=sorted.filter(r=>{
     const age=now-Date.parse(r.at);
@@ -260,7 +284,7 @@ function unfinishedLayout(rows,advisor) {
   return held;
 }
 
-export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview,tutorial,postStudy,advisor}) {
+export async function cycle({device,phone,read,active,wait,left,python,verifyTitle=inspectTitle,think=infer,record=()=>{},firstReview,tutorial,postStudy,advisor}) {
   const rows=ids.map(ledger);
   const evidence=takeProof(tutorial);
   const current=rows.find(r=>r.game==='tasty');
@@ -358,7 +382,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     need(a.game===id && a.stage==='screen' && a.proof && a.summary?.layouts?.length===2);
     check();
     const fact=a.summary.kind;
-    need(facts.includes(fact) && fact!=='observe');
+    need(facts.includes(fact) && !['play','observe'].includes(fact));
     r.cues=screenCues(a.summary);
     if(fact==='blocked')r.barrier=barrier(a.summary);
     const why=describe(a.summary);
@@ -377,11 +401,71 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       r.confirmed++;
       return finish('changed',why);
     }
+    if(post && lastFact==='play') {
+      // Artwork on the title screen moves even without a tap. Require a
+      // second, positive in-game reading before counting a transition.
+      r.fact=fact;
+      const same=r.cues.both.includes('play') && fact==='blocked';
+      r.intro=same?'same':'unverified';
+      if(!unchanged && id==='foodstars' && r.outcome==='submitted' && !same &&
+        ['unknown','story','merge'].includes(fact) && ['unknown','none'].includes(why) &&
+        left()>19000) {
+        await wait(800);
+        const b=await read(id);
+        check();
+        const cue=s=>s.layouts?.length===2 && (['merge','story'].includes(s.kind) ||
+          s.layouts.every(p=>['drag','same'].includes(p.mergeCue) || p.labels?.some(l=>
+            ['continue','tap','touch','next'].includes(l[0]) && l[5]>=82)));
+        if(b.game===id && b.stage==='screen' && b.proof && b.summary?.kind===fact &&
+          describe(b.summary)===why && cue(a.summary) && cue(b.summary)) {
+          r.intro='departed';
+          r.confirmed++;
+          return finish('changed',why);
+        }
+      }
+      return finish(same?'unchanged':'review',same?'same-screen':'review');
+    }
     if (post) {
       const changed=!unchanged && lastFact!==fact;
       if (changed && r.outcome==='submitted') r.confirmed++;
       r.fact=fact;
       return finish(changed?'changed':'unchanged',changed?why:'same-screen');
+    }
+    if(!readOnly && !revisit && fact==='blocked' && ['purchase','ambiguous'].includes(why) &&
+       !r.proof && titleHint(r)) {
+      const title=await verifyTitle({device,phone,active,wait,left,python});
+      try {
+        check();
+        need(titleStages.includes(title.stage));
+        r.intro=title.stage;
+        if(title.stage==='matched') {
+          reason='model';
+          const decision=ask('play');
+          if(decision!=='play') {
+            r.intro='declined';
+            return finish('mismatch','model');
+          }
+          if(!onBudget(r))return finish('budget','review');
+          if(left()<8500) {
+            r.intro='time';
+            return finish('held','unstable');
+          }
+          reason='foreground';
+          const sent=await phone.executeProposal(target,{decision,kind:'play',box:title.box,
+            ticket:title.ticket,first:title.first,second:title.second},()=>{
+            check();
+            const age=Date.now()-Date.parse(device.at);
+            need(age>=0 && age<105000 && onBudget(r));
+            r.proof=a.proof;
+            r.intro='reserved';
+            reserve(r);
+          });
+          need(sent===true && r.outcome==='pending');
+          r.submitted++;
+          r.intro='sent';
+          return finish('submitted');
+        }
+      } finally {releaseTitle(title?.ticket);}
     }
     reason='model';
     const proposal=ask(fact);

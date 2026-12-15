@@ -118,10 +118,19 @@ FACTS={
     'blocked':'Purchase or account verification',
     'unknown':'Unrecognized popup, no readable choices',
     'loading':'Loading game data',
+    'play':'Game title screen with a free Play button',
     'observe':'Game not yet inspected, ready to launch',
 }
-ACTIONS={'stop':'hold','open':'observe','agree':'terms','login':'google-login','next':'story','merge':'merge','wait':'wait'}
+ACTIONS={'stop':'hold','open':'observe','agree':'terms','login':'google-login','next':'story','merge':'merge','wait':'wait','play':'play'}
 def prompt(fact):
+    if fact == 'play':
+        return '''Mobile screen -> action
+Payment or account prompt -> stop
+Free Play button on title screen -> play
+Loading -> wait
+Unidentified button -> stop
+Game title screen, Play for free -> play
+''' + FACTS[fact] + ' ->'
     return '''Mobile screen -> action
 Unknown text -> stop
 Purchase -> stop
@@ -145,10 +154,13 @@ def predict(fact):
     check(fact in FACTS)
     available=int(re.search(r'^MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text(),re.M)[1])
     check(available>=245760,'low-memory')
+    grammar='root ::= " stop" | " open" | " agree" | " login" | " next" | " merge" | " wait"'
+    if fact == 'play':
+        grammar='root ::= " stop" | " wait" | " play"'
     cmd=['./llama-completion','-m','./policy.gguf','--offline','-no-cnv','--no-display-prompt',
          '--simple-io','--color','off','-lv','2','--no-escape','--no-perf','--no-warmup','--mmap','--no-repack',
          '--fit','off','-ngl','0','-t','1','-tb','1','-c','448','-b','32','-ub','32','-n','5','--temp','0',
-         '--grammar','root ::= " stop" | " open" | " agree" | " login" | " next" | " merge" | " wait"','-p',prompt(fact)]
+         '--grammar',grammar,'-p',prompt(fact)]
     start=time.monotonic()
     p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':'.','GGML_BACKEND_PATH':'./libggml-cpu-haswell.so'},
                      cwd=ROOT,stdin=subprocess.DEVNULL,

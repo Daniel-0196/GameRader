@@ -482,7 +482,7 @@ async function watchFour(env) {
         postAt=at;
       };
       try {
-        result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,advisor,
+        result=await cycle({device,phone,python,active:valid,wait,left:remaining,firstReview,advisor,
           tutorial:still?.proof,postStudy:prior=>postStudy(context,prior,{onFrame}),
           record:async (id,fact)=>{
             await wait(1800);

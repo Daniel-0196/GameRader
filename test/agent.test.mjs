@@ -1085,3 +1085,71 @@ test('recently blocked launches yield to gameplay while older entries and pendin
   assert.equal(nextTitle([{...a,rounds:1},b,board],now).game,'foodstars');
   assert.equal(nextTitle([b,a,{...board,reason:'ledger'}],now),a);
 });
+
+function foodTitle(t) {
+  folder(t);enroll(cfg);
+  for(const key of ['reserved','sent'])writeFileSync('observer/entry-foodstars-terms.'+key,'done',{mode:0o600});
+  const layouts=[{flags:['play','accepted'],labels:[['agree']],evidence:[['agree',0,0],['play',2,1]]},
+    {flags:['play','purchase'],spend:true,evidence:[['symbol',0,0],['play',2,0]]}];
+  const barrier={targets:0,named:[],reports:layouts.map(s=>s.evidence)};
+  const row={game:'foodstars',at:new Date(Date.now()-73000).toISOString(),rounds:4,used:0,submitted:0,
+    confirmed:0,fact:'blocked',decision:'hold',outcome:'guard',reason:'purchase',calls:8,ms:400,
+    cues:{both:['play'],one:['agree','purchase','spend']},barrier};
+  const file='observer/pilot-foodstars.json';
+  writeFileSync(file,JSON.stringify(row),{mode:0o600});
+  const sent=[];
+  const phone={visibleGame:async()=>'foodstars',launchState:async()=>'target',
+    executeProposal:async(g,p,reserve)=>{assert.equal(g.id,'foodstars');reserve();sent.push(p.kind);return true;}};
+  const read=async game=>({game,stage:'screen',proof:'a'.repeat(64),
+    summary:{kind:'blocked',layouts,buttons:[],detail:[]}});
+  const verifyTitle=async()=>({stage:'matched',ticket:{},box:[280,790,160,64],first:'c'.repeat(64),second:'c'.repeat(64)});
+  const later=()=>{
+    const current=JSON.parse(readFileSync(file));
+    writeFileSync(file,JSON.stringify({...current,at:new Date(Date.now()-70000).toISOString()}));
+  };
+  const think=k=>({stage:'decided',action:k==='blocked'?'hold':k,ms:2});
+  return {ctx:{phone,read,verifyTitle,think},sent,later};
+}
+test('the on-host model must choose Play, then only two new game readings confirm entry',async t=>{
+  const {ctx,sent,later}=foodTitle(t);
+  const action=await runPilot(ctx);
+  assert.deepEqual([action.intro,action.used,action.submitted,action.confirmed],['sent',1,1,0]);
+  assert.deepEqual(sent,['play']);
+  assert.doesNotMatch(JSON.stringify(action),/cccccccc|ticket|\bbox\b/);
+  assert.equal(onBudget({...action,fact:'play'}),false);
+  assert.equal((await runPilot(ctx)).outcome,'waiting');
+  later();
+  const effect=await runPilot({...ctx,read:async game=>({game,stage:'screen',proof:'b'.repeat(64),
+    summary:{kind:'story',layouts:[{flags:['play']},{flags:['play']}]}})});
+  assert.deepEqual([effect.intro,effect.outcome,effect.confirmed],['departed','changed',1]);
+  assert.deepEqual(sent,['play']);
+});
+test('new title animations and an unchanged Play label do not count as entering the game',async t=>{
+  const {ctx,sent,later}=foodTitle(t);
+  await runPilot(ctx);
+  later();
+  const result=await runPilot({...ctx,read:async game=>({...await ctx.read(game),proof:'d'.repeat(64)})});
+  assert.deepEqual([result.intro,result.confirmed],['same',0]);
+  assert.deepEqual(sent,['play']);
+});
+test('Play does not run if OCR finds a price, or the policy chooses to hold',async t=>{
+  const {ctx,sent}=foodTitle(t);
+  const result=await runPilot({...ctx,verifyTitle:async()=>({stage:'price'})});
+  assert.deepEqual([result.intro,result.used],['price',0]);
+  const file='observer/pilot-foodstars.json';
+  writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file)),intro:undefined}));
+  const held=await runPilot({...ctx,think:k=>({stage:'decided',action:k==='play'?'hold':k,ms:2})});
+  assert.equal(held.intro,'declined');
+  assert.deepEqual(sent,[]);
+});
+test('a title hint cannot replace the prior terms receipt or a second full-screen evidence check',async t=>{
+  const {sent,ctx}=foodTitle(t);
+  rmSync('observer/entry-foodstars-terms.sent');
+  assert.equal(onBudget({game:'foodstars',used:0,submitted:0,fact:'play'}),false);
+  writeFileSync('observer/entry-foodstars-terms.sent','done',{mode:0o600});
+  const result=await runPilot({...ctx,read:async game=>({game,stage:'screen',proof:'d'.repeat(64),
+    summary:{kind:'blocked',buttons:[],detail:[],layouts:[{flags:['play','purchase'],evidence:[['amount',2,0]]},
+      {flags:['play'],evidence:[['play',2,0]]}]}})});
+  assert.equal(result.outcome,'guard');
+  assert.deepEqual(sent,[]);
+});

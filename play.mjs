@@ -353,7 +353,7 @@ function pilotSamples({pilot,focus,device,coverage}) {
       pilot.model!=='SmolLM2-135M-Instruct-Q8_0' || pilot.limit!==20 || !utc(pilot.updated) ||
       !Array.isArray(pilot.games) || device.unavailable || focus.unavailable) return [];
   const count=n=>Number.isSafeInteger(n) && n>=0 && n<1e8;
-  const actions=['terms','google-login','story','merge'];
+  const actions=['terms','google-login','story','merge','play'];
   const overlays=['consent','login','energy','purchase','verification','account','unsafe','age','settings','tracking','data'];
   const batch=[];
   for (const game of ['gossip','tasty','foodstars']) {

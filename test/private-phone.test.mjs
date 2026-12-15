@@ -576,3 +576,18 @@ test('only the animated Tasty merge may wait for an exact returning frame before
   }
   assert.equal(reserves,1);
 });
+
+test('a Play proposal cannot use a raw screenshot hash or a caller-created ticket',async()=>{
+  const pic=fixture(720,1280),first=createHash('sha256').update(pic).digest('hex');
+  for(const title of ['foodstars','gossip','tasty']) {
+    const g=phoneGames.find(v=>v.id===title);
+    for(const ticket of [undefined,{}]) {
+      const f=setup({...listingPage,focus:focus.replace(game.pkg,g.pkg),tap:'',capture:Buffer.from(pic)});
+      let n=0;
+      await assert.rejects(f.adapter.executeProposal(g,{ticket,first,second:first,decision:'play',
+        kind:'play',box:[280,790,160,64]},()=>n++),denied);
+      assert.equal(n,0);
+      assert.ok(!f.calls.some(c=>c.kind==='tap'));
+    }
+  }
+});
