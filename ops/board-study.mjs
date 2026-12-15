@@ -19,6 +19,19 @@ function table(a,maxima,max=8) {
   return a.map(row=>numbers(row,maxima));
 }
 const box=[720,1040,720,784,5700];
+const vocab=['merge','move','pair','make','tap','order','cost','guard','item','continue','generator'];
+function detail(data) {
+  need(data && Array.isArray(data.tokens) && data.tokens.length<=3 && bounded(data.count,42));
+  const tokens=data.tokens.map(p=>{
+    need(bounded(p.words,120) && bounded(p.good,p.words) && bounded(p.conf,100) &&
+      Array.isArray(p.tags) && p.tags.length<=vocab.length && p.tags.every(k=>vocab.includes(k)));
+    return {tags:[...new Set(p.tags)],words:p.words,conf:p.conf,good:p.good};
+  });
+  return {grid:data.grid?.length?numbers(data.grid,[85,410,990,8,6]):[],
+    bubble:data.bubble?.length?numbers(data.bubble,[720,1220,690,265]):[],tokens,
+    cells:table(data.cells,[6,7,255,255,100,100],14),count:data.count,
+    pairs:table(data.pairs,[6,7,6,7,100,255,100,6]),cursor:table(data.cursor,[720,1040,720,784,6000],6)};
+}
 export function cleanSurvey(data) {
   if (['guard','unavailable','lost-focus','deadline','processing'].includes(data?.stage)) return {stage:data.stage};
   need(data?.stage==='measured' && bounded(data.animated,1000) && data.path?.length===6);
@@ -27,13 +40,14 @@ export function cleanSurvey(data) {
     rims:table(data.rims,[720,1040,138]),matches:table(data.matches,[720,1040,720,1040,100,255,255]),
     motion:table(data.motion,box),light:table(data.light,box),vivid:table(data.vivid,box),
     white:table(data.white,box),path:table(data.path,box,6),
-    levels:numbers(data.levels,[255,255,255,255]),animated:data.animated
+    levels:numbers(data.levels,[255,255,255,255]),animated:data.animated,
+    ...(data.detail?{detail:detail(data.detail)}:{})
   };
 }
 export function studyStatus() {
   try {
     const s=lstatSync(file);
-    need(s.isFile() && s.size<=4096 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
+    need(s.isFile() && s.size<=6144 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
     const row=JSON.parse(readFileSync(file,{flag:constants.O_RDONLY|constants.O_NOFOLLOW,encoding:'utf8'}));
     const {at,sourceAt,game}=row;
     need(game===title.id && new Date(at).toISOString()===at && new Date(sourceAt).toISOString()===sourceAt);
@@ -49,7 +63,7 @@ function save(sourceAt,output) {
 }
 function measure(input,python) {
   const worker=fileURLToPath(new URL('./board_survey.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker],{input,cwd:'/',timeout:14500,maxBuffer:4096,
+  return JSON.parse(execFileSync(python,['-I','-B',worker],{input,cwd:'/',timeout:14500,maxBuffer:6144,
     killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',
       LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
@@ -65,7 +79,8 @@ export function canStudy({device,pilot,advisor,previous,now=Date.now()}) {
     last?.game===title.id && last.scene==='board' && advisor.review?.stage==='success' &&
     advisor.review.game===title.id && Math.abs(Date.parse(advisor.review.at)-Date.parse(last.at))<2500 &&
     Date.parse(row.at)>=Date.parse(last.at) && Date.parse(row.at)-Date.parse(last.at)<2500 &&
-    now>=Date.parse(row.at) && now-Date.parse(row.at)<=20*60000 && previous?.sourceAt!==last.at;
+    now>=Date.parse(row.at) && now-Date.parse(row.at)<=20*60000 &&
+    (previous?.sourceAt!==last.at || (previous.stage==='measured' && !previous.detail));
 }
 
 export async function studyBoard({device,pilot,advisor,phone,active,left,wait,python},inspect=measure) {

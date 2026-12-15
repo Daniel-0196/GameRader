@@ -23,7 +23,8 @@ function fixture(t) {
   const device={apps:[{game,playInstalled:true,version:'70.0.0'}]};
   const data={stage:'measured',vertical:[[30,8]],horizontal:[],rims:[],matches:[],
     motion:[],vivid:[],light:[],white:[],path:Array.from({length:6},()=>[0,0,0,0,0]),
-    levels:[12,50,180,213],animated:29};
+    levels:[12,50,180,213],animated:29,detail:{grid:[42,333,900,7,5],bubble:[],
+      tokens:[{tags:['move','merge'],words:4,good:3,conf:80}],cells:[],pairs:[],cursor:[],count:0}};
   return {ctx:{device,pilot,advisor,phone,active:()=>true,left:()=>100000,wait:async()=>{}},images,data};
 }
 
@@ -62,6 +63,8 @@ test('failed checks and malformed metrics do not persist screen contents',async 
   const {ctx,images,data}=fixture(t);
   for (const change of [{path:[[0]]},{vertical:[[0,101]]},{rims:[[0,0,-1]]},{levels:['x',1,2,3]}])
     assert.throws(()=>cleanSurvey({...data,...change}));
+  assert.throws(()=>cleanSurvey({...data,detail:{...data.detail,tokens:[{tags:['PRIVATE'],words:4,good:3,conf:90}]}}));
+  assert.throws(()=>cleanSurvey({...data,detail:{...data.detail,pairs:[[3,4,3,5,97,12,1,8]]}}));
   assert.deepEqual(cleanSurvey({stage:'guard',ocr:'PRIVATE'}),{stage:'guard'});
   ctx.phone.foreground=async()=>images.length<2;
   assert.equal((await studyBoard(ctx,()=>assert.fail())).stage,'lost-focus');

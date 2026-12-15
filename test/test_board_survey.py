@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'ops'))
 import board_survey as board
+from tutorial_board import fit_grid, geometry, text_tags, bubble_rect
 
 
 def patterned():
@@ -38,6 +39,26 @@ class SurveyTest(unittest.TestCase):
         self.assertGreater(d['animated'], 0)
         self.assertEqual(d['rims'], [])
         self.assertNotIn('action', d)
+
+    def test_grid_inferred_from_edges_and_typed_terms(self):
+        v = [[46,80],[672,70],[136,35],[226,32],[315,31],[270,30],[360,30],[449,22],[404,19],[539,18]]
+        h = [[338,87],[325,79],[882,70],[302,66],[785,64],[696,64],[427,43],[517,43],[606,43]]
+        self.assertEqual(fit_grid(v,h),[46,338,894,6,6])
+        self.assertEqual(fit_grid(v[:4],h),[])
+        frames = patterned()
+        for f in frames:
+            f[494:574, 230:310] = f[494:574, 140:220]
+        d = board.survey(frames)
+        m = geometry(frames,d['vertical'],d['horizontal'],lambda *_:[])
+        self.assertEqual(m['grid'][:2], [44,309])
+        self.assertTrue(m['pairs'])
+        self.assertEqual(len(m['cursor']),6)
+        cv.rectangle(frames[0], (210,880),(685,1030),(244,244,244),-1)
+        self.assertEqual(bubble_rect(frames[0]),[210,880,476,151])
+        tsv = 'H\n'+''.join('5'+'\t0'*9+'\t90\t'+s+'\n' for s in ['Merge','two','PRIVATE','buy'])
+        tags = text_tags(tsv.encode())
+        self.assertNotIn('PRIVATE', str(tags))
+        self.assertEqual(tags['tags'], ['merge','pair','cost'])
 
     def test_blank_and_private_regions_ignored(self):
         images = [np.zeros((1280, 720, 3), np.uint8) for _ in range(6)]

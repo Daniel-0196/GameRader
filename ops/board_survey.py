@@ -10,6 +10,7 @@ import numpy as np
 from confirm_shape import decode
 from entry_screen import ocr
 from merge_cue import highlighted
+from tutorial_board import geometry
 
 TOP, BOTTOM = 256, 1040
 COUNT = 6
@@ -140,7 +141,9 @@ def guarded(stream, check=ocr):
                             not 1 <= p['words'] <= 60 or p['mergeCue'] != 'none'):
                         return {'stage': 'guard'}
         require(not stream.read(1))
-        return {'stage':'measured', **survey(frames)}
+        result = survey(frames)
+        result['detail'] = geometry(frames, result['vertical'], result['horizontal'])
+        return {'stage':'measured', **result}
     finally:
         for frame in frames:
             frame.fill(0)
