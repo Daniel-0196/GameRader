@@ -128,3 +128,112 @@ test('reject untrusted metrics and inconsistent motion votes',()=>{
     {motion:{...traced.motion,clear:400}},{motion:{...traced.motion,votes:[[0,7,10,20]]}}])
     assert.throws(()=>cleanTrace({...traced,...patch}));
 });
+
+import {writeFileSync} from 'node:fs';
+import {checkStill,stillStatus,canMatch,postStudy,postResult,directed} from '../ops/still-board.mjs';
+import {cycle} from '../ops/pilot.mjs';
+
+function batch(t) {
+  const {ctx,images}=fixture(t);
+  const study=eligible(ctx);
+  const trace={...traced,game:'tasty',studyAt:study.at,at:new Date().toISOString()};
+  const ledger={...ctx.pilot.games[0],rounds:5,used:0,submitted:0,confirmed:0,calls:10,ms:100};
+  ctx.pilot.games[0]=ledger;
+  ctx.device.at=new Date().toISOString();
+  writeFileSync('observer/pilot-tasty.json',JSON.stringify(ledger),{mode:0o600});
+  const video=Buffer.alloc(16000,125);
+  ctx.phone.tutorialMotion=async()=>video;
+  const box=directed(trace.grid,trace.pair,trace.motion);
+  const data={stage:'ready',grid:trace.grid,pair:trace.pair,rect:study.detail.bubble,motion:trace.motion,
+    clear:3,identical:2,drift:560,score:[[96,7,7],[95,8,8],[96,7,7]],near:Array(6).fill(0),
+    indices:[1,9],box,profiles:Array.from({length:2},()=>[181,38,17,...Array(12).fill(1)])};
+  const gate=extra=>checkStill(ctx,{study,trace,diagnose,analyze:()=>data,...extra});
+  const work=(tutorial,extra)=>cycle({...ctx,tutorial,read:()=>assert.fail(),
+    think:k=>({stage:'decided',action:k,ms:56}),...extra});
+  return {ctx,images,video,trace,study,box,data,gate,work};
+}
+test('only a fresh independent study may nominate the first tutorial merge',async t=>{
+  const {ctx,trace,study,data,gate,images,video}=batch(t);
+  assert.ok(canMatch(ctx,study,trace));
+  for(const patch of [{studyAt:null},{stage:'motion'},{pair:[5,2,5,3]},
+    {motion:{...trace.motion,votes:[[1,37,279,368]]}},{motion:{...trace.motion,direction:-1}},
+    {motion:{...trace.motion,outside:100}}])
+    assert.ok(!canMatch(ctx,study,{...trace,...patch}));
+  assert.ok(!canMatch(ctx,study,trace,{traceAt:trace.at}));
+  assert.ok(!canMatch(ctx,study,trace,null,Date.now()+31*60_000));
+  assert.deepEqual(directed(trace.grid,trace.pair,{...trace.motion,direction:-1,
+    votes:[[-1,37,368,279],[-1,35,365,280]]}),[359,740,270,740]);
+  let stream;
+  const r=await gate({analyze:b=>{stream=b;return {...data,ocr:'PRIVATE'};}});
+  assert.equal(r.view.stage,'ready');
+  assert.deepEqual(stillStatus(),r.view);
+  assert.equal(images.length,18);
+  assert.ok([...images,video,stream].every(b=>b.every(k=>k===0)));
+  assert.doesNotMatch(readFileSync('observer/tutorial-still.json','utf8'),/ocr|PRIVATE|box|profiles|indices/);
+  assert.equal(JSON.stringify(r.proof),'{}');
+  assert.equal(await gate(),undefined);
+});
+for(const fault of ['screenshot','direction','consent','model','cancel','lost']) {
+  test('no unsafe fallback after '+fault+' in a moving tutorial',async t=>{
+    const {ctx,gate,data,images,work}=batch(t);
+    let attempts=0;
+    ctx.phone.executeProposal=async(g,p,reserve)=>{
+      if(fault==='cancel')throw Error();
+      reserve();attempts++;throw Error('lost receipt');
+    };
+    const answer=await gate({analyze:()=>{
+      if(fault==='screenshot')images[1][38]++;
+      return fault==='direction'?{...data,box:[...data.box].reverse()}:data;
+    },diagnose:()=>fault==='consent'?{guard:true}:diagnose()});
+    if (['screenshot','direction','consent'].includes(fault)) {
+      assert.equal(answer.proof,undefined);
+      assert.equal(answer.view.stage,fault==='consent'?'guard':'mismatch');
+    } else {
+      assert.ok(answer.proof);
+      const r=await work(answer.proof,{think:fact=>({stage:'decided',ms:1,
+        action:fault==='model' && fact==='merge'?'hold':fact})});
+      assert.equal(r.used,Number(fault==='lost'));
+      assert.equal(r.submitted,0);
+      assert.equal(r.outcome,({model:'mismatch',cancel:'technical',lost:'review'})[fault]);
+      assert.equal((await work(answer.proof)).outcome,'held');
+    }
+    assert.equal(attempts,Number(fault==='lost'));
+  });
+}
+
+for(const confirmed of [true,false])test('single model decision, separate postcondition '+confirmed,async t=>{
+  const {ctx,gate,box,work,images}=batch(t);
+  const actions=[];
+  ctx.phone.executeProposal=async(g,proposal,reserve)=>{
+    assert.equal(g.id,'tasty');
+    assert.equal(proposal.decision,'merge');
+    assert.equal(proposal.animated,true);
+    assert.equal(proposal.first,proposal.second);
+    assert.deepEqual(proposal.box,box);
+    reserve();
+    assert.ok(readdirSync('observer').includes('pilot-tasty-1.reserved'));
+    actions.push(g.id);
+    return true;
+  };
+  const before=await gate();
+  const sent=await work(before.proof);
+  assert.deepEqual([sent.used,sent.submitted,sent.confirmed,sent.outcome],[1,1,0,'submitted']);
+  assert.equal((await work(before.proof)).outcome,'held');
+  assert.equal((await work()).outcome,'waiting');
+  const path='observer/pilot-tasty.json';
+  const row=JSON.parse(readFileSync(path,'utf8'));
+  row.at=new Date(Date.now()-66000).toISOString();
+  writeFileSync(path,JSON.stringify(row));
+  const samples=Array.from({length:3},()=>[1,1,5,0,34,20,17,40]);
+  assert.throws(()=>postResult({stage:'source-clear-target-changed',samples:[[0,0,5,0,2,1,1,0]]}));
+  const result=await work(undefined,{read:async game=>({game,stage:'screen',proof:'d'.repeat(64),
+    summary:{kind:'unknown',layouts:[{flags:[]},{flags:[]}]}}),
+    postStudy:prior=>postStudy(ctx,prior,{diagnose,analyze:()=>confirmed?
+      {stage:'source-clear-target-changed',samples}:{stage:'uncertain',samples:[]}})});
+  assert.equal(result.outcome,confirmed?'changed':'review');
+  assert.equal(result.confirmed,Number(confirmed));
+  assert.deepEqual(actions,['tasty']);
+  assert.equal(images.length,24);
+  assert.ok(images.every(b=>b.every(n=>!n)));
+  assert.doesNotMatch(JSON.stringify(result),/profiles|reference|proof/);
+});

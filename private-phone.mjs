@@ -321,7 +321,7 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         }
       });
     },
-    async executeProposal(game,{decision,kind,box,first,second},reserve) {
+    async executeProposal(game,{decision,kind,box,first,second,animated=false},reserve) {
       return guarded(async()=>{
         const pkg=target(game);
         ensure(['foodstars','gossip','tasty'].includes(game.id) && decision===kind &&
@@ -339,15 +339,27 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           if (kind!=='story') ensure(w>=145 && h>=48);
           gesture=['tap',String(x+Math.floor(w/2)),String(y+Math.floor(h/2))];
         }
-        ensure(await focused()===pkg);
-        const image=await adb(['exec-out','screencap','-p'],true);
-        const start=performance.now();
-        try {
-          checkPng(image);
-          ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280 &&
-            createHash('sha256').update(image).digest('hex')===second);
-        } finally {image.fill(0);}
-        ensure(await focused()===pkg);
+        ensure(animated===false || (animated===true && game.id==='tasty' && kind==='merge' &&
+          y===h && Math.abs(x-w)>=80 && Math.abs(x-w)<=99));
+        // A moving hand can occlude either item. Wait for exactly the same PNG
+        // to return; never retry the gesture. Check foreground and idle state
+        // around every read. Nothing has been reserved or sent in this loop.
+        let start,matched=false;
+        const expiry=performance.now()+18000;
+        for(let i=0;i<(animated?12:1);i++) {
+          if(i)await sleep([43,129,81,204][i%4]);
+          ensure(remaining()>6500 && performance.now()<expiry && await focused()===pkg);
+          const image=await adb(['exec-out','screencap','-p'],true);
+          start=performance.now();
+          try {
+            checkPng(image);
+            ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
+            matched=createHash('sha256').update(image).digest('hex')===second;
+          } finally {image.fill(0);}
+          ensure(await focused()===pkg);
+          if(matched)break;
+        }
+        ensure(matched && performance.now()<expiry);
         await checkRoute();
         ensure(performance.now()-start<1200);
         reserve();

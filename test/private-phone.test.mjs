@@ -548,3 +548,31 @@ test('bounded h264 stream requires the pinned selected title throughout and neve
   await assert.rejects(f.adapter.tutorialMotion(other),denied);
   assert.ok(!f.calls.some(c=>c.kind==='capture'));
 });
+
+test('only the animated Tasty merge may wait for an exact returning frame before a single reservation',async()=>{
+  const g=phoneGames.find(g=>g.id==='tasty');
+  const picture=fixture(720,1280), first=createHash('sha256').update(picture).digest('hex');
+  const other=fixture(720,1280);
+  other[44]^=2;
+  // Create an independently valid but different screenshot.
+  const different=Buffer.concat([picture.subarray(0,33),
+    chunk('IDAT',deflateSync(Buffer.from([0,88,88,88,255]))),chunk('IEND',Buffer.alloc(0))]);
+  const opts={...listingPage,focus:focus.replace(game.pkg,g.pkg),capture:n=>n<4?different:picture,tap:''};
+  const valid={first,second:first,kind:'merge',decision:'merge',box:[250,640,340,640],animated:true};
+  let reserves=0;
+  const f=setup(opts);
+  assert.equal(await f.adapter.executeProposal(g,valid,()=>{reserves++;}),true);
+  assert.equal(reserves,1);
+  assert.equal(f.calls.filter(c=>c.kind==='capture').length,4);
+  assert.equal(f.calls.filter(c=>c.kind==='tap').length,1);
+  assert.deepEqual(f.calls.find(c=>c.kind==='tap').args.slice(-7),['input','swipe','250','640','340','640','410']);
+  for(const [conf,proposal] of [[{capture:different},{}],[{capture:other},{}],
+    [{focus:n=>n===3?focus:opts.focus},{}],[{},{animated:false}],[{},{box:[251,640,393,640]}],
+    [{},{decision:'story',kind:'story',box:[150,700,230,50]}]]){
+    const m=setup({...opts,...conf});
+    await assert.rejects(m.adapter.executeProposal(g,{...valid,...proposal},()=>{reserves++;}),denied);
+    assert.ok(!m.calls.some(c=>c.kind==='tap'));
+    assert.ok(m.calls.filter(c=>c.kind==='capture').length<=12);
+  }
+  assert.equal(reserves,1);
+});

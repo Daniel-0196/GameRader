@@ -971,3 +971,13 @@ for (const skip of ['late','previous-call','held-charge','guard','already-review
     assert.equal((await step()).game,'tasty');
   });
 }
+
+test('neither a stale hand trace nor a serialized candidate can authorize a model action',async t=>{
+  folder(t);enroll(cfg);
+  const candidate={game:'tasty',prior:new Date(0).toISOString(),first:pin,second:pin,box:[196,520,280,520]};
+  for (const tutorial of [{},{...candidate},null,false]) {
+    const row=await runPilot({tutorial,think:()=>assert.fail(),read:()=>assert.fail()});
+    assert.deepEqual(row,{outcome:'held',reason:'unstable'});
+  }
+  assert.ok(!readdirSync('observer').some(k=>k.endsWith('.reserved')));
+});

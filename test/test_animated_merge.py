@@ -109,3 +109,52 @@ class Motion(unittest.TestCase):
             sample={'labels':[], 'flags':[], 'spend':False, 'words':7, 'mergeCue':'none', **changes}
             with patch.object(m,'ocr',return_value=sample):
                 self.assertFalse(m.unguarded(b'frame'))
+
+import still_check as still
+
+
+class ClearBatch(unittest.TestCase):
+    def test_raw_equality_and_repeated_strokes_are_independent(self):
+        base=scene()
+        frames=[base]*18
+        def inspect(data,video):
+            return m.inspect(data,video,lambda *_:words(),lambda _:movie(base))
+        with patch.object(m, 'geometry', return_value=GRID), patch.object(still,'bubble',return_value=words()):
+            r=still.clear_match(frames,b'movie',list(range(18)),inspect)
+            self.assertEqual(r['stage'],'encoding')
+            hashes=[str(i%5) for i in range(18)]
+            v=still.clear_match(frames,b'movie',hashes,inspect)
+            self.assertEqual(v['stage'],'ready',v)
+            self.assertEqual(v['near'],[0]*6)
+            self.assertEqual(v['box'],[*A,*B])
+            self.assertEqual(v['profiles'][0],v['profiles'][1])
+            i,j=v['indices']
+            self.assertLess(i,j)
+            self.assertEqual(hashes[i],hashes[j])
+            def conflict(*args):
+                r=inspect(*args)
+                r['motion']['votes'][0][2]+=25
+                return r
+            self.assertEqual(still.clear_match(frames,b'movie',hashes,conflict)['stage'],'conflict')
+            altered=base.copy()
+            altered[20:130,4:120]=150
+            raw=inspect(frames,b'movie')
+            self.assertEqual(still.clear_match([altered]+frames[1:],b'movie',hashes,lambda *_:raw)['stage'],'outside')
+
+    def test_post_is_conservative_about_animations_and_disappearing_targets(self):
+        orig=scene()
+        prior={'grid':GRID,'pair':[5,3,5,4],'direction':1,
+               'profiles':[still.signature(orig,point) for point in (A,B)]}
+        empty=orig.copy()
+        empty[703:784,230:311]=(150,155,160)
+        after=empty.copy()
+        cv.circle(after,B,21,(230,85,12),-1)
+        with patch.object(m,'geometry',return_value=GRID):
+            self.assertEqual(still.post_view(prior,[orig]*6)['stage'],'same-pair')
+            self.assertEqual(still.post_view(prior,[empty]*6)['stage'],'uncertain')
+            self.assertEqual(still.post_view(prior,[after])['stage'],'obscured')
+            self.assertEqual(still.post_view(prior,[after]*6)['stage'],'source-clear-target-changed')
+            self.assertEqual(still.post_view(prior,[after,orig,after])['stage'],'uncertain')
+            self.assertEqual(still.post_view({**prior,'direction':-1},[after]*6)['stage'],'uncertain')
+        with patch.object(m,'geometry',return_value=[]):
+            self.assertEqual(still.post_view(prior,[after]*6)['stage'],'obscured')

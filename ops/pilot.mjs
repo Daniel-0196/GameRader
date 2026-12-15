@@ -5,6 +5,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {selectedGames} from '../phone-catalog.mjs';
+import {takeProof,reference,postResult} from './still-board.mjs';
 
 const ids=['gossip','tasty','foodstars'];
 const versions={gossip:'4.14.0',tasty:'70.0.0',foodstars:'1.60.0'};
@@ -53,6 +54,10 @@ function clean(r) {
     [rounds,used,submitted,confirmed,calls,ms].every(count) && used<=limit && submitted<=limit+2 &&
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
+  if (r.effect!==undefined) {
+    need(game==='tasty' && used>0 && submitted>0);
+    result.effect=postResult(r.effect);
+  }
   if (r.cues && fact!=='observe') {
     const {both,one}=r.cues;
     need([both,one].every(list=>Array.isArray(list) && list.length<=cues.length && list.every(k=>cues.includes(k))));
@@ -81,6 +86,11 @@ function row(id) {
   need(unsettled===0 || (unsettled===1 && ['pending','review'].includes(result.outcome)));
   need(result.outcome!=='pending' || unsettled===1);
   need(!reserved || data.proof!==undefined);
+  if (data.reference!==undefined) {
+    need(id==='tasty' && used===1 && data.proof!==undefined && result.fact==='merge' &&
+      ['pending','submitted','review'].includes(result.outcome));
+    result.reference=reference(data.reference);
+  }
   if (data.proof!==undefined) {
     need(typeof data.proof==='string' && /^[a-f0-9]{64}$/.test(data.proof));
     result.proof=data.proof;
@@ -95,7 +105,7 @@ function persist(r) {
   const file=path(r.game)+'.json',tmp=file+'.'+randomUUID()+'.tmp';
   r.at=clock();
   const view=clean(r);
-  writeFileSync(tmp,JSON.stringify({...view,proof:r.proof})+'\n',{mode:0o600,flag:'wx',flush:true});
+  writeFileSync(tmp,JSON.stringify({...view,proof:r.proof,reference:r.reference})+'\n',{mode:0o600,flag:'wx',flush:true});
   renameSync(tmp,file);
   return view;
 }
@@ -155,10 +165,19 @@ function initialView(rows, {advisor, last}={}) {
       rows.every(item=>Date.parse(item.at)<=held)) return r;
 }
 
-export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview}) {
+export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview,tutorial,postStudy}) {
   const rows=ids.map(ledger);
+  const evidence=takeProof(tutorial);
+  const current=rows.find(r=>r.game==='tasty');
+  // A new study can nominate only this previously unidentified tutorial.
+  // Never substitute it for an outstanding receipt, another game or a replay.
+  if(tutorial!==undefined && (!evidence || evidence.game!=='tasty' || current?.at!==evidence.prior ||
+      current.outcome!=='guard' || current.reason!=='unknown' || current.decision!=='hold' ||
+      current.fact!=='unknown' || current.used!==0 || current.submitted!==0 || current.proof ||
+      rows.some(r=>r.reason==='ledger' || r.at>current.at || ['pending','submitted'].includes(r.outcome))))
+    return {outcome:'held',reason:'unstable'};
   const revisit=initialView(rows,firstReview);
-  const r=revisit||nextTitle(rows);
+  const r=evidence?current:revisit||nextTitle(rows);
   if (!r) return {outcome:'review',reason:'ledger'};
   const id=r.game;
   const target=selectedGames.find(g=>g.id===id);
@@ -172,6 +191,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
   r.decision='hold';
   delete r.cues;
   const finish=(outcome,reason='none')=>{
+    if(outcome!=='submitted')delete r.reference;
     r.outcome=readOnly?'review':outcome;
     r.reason=readOnly?'review':reason;
     return persist(r);
@@ -199,7 +219,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     check();
     if (visible!==id) {
       if (post) return finish('review','foreground');
-      if (revisit) return finish('held','foreground');
+      if (revisit || evidence) return finish('held','foreground');
       if (left()<86000 || !await phone.launch(target)) return finish('technical','idle');
       await wait(68500);
     }
@@ -210,6 +230,30 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       return finish(post?'review':'held',kind||'foreground');
     }
     reason='recognition';
+    if(evidence) {
+      // The two independent identical screens and the fresh video are already
+      // verified. The small on-host model may refuse the resulting merge fact.
+      reason='model';
+      const proposal=ask('merge');
+      if (proposal!=='merge')return finish('mismatch','model');
+      if (!onBudget(r))return finish('budget','review');
+      check();
+      if(left()<16000 || Date.now()-evidence.at>16000 || Date.now()<evidence.at)
+        return finish('held','unstable');
+      reason='foreground';
+      const sent=await phone.executeProposal(target,{decision:proposal,kind:'merge',animated:true,
+        box:evidence.box,first:evidence.first,second:evidence.second},()=>{
+        check();
+        need(Date.now()-Date.parse(device.at)<105000 && Date.now()>=Date.parse(device.at) &&
+          Date.now()>=evidence.at && Date.now()-evidence.at<35000 && r.outcome==='guard');
+        r.proof=evidence.first;
+        r.reference=reference(evidence);
+        reserve(r);
+      });
+      need(sent===true && r.outcome==='pending');
+      r.submitted++;
+      return finish('submitted');
+    }
     const a=await read(id);
     need(a.game===id && a.stage==='screen' && a.proof && a.summary?.layouts?.length===2);
     check();
@@ -218,6 +262,19 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     r.cues=screenCues(a.summary);
     const why=describe(a.summary);
     const unchanged=r.proof===a.proof;
+    if (post && r.reference) {
+      // A different PNG, a new modal or a changed category is not the effect
+      // of the merge. Check both original cells again on the same lattice.
+      r.fact=fact;
+      if (r.outcome!=='submitted' || lastFact!=='merge' || unchanged ||
+          !['unknown','story','merge'].includes(fact) || !['unknown','none'].includes(why) ||
+          typeof postStudy!=='function')return finish('review','review');
+      r.effect=postResult(await postStudy(r.reference));
+      check();
+      if (r.effect.stage!=='source-clear-target-changed')return finish('review','review');
+      r.confirmed++;
+      return finish('changed',why);
+    }
     if (post) {
       const changed=!unchanged && lastFact!==fact;
       if (changed && r.outcome==='submitted') r.confirmed++;

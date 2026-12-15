@@ -1,0 +1,231 @@
+// Reconcile a new, independent batch with the earlier board and hand studies.
+// No raw pixels, OCR text, device data, image hashes or private features in status.
+import {constants,lstatSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {createHash,randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {qualifiedBoard,studyStatus,title,table,numbers} from './board-study.mjs';
+import {cleanTrace,traceStatus} from './hand-motion.mjs';
+import {localDiagnosis} from '../prompts.mjs';
+
+const file='observer/tutorial-still.json';
+const issued=new WeakMap();
+// JSON from disk or an older invocation cannot be a gesture proposal.
+function issue(proof) {
+  if (!proof)return;
+  const token=Object.freeze({});
+  issued.set(token,proof);
+  return token;
+}
+export function takeProof(token) {
+  const value=issued.get(token);
+  issued.delete(token);
+  if (value && Date.now()>=value.at && Date.now()-value.at<10_000)return value;
+}
+const stages=['guard','grid','prompt','prompt-changed','pair','video','decoder','motion','encoding',
+  'tracked','animation','unavailable','foreground','timeout','inspect','ready','conflict','outside','mismatch'];
+const need=value=>{if(!value)throw Error('No matching tutorial frames');};
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const hash=buf=>createHash('sha256').update(buf).digest('hex');
+const count=18;
+const pixels=720*1280;
+const profile=[255,255,...Array(13).fill(100)];
+
+function clean(data) {
+  need(stages.includes(data.stage));
+  const out={stage:data.stage};
+  if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
+  if(data.grid) {
+    out.grid=numbers(data.grid,[85,410,990,8,6]);
+    out.pair=numbers(data.pair,[6,7,6,7]);
+    out.rect=numbers(data.rect,[720,1220,690,265]);
+    [out.clear,out.identical,out.drift]=numbers([data.clear,data.identical,data.drift],[count,count,pixels]);
+    need(out.clear>=out.identical);
+    if(data.score)out.score=table(data.score,[100,255,100],count);
+    if(data.near)out.near=numbers(data.near,[pixels,pixels,pixels,pixels,pixels,255]);
+  }
+  return out;
+}
+export function stillStatus() {
+  try {
+    const s=lstatSync(file);
+    need(s.isFile() && s.size<=2048 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
+    const raw=JSON.parse(readFileSync(file,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
+    const {at,traceAt,game}=raw;
+    need(game===title.id && new Date(at).toISOString()===at && new Date(traceAt).toISOString()===traceAt);
+    return {at,traceAt,game,...clean(raw)};
+  }catch{return null;}
+}
+function save(traceAt,data) {
+  const view={game:title.id,at:new Date().toISOString(),traceAt,...clean(data)};
+  const tmp=file+'.'+randomUUID();
+  writeFileSync(tmp,JSON.stringify(view),{mode:0o600,flag:'wx',flush:true});
+  renameSync(tmp,file);
+  return view;
+}
+
+function centre(grid,row,col) {
+  const [x,y,step]=grid;
+  const round=n=>Math.floor(n+.5);
+  return [round(x+(col-.5)*step/10),round(y+(row-.5)*step/10)];
+}
+export function directed(grid,pair,motion) {
+  const [r,c,s,d]=pair||[];
+  if (grid?.length!==5 || !(grid[0]>=12 && grid[0]<=85 && grid[1]>=300 && grid[1]<=410 &&
+      grid[2]>=800 && grid[2]<=990 && grid[3]>=6 && grid[4]>=5) || r!==s || r<1 || r>6 ||
+      c<1 || d>7 || c+1!==d || ![-1,1].includes(motion?.direction))return;
+  const a=centre(grid,r,c),b=centre(grid,s,d);
+  if (!(motion.frames>=40 && motion.tracked>=10 && motion.clear>=5 && motion.outside<=45 &&
+      motion.tracked+motion.clear<=motion.frames && motion.votes?.length>=2 &&
+      motion.votes.every(([dir,len,x,y])=>dir===motion.direction && len>=5 &&
+        Math.sign(y-x)===dir && Math.abs(Math.min(x,y)-a[0])<=18 && Math.abs(Math.max(x,y)-b[0])<=18 &&
+        Math.abs(y-x)>=.57*(b[0]-a[0]) && Math.abs(y-x)<=1.28*(b[0]-a[0]))))return;
+  return motion.direction===1?[...a,...b]:[...b,...a];
+}
+export function canMatch(ctx,study,trace,previous,now=Date.now()) {
+  const row=ctx.pilot?.games?.find(r=>r.game===title.id);
+  if (!qualifiedBoard({...ctx,now}) || !row || row.used!==0 || row.submitted!==0 ||
+      study?.game!==title.id || study.stage!=='measured' || study.sourceAt!==ctx.advisor.last.at ||
+      trace?.game!==title.id || trace.studyAt!==study.at || trace.at===previous?.traceAt ||
+      !['tracked','animation'].includes(trace.stage) || trace.candidates!==1 ||
+      !(Date.parse(study.at)>=Date.parse(study.sourceAt) && Date.parse(trace.at)>=Date.parse(study.at) &&
+        now>=Date.parse(trace.at) && now-Date.parse(trace.at)<30*60000) ||
+      !same(study.detail?.grid,trace.grid) || !directed(trace.grid,trace.pair,trace.motion))return false;
+  const pairs=study.detail.pairs.filter(p=>p[4]>=92 && p[5]<=12 && p[6]<=13);
+  return pairs.length===1 && same(pairs[0].slice(0,4),trace.pair) &&
+    study.detail.tokens.length===3 && study.detail.tokens.every(p=>p.tags.includes('merge') &&
+      p.tags.every(k=>['merge','make','item','pair','move'].includes(k)));
+}
+
+function inspect(input,python,left,post=false) {
+  const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:[])],{input,cwd:'/',
+    timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
+    stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
+      OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
+}
+function checked(frame,left,diagnose) {
+  const e=diagnose(frame,left,{explain:true});
+  return !e.guard && e.tags?.join(',')==='unknown' && e.reading==='no-cue' && !e.features?.length;
+}
+function agree(data,frames,study,trace,diagnose,left) {
+  const {grid,pair,rect,motion,score,clear,identical,near}=clean(data);
+  need(data.stage==='ready' && identical>=2 && score.length===clear && near.every(n=>!n) &&
+    score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && same(trace.grid,grid) && same(trace.pair,pair) &&
+    same(rect,study.detail.bubble) && motion.direction===trace.motion.direction);
+  const expected=directed(grid,pair,motion);
+  need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
+  const [i,j]=numbers(data.indices,[count-1,count-1]);
+  need(i<j && frames[i]!==frames[j] && frames[i].equals(frames[j]));
+  const first=hash(frames[i]),second=hash(frames[j]);
+  need(first===second && checked(frames[j],left,diagnose));
+  const profiles=table(data.profiles,profile,2);
+  need(profiles.length===2 && profiles.every(([value,std,sat])=>value>=110 && std>=15 && sat>=6));
+  return {game:title.id,at:Date.now(),first,second,grid,pair,box:expected,profiles,direction:motion.direction};
+}
+export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus()}={}) {
+  const {active,left,phone,wait,python}=ctx;
+  if (!active() || left()<82000 || !canMatch(ctx,study,trace,stillStatus()))return;
+  let stage='foreground',stream,clip;
+  const frames=[],pieces=[];
+  try {
+    need(await phone.checkIdle()===true && active());
+    if (await phone.visibleGame()!==title.id)return;
+    need(await phone.launchState(title)==='target' && active());
+    for(let i=0;i<count;++i) {
+      if(left()<31000) {stage='timeout';throw Error();}
+      if(i)await wait([0,59,138,194,33,256,85][i%7]);
+      need(active());
+      const frame=await phone.capture(title);
+      frames.push(frame);
+      need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
+      const n=Buffer.alloc(4);
+      n.writeUInt32BE(frame.length);
+      pieces.push(n,frame);
+      if((i===0 || i===count-1) && !checked(frame,left,diagnose)){stage='guard';throw Error();}
+      if(i===0) {
+        need(active() && left()>70000);
+        stage='video';
+        clip=await phone.tutorialMotion(title);
+        stage='foreground';
+        need(active() && await phone.foreground(title));
+      }
+    }
+    need(active() && await phone.foreground(title) && active() && left()>27000);
+    stage='inspect';
+    stream=Buffer.concat([...pieces,clip]);
+    clip.fill(0);
+    const data=analyze(stream,python,left);
+    const safe=clean(data);
+    let proof;
+    if(safe.stage==='ready') {
+      stage='mismatch';
+      proof={...agree(data,frames,study,trace,diagnose,left),prior:ctx.pilot.updated};
+    }
+    stage='foreground';
+    need(active() && await phone.foreground(title) && active());
+    const view=save(trace.at,safe);
+    return {view,proof:issue(proof)};
+  } catch {
+    if(active())return {view:save(trace.at,{stage})};
+  } finally {
+    for (const p of pieces)p.fill(0);
+    for (const f of frames)f.fill(0);
+    stream?.fill(0);clip?.fill(0);
+  }
+}
+
+export function reference(raw) {
+  const {direction}=raw;
+  need(direction===-1 || direction===1);
+  const grid=numbers(raw.grid,[85,410,990,8,6]);
+  const pair=numbers(raw.pair,[6,7,6,7]);
+  const profiles=table(raw.profiles,profile,2);
+  need(profiles.length===2 && pair[0]>=1 && pair[0]===pair[2] && pair[1]>=1 && pair[1]+1===pair[3] &&
+    grid[0]>=12 && grid[1]>=300 && grid[2]>=800 && grid[3]>=6 && grid[4]>=5);
+  return {grid,pair,direction,profiles};
+}
+export function postResult(raw) {
+  const {stage}=raw;
+  need(['obscured','guard','same-pair','uncertain','source-clear-target-changed'].includes(stage));
+  const samples=table(raw.samples,[1,1,255,100,255,100,220,100],6);
+  if(stage==='source-clear-target-changed')need(samples.length>=2 &&
+    samples.every(([empty,changed,sd,sat,td,col,diff,score])=>empty && changed && sd<=12 && sat<=4 &&
+      td>=20 && col>=9 && diff>=14 && score<65) &&
+    Math.max(...samples.map(s=>s[5]))-Math.min(...samples.map(s=>s[5]))<=6);
+  return {stage,samples};
+}
+export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnosis}={}) {
+  const {active,left,phone,wait,python}=ctx;
+  const pieces=[];
+  let stream;
+  const add=chunk=>{
+    const n=Buffer.alloc(4);
+    n.writeUInt32BE(chunk.length);
+    pieces.push(n,chunk);
+  };
+  try {
+    add(Buffer.from(JSON.stringify(reference(prior))));
+    need(active() && left()>42000 && await phone.launchState(title)==='target');
+    for(let i=0;i<6;++i) {
+      if(i)await wait([0,64,138,204,37,162][i]);
+      need(active() && left()>25000);
+      const frame=await phone.capture(title);
+      add(frame);
+      need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
+      if(i===0 || i===5) {
+        const e=diagnose(frame,left,{explain:true});
+        if(e.guard || e.tags.some(k=>['hold','energy','order','loading'].includes(k)))
+          return {stage:'guard',samples:[]};
+      }
+    }
+    need(active() && await phone.foreground(title) && active());
+    stream=Buffer.concat(pieces);
+    const result=postResult(analyze(stream,python,left,true));
+    need(active() && await phone.foreground(title) && active());
+    return result;
+  } finally {
+    for (const b of pieces)b.fill(0);
+    stream?.fill(0);
+  }
+}
