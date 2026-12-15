@@ -123,6 +123,9 @@ test('piped status shows just the linked private board with clear credit, no dec
   assert.match(timed,/模型选择第 3 行第 5 格到第 4 格/);
   assert.match(timed,/实机引导为第 3 行第 4 格到第 5 格/);
   assert.doesNotMatch(timed,/与引导一致|PRIVATE/);
+  checked.control={method:'glove-v1',verdict:'matched',predicted:[[3,4],[3,5]],ms:341,private:'PRIVATE'};
+  assert.match(render(),/同图对照 · 本地手势识别与引导一致 · 341 毫秒/);
+  assert.doesNotMatch(render(),/PRIVATE/);
   checked.verdict='matched';
   assert.doesNotMatch(render(),/视觉模型判断|与引导一致|PRIVATE/);
   delete snapshot.visualReview;

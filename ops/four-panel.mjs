@@ -462,9 +462,12 @@ function visionPanel(){
       }
       const guess=trial.predicted?'模型选择'+coords(trial.predicted)+'。':'';
       const actual='实机引导为'+coords(trial.expected)+'。';
+      const control=trial.control?'<small>同图对照 · 本地手势识别'+desc[trial.control.verdict]+
+        (trial.control.predicted && trial.control.verdict!=='matched'?'，选择'+coords(trial.control.predicted):'')+
+        ' · '+trial.control.ms+' 毫秒</small>':'';
       rows.push('<li><time>'+time+'</time><strong>'+desc[trial.verdict]+'</strong><span>'+guess+
         (trial.verdict==='matched'?'':actual)+'<small>'+trial.frames+' 帧 · '+trial.votes+' 次同向手势 · 模型用时 '+
-        (trial.ms/1000).toFixed(2)+' 秒 · 账本记入 '+(trial.feeMicros/1000000).toFixed(2)+' 元</small></span></li>');
+        (trial.ms/1000).toFixed(2)+' 秒 · 账本记入 '+(trial.feeMicros/1000000).toFixed(2)+' 元</small>'+control+'</span></li>');
     } catch {return '';}
   }
   return '<section class="list log vision"><h2>Tasty Travels · 视觉模型判断</h2><p>Qwen3-VL-Plus 根据三张脱敏画面判断拖动方向。服务器用同一段实机录屏核对，没有按这个建议操作手机。</p><ol>'+

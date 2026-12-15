@@ -84,6 +84,17 @@ export function evaluate(ref,decision) {
   return {verdict:grade(expected,predicted),predicted};
 }
 
+// A paired control is optional for old receipts and a missing worker. Both
+// annotations use the same trace and the referee checks them independently.
+function checkedControl(expected,control){
+  const {method,ms,verdict,predicted}=control;
+  need(method==='glove-v1' && integer(ms,0,5000) && ['matched','reversed','different','wait','off-grid'].includes(verdict));
+  if(['matched','reversed','different'].includes(verdict))
+    need(pair(predicted) && grade(expected,predicted)===verdict);
+  else need(predicted===undefined);
+  return {method,ms,verdict,...(predicted?{predicted:predicted.map(c=>c.slice())}:{})};
+}
+
 // A consumer receives only a redacted outcome. Never project pixels, identifiers,
 // model text, unevaluated coordinates or the provider request into a report.
 export function checkedTrial(row){
@@ -99,5 +110,6 @@ export function checkedTrial(row){
     need(pair(predicted) && grade(expected,predicted)===verdict);
   else need(predicted===undefined);
   return {schema:version,game,at,sourceAt,studyAt,traceAt,frames,votes,model:row.model,mode:'shadow',
-    expected:expected.map(c=>c.slice()),verdict,...(predicted?{predicted:predicted.map(c=>c.slice())}:{}),ms,feeMicros};
+    expected:expected.map(c=>c.slice()),verdict,...(predicted?{predicted:predicted.map(c=>c.slice())}:{}),ms,feeMicros,
+    ...(row.control!==undefined?{control:checkedControl(expected,row.control)}:{})};
 }

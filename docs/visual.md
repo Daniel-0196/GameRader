@@ -12,6 +12,12 @@
 4. 按 `merge-vision/v1` 解析一个动作建议，坐标归一化为 0 到 999 的整数。可选输出为 `{"action":"drag","from":[x1,y1],"to":[x2,y2]}`、`{"action":"wait"}` 或 `{"action":"hold"}`。拒绝任意命令、工具调用、未知或重复字段。没有执行器消费这个结果。
 5. 香港本机将预测映射回真实手机的 720 × 1280 坐标，再映射到同批实测棋盘。两端均需落到格子中心附近。评分区分同向命中、方向相反、其他格子、边缘或越界、等待、暂不操作及无效回答。模型收到的三帧与参考轨迹同源，评分程序独立于视觉模型。这是选中教学片段的评测，不能外推到所有棋盘或其他游戏。
 
+## 用同样三张图比较
+
+服务器另用 OpenCV 追踪白色教学手势。对照程序只拿到同样三张 216 × 384 的脱敏 PNG 副本，按移动轨迹给出两个端点或等待。该程序不读取棋盘位置、格子对、教学文字、标准答案或完整录屏。双方分别计时，本地耗时包含启动 Python，千问耗时包含网络往返。对照不增加模型调用。任何一边缺少有效记录时都不能声称完成了同图对比。
+
+这个对照针对白手套引导做过优化。选帧和参考轨迹也都依赖白色手势，因而本地算法在该题型上有优势。多次出现相同引导只能衡量重复性。推广到未知棋盘、无手势合成、生产器、订单和活动入口仍需各自的真实样本。
+
 ## 范围和费用
 
 原受限 SSH 的 `status` 只读取结果。没有新增启动器、远程控制指令或账号。最多记录 3 个不同的引导样本，每个最多一次请求。沿用香港模型第一次启用的 30 天、30 元账本，发送前各预留 0.10 元，总预留上限 0.30 元。未获得有效回执时保持原有预算冻结逻辑。等待、隐私拦截和故障不会用同一份画面发起重试。请勿删除或修改试验记录来扩大额度。
@@ -30,3 +36,15 @@
 node --test test/visual-*.test.mjs test/hk-*.test.mjs test/four-panel.test.mjs
 python3 -B -m unittest test/test_vision_frames.py test/test_hk_redact.py
 ```
+
+### 离线核对其他框架的坐标
+
+`ops/visual-adapters.mjs` 的 `gradeOffline(study, trace, adapter, projection)` 接受同一次合格引导的观测和已经提取的字段。它只返回离线判分，不能写入线上样本。测试命令为 `node --test test/visual-adapters.test.mjs`。
+
+| 参数 | 输入 | 坐标单位 |
+| --- | --- | --- |
+| `merge-vision/v1` | 严格 JSON 字符串 | 整图归一化为 0 到 999 |
+| `midscene-centers` | 两次定位的 `{start:{center:[x,y]},end:{center:[x,y]}}` | [Midscene 的 locate 结果](https://www.midscenejs.com/reference/)使用原始截图物理像素，评测图固定为 216 × 384 |
+| `autoglm-swipe` | 只保留 `{action:"Swipe",start:[x,y],end:[x,y]}` 三个字段 | [Open-AutoGLM 的坐标转换](https://github.com/zai-org/Open-AutoGLM/blob/main/phone_agent/actions/handler.py)按千分比换成物理像素，落在画面以外的点会被拒绝 |
+
+不加载这两个框架，不执行模型原文，不向它们发送游戏画面。坐标格式测试不代表这些工具已参与实机推理。两次独立定位与一次三帧判断的输入、调用次数和费用需单独标明。

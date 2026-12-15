@@ -1,6 +1,8 @@
+import {scoreVision} from './ops/visual-score.mjs';
 import {validCellChecks} from './ops/cell-effect.mjs';
+import {isatty} from 'node:tty';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { clock, games as catalog } from './history.mjs';
@@ -500,7 +502,37 @@ function readRadar(day = clock().day) {
   }
 }
 
+// Keep raw phone status out of files. Read one bounded pipe and project
+// only aggregates, never media, timestamps, model output or board positions.
+function pipedStatus(){
+  // Reading process.stdin itself switches pipes to non-blocking mode in Node.
+  // Check the descriptor directly so slow SSH output cannot raise EAGAIN.
+  check(!isatty(0));
+  const bytes=Buffer.alloc(2*1024*1024);
+  try {
+    let n=0;
+    while(n<bytes.length){
+      const used=readSync(0,bytes,n,bytes.length-n);
+      if(!used)break;
+      n+=used;
+    }
+    check(n>0 && n<bytes.length);
+    return JSON.parse(bytes.toString('utf8',0,n));
+  } finally {bytes.fill(0);}
+}
+
+export function visionReview(lab,status){
+  const result=scoreVision(status);
+  const retest=result.completed.samples?'mergeBestPair':'uiSnapshot';
+  const queue={schema:'observer-review/v1',samples:1,repeated:0,skipped:0,
+    entries:[{game:'tasty',retest,segments:1,blocked:0}]};
+  const checkLab=triage(lab,queue);
+  return {...result,lab:{intent:retest,evidence:checkLab.review[0].labEvidence,
+    verdict:checkLab.labVerdict,scope:'separate-environment'}};
+}
+
 function main([op, ...args]) {
+  if (op === 'vision' && args.length === 2 && args[1] === '-') return visionReview(readTrace(args[0]),pipedStatus());
   if (op === 'focus' && args.length === 2) return focusReview(...args.map(readTrace));
   if (op === 'triage' && args.length === 2) return triage(...args.map(readTrace));
   if (op === 'device' && args.length === 1) return fromDevice(readTrace(args[0]));

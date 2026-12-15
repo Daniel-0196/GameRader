@@ -150,3 +150,35 @@ test('redacted objects cannot be evaluated or charged, keep both image sizes pri
   assert.ok(previews.every(b=>!b.some(Boolean)));
   assert.deepEqual(readdirSync('observer'),['vision-merge.v1']);
 });
+
+test('paired tracker sees only the three identical thumbnails and cannot affect the advisor or send an input',async t=>{
+  const {ctx,job,opts,calls,vault}=setup(t);
+  let copied;
+  await reviewGesture(ctx,job,{...opts,track:(...args)=>{
+    assert.equal(args.length,2);
+    const [frames]=args;
+    copied=frames;
+    assert.deepEqual(frames.map(p=>p[0]),[15,16,17]);
+    frames[1].fill(59);
+    return {action:'drag',from:[621,441],to:[496,441]};
+  }});
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].images,[15,16,17]);
+  assert.equal(budgetStatus(vault).requests,1);
+  assert.ok(copied.every(b=>b.every(n=>!n)));
+  const row=visualStatus().trials[0];
+  assert.equal(row.verdict,'matched');
+  assert.equal(row.control.method,'glove-v1');
+  assert.equal(row.control.verdict,'reversed');
+  assert.deepEqual(row.control.predicted,[[3,5],[3,4]]);
+  assert.ok(row.control.ms>=0);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/PRIVATE|base64|\[496,441\]|\[621,441\]|image|grid|proof/);
+});
+test('unavailable tracker cannot manufacture a pair or drop a visual result',async t=>{
+  const {ctx,job,opts,calls}=setup(t);
+  await reviewGesture(ctx,job,{...opts,track:()=>{throw Error('PRIVATE');}});
+  const row=visualStatus().trials[0];
+  assert.equal(row.verdict,'matched');
+  assert.equal(row.control,undefined);
+  assert.equal(calls.length,1);
+});

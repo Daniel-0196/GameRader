@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {assessVisual,maskedForVision} from './hk-advisor.mjs';
 import {qualifiedBoard,title} from './board-study.mjs';
 import {rememberMotion} from './panel-crop.mjs';
-import {version,checkedTrial,evaluate,referenceFor} from './visual-decision.mjs';
+import {version,checkedTrial,decodeProposal,evaluate,referenceFor} from './visual-decision.mjs';
 
 const limit=3;
 const file='observer/vision-merge.v1';
@@ -60,6 +60,36 @@ function samples(clip,python) {
     env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',
       OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}});
 }
+// Use the exact same three PNGs as the remote advisor. This local worker gets
+// no source video, reference answers, classification, labels, or larger crops.
+export function measureThumbnails(images,python) {
+  fail(typeof python==='string' && python.startsWith('/') && images.length===3 &&
+    images.every(p=>Buffer.isBuffer(p) && p.length>=57 && p.length<=300000));
+  const worker=fileURLToPath(new URL('./thumbnail_motion.py',import.meta.url));
+  const input=Buffer.concat(images.flatMap(p=>{
+    const head=Buffer.alloc(4);head.writeUInt32BE(p.length);
+    return [head,p];
+  }));
+  try {
+    const response=execFileSync(python,['-I','-B',worker],{input,cwd:'/',timeout:3000,killSignal:'SIGKILL',
+      maxBuffer:256,stdio:['pipe','pipe','ignore'],encoding:'utf8',
+      env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}});
+    return decodeProposal(response);
+  } finally {input.fill(0);}
+}
+function compareThumbnails(images,python,ref,track) {
+  const isolated=images.map(x=>Buffer.from(x));
+  try {
+    const start=performance.now();
+    const decision=track(isolated,python);
+    const ms=Math.ceil(performance.now()-start);
+    if(!(ms>=0 && ms<=5000))return;
+    const result=evaluate(ref,decision);
+    if(['invalid','abstained'].includes(result.verdict))return;
+    return {method:'glove-v1',ms,...result};
+  } catch { /* No fallback prediction, no extra provider calls. */ }
+  finally {for(const item of isolated)item.fill(0);}
+}
 function split(b) {
   fail(Buffer.isBuffer(b));
   let off=0;
@@ -96,7 +126,7 @@ export function visiblePair(pixels,{grid,expected}){
 // Store one intent per trace under the existing observer lock. A lost response
 // freezes the experiment. The ordinary scene classifier keeps its own receipt.
 export async function reviewGesture(ctx,{study,trace,video,capturedAt},
-    {extract=samples,mask=maskedForVision,infer=assessVisual}={}) {
+    {extract=samples,mask=maskedForVision,infer=assessVisual,track=measureThumbnails}={}) {
   const {advisor,pilot,device,active,left,phone,python}=ctx;
   const images=[],panels=[];
   let raw,history,ref,stage;
@@ -131,6 +161,7 @@ export async function reviewGesture(ctx,{study,trace,video,capturedAt},
       fail(visiblePair(pixels,ref));
     }
     raw.fill(0);
+    const control=active() && left()>17500?compareThumbnails(images,python,ref,track):undefined;
     stage='focus';
     fail(active() && await phone.foreground(title) && active());
     stage='timing';
@@ -141,7 +172,7 @@ export async function reviewGesture(ctx,{study,trace,video,capturedAt},
     const {decision,ms,feeMicros}=await infer({images,sourceAt:ref.sourceAt,active,left});
     const {grid,...evidence}=ref;
     const r=checkedTrial({schema:version,model:'qwen3-vl-plus',mode:'shadow',
-      ...evidence,at:new Date().toISOString(),ms,feeMicros,...evaluate(ref,decision)});
+      ...evidence,at:new Date().toISOString(),ms,feeMicros,...evaluate(ref,decision),control});
     write([...history,{stage:'complete',...r}]);
     stage=null;
     if(active() && capturedAt)rememberMotion(r,panels.at(-1),device,capturedAt);

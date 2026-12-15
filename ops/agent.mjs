@@ -408,11 +408,20 @@ async function watchFour(env) {
       const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
       const entry=await noticeStudy(context);
       if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
-      const series=await boardSeries({...context,reviewMotion:input=>reviewGesture(context,input)});
+      let reviewed=false;
+      const series=await boardSeries({...context,reviewMotion:async input=>{
+        reviewed=true;
+        await reviewGesture(context,input);
+      }});
       const still=series?.still;
       if (series && !still?.proof) {
         if (series.stage==='decoration')await examineBlock(context);
-        return {boardStudy:series.stage,executed:0,modelCalls:0};
+        // The ledger counts reservations. A pending reservation cannot be
+        // represented as zero calls, even when no device action was performed.
+        const after=reviewed?advisorStatus().budget:undefined;
+        const diff=after?.requests-advisor.budget?.requests;
+        const modelCalls=!reviewed?0:after?.reservedMicros===0 && [0,1].includes(diff)?diff:null;
+        return {boardStudy:series.stage,executed:0,modelCalls};
       }
       let firstReview;
       if (advisor.stage==='ready' && advisor.budget?.requests===0) {

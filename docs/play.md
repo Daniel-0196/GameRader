@@ -191,3 +191,17 @@ node play.mjs focus lab.json status.json
 如果 Tasty Travels 的引导拖动已有发送回执，且后续至少两帧都显示源格清空和目标图案变化，`play.mjs focus` 会把 `sourceClearTargetChanged` 放进待复测项。即使新画面的正文还无法识别，也可以在 GameLab 核验 `mergeBestPair`。如果新画面有消费、账号或其他拦截，先复核遮挡。复测清单不带出格子坐标和截图。
 
 验收时应核对源格是否消耗、目标是否属于同一合成链且等级增加、体力和付费资源是否发生变化。云手机的视觉判断只能作为复测线索。只有独立的 GameLab 证据满足语义断言，才记录为该环境的能力通过。
+
+## 在同一段云手机引导上比较视觉判断
+
+在已配置专用 SSH 别名的本机，用既有的 GameLab 脱敏验收报告和最新实机状态生成统计。只读命令允许从管道读取最多 2 MiB 的状态。不要先把原始状态重定向到文件，也不要用 tee 记录它。
+
+```sh
+node play.mjs lab /path/to/acceptance-report.json > /path/to/lab.json
+ssh your-observer-alias status | node play.mjs vision /path/to/lab.json -
+```
+
+- `completed` 统计已拿到模型回执的样本，保留等待、暂缓、无效回答等结果。遮挡和未决费用单列于 `stages`，不会算作已评分样本。费用使用人民币微元，与原账本一致。
+- `paired` 只统计同一行内同时具有千问和本地手势识别结果的样本。`distinctDirectedPairs` 是不同有向格子对的数量，同一教学重复出现只能算一种方向题。两边的耗时都是本机测得的墙钟时间。
+- `lab` 仅引用另一环境中已有的语义验收。没有视觉回执时核对 `uiSnapshot`，有视觉回执后核对 `mergeBestPair`。不据此给香港手机记动作。接口不输出图像、模型回复原文、位置、时间戳或可运行指令。
+- 当前仅将香港 Qwen3-VL-Plus 与本机的手势算法做同图对照。详见[视觉评测](visual.md)。涉及账号、消耗或不明页面时，原有保护照常生效。

@@ -47,6 +47,11 @@ test('output drops every private field, refuses self-declared success, unusable 
   const row={...ref,...evaluate(ref,drag),schema:version,mode:'shadow',model:'qwen3-vl-plus',
     at:time(300),feeMicros:10000,ms:702,request:'PRIVATE',proof:'PRIVATE',raw:'PRIVATE',executed:1};
   assert.doesNotMatch(JSON.stringify(checkedTrial(row)),/PRIVATE|executed|grid|proof|raw/);
+  const control={method:'glove-v1',predicted:ref.expected,verdict:'matched',ms:345};
+  assert.deepEqual(checkedTrial({...row,control:{...control,private:'PRIVATE',from:[12,4]}}).control,control);
+  for(const patch of [{verdict:'reversed'},{verdict:'wait'},{ms:-1},{ms:5001},{method:'PRIVATE'},
+      {predicted:[[3,4],[3,6]]},{predicted:null}])
+    assert.throws(()=>checkedTrial({...row,control:{...control,...patch}}));
   for(const patch of [{predicted:[[3,5],[3,4]]},{expected:[[3,4],[3,6]]},{ms:-2},{mode:'live'},
      {at:time(0)},{feeMicros:0},{feeMicros:110000},{model:'PRIVATE'},{verdict:'hold'}])
     assert.throws(()=>checkedTrial({...row,...patch}));
