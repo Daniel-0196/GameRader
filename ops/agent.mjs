@@ -1,7 +1,7 @@
 // Default: foreground only. A separate operator opt-in allows four named
 // Google Play installations and rotation. No gameplay, model, or messages.
 import {randomUUID,createHash} from 'node:crypto';
-import {currentReview,reviewEntry} from './entry-review.mjs';
+import {modelHost,consentStatus} from './entry-review.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -192,7 +192,7 @@ export function summary() {
   const rows=recent();
   data.retained=rows.length;
   data.plan=plan(rows);
-  if (enabled()) data.focus=focusStatus();
+  if (enabled()) {data.focus=focusStatus();data.entry=consentStatus();data.model=modelHost();}
   if (stat(inventoryFile)) {
     try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
     catch { data.device={unavailable:true}; }
@@ -306,10 +306,6 @@ async function watchFour(env) {
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
     const grant=focusStatus();
-    if (currentReview(grant)) {
-      const review=await reviewEntry({device,phone,active,sleep:wait,inspect:inspectEntry,study:entryStudy});
-      return {review,executed:Number(review.stage==='submitted'),modelCalls:0};
-    }
     if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {
       const review=await entryStudy({device,phone,active:()=>active()&&focusStatus()?.since===grant.since,
         inspect:inspectEntry});

@@ -572,19 +572,12 @@ test('a prior focus wait never substitutes for fresh app, storage and page check
   assert.equal(taps,1);
 });
 
-import {foodAgreement,currentReview} from '../ops/entry-review.mjs';
-test('only the isolated Foodstars legal confirmation qualifies for this operator review',()=>{
-  const label=['agree',305,957,109,36,96,1];
-  const layout={flags:['privacy','terms','use','legal'],words:6,documents:true,labels:[]};
-  const page={layouts:[layout,{...layout,labels:[label]}],buttons:[[229,924,262,96,'green']],
-    detail:[[2,[label],false],[3,[label],false]]};
-  assert.ok(foodAgreement(page));
-  for (const change of [p=>p.layouts[0].documents=false,p=>p.layouts[1].flags.push('age'),
-    p=>p.layouts[0].flags.push('tracking'),p=>p.layouts[1].flags.push('purchase'),
-    p=>p.buttons[0][4]='red',p=>p.buttons.push(p.buttons[0]),p=>p.buttons[0][1]+=10,
-    p=>p.detail[1][2]=true,p=>p.detail[0][1][0][0]='continue',p=>p.detail[0][1][0][5]=20]) {
-    const bad=structuredClone(page);change(bad);assert.equal(foodAgreement(bad),false);
-  }
-  assert.equal(currentReview({since:Date.now(),installUntil:Date.now()+1000,
-    state:{stage:'manual-review',at:Date.now()}}),false);
+test('a single manual terms submission never grants ongoing input', t=>{
+  folder(t);enroll(cfg);activate();
+  assert.deepEqual(summary().entry,[]);
+  writeFileSync('observer/entry-foodstars-terms.reserved','PRIVATE');
+  assert.deepEqual(summary().entry,[{game:'foodstars',terms:'unconfirmed'}]);
+  writeFileSync('observer/entry-foodstars-terms.sent','PRIVATE');
+  assert.deepEqual(summary().entry,[{game:'foodstars',terms:'submitted'}]);
+  assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
 });

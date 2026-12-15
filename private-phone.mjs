@@ -295,33 +295,6 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
-    // No general-purpose tap. Recheck the two reviewed captures against
-    // another capture at input time, and use only the audited control.
-    async confirmEntry(game,first,second,reserve) {
-      return guarded(async()=>{
-        const pkg=target(game);
-        ensure(game.id==='foodstars' && pkg==='com.merge.game.foodstars' &&
-          typeof first==='string' && /^[a-f0-9]{64}$/.test(first) && second===first &&
-          typeof reserve==='function' && remaining()>8000);
-        ensure(await focused()===pkg);
-        const image=await adb(['exec-out','screencap','-p'],true);
-        const start=performance.now();
-        try {
-          checkPng(image);
-          ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280 &&
-            createHash('sha256').update(image).digest('hex')===second);
-        } finally {image.fill(0);}
-        ensure(await focused()===pkg);
-        await checkRoute();
-        ensure(performance.now()-start<1200);
-        reserve();
-        allowed();
-        ensure(performance.now()-start<1200);
-        const r=await run('/usr/bin/adb',['-s',serial,'shell','input','tap','360','972'],256,5000);
-        ensure(!r.length);
-        return true;
-      });
-    },
     // Look only at the foreground owner. No layout, image, or application
     // name is returned from system, login or unrecognised windows.
     async launchState(game) {
