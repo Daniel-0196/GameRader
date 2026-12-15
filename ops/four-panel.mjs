@@ -175,6 +175,12 @@ for (const g of games) {
   g.detail=g.guard?'安全暂停 · '+g.guard.tag:blocked?state:activeCue?'稳定提示 · '+state:
     state && !state.endsWith('提示')?state:counts[1]?'已取得画面':counts[0]?'已检查':installed?'已安装 · 待查首屏':'尚无检查记录';
   g.signal=blocked?'attention':activeCue?'ok':'neutral';
+  if (c?.last==='unclassified') {
+    const readings=new Map([['empty','两路均未读出文字'],['partial','仅一路读出文字'],
+      ['advance','疑似开始或继续提示'],['no-cue','未匹配已知提示'],['mixed','多种玩法提示同时出现']]);
+    g.detail=readings.get(c.reading)||'画面未分类';
+    g.signal='attention';
+  }
   g.checkAt=observedAt || inventoryAt;
   g.next=g.guard?.next || nextCheck.get(c?.last) || (activeCue?
     '先查看提示指向的区域，核对目标和资源消耗。仅凭提示无法认定操作免费。':

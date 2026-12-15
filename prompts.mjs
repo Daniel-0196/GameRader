@@ -81,7 +81,7 @@ export function cleanCues(value) {
   return [...cues.keys()].filter(k=>value.includes(k));
 }
 
-export function diagnosePrompts(readings) {
+export function diagnosePrompts(readings,{explain=false}={}) {
   if (!Array.isArray(readings) || readings.length !== 2) return {tags:['unknown']};
   const results = [readings[0],readings[1]].map(s => typeof s === 'string' && s.length <= 8192
     ? s.normalize('NFKC').replace(/\s+/g, ' ') : null);
@@ -90,8 +90,14 @@ export function diagnosePrompts(readings) {
   const shared = [...tags].filter(([tag,pattern]) =>
     ['energy','loading'].includes(tag) ? results.some(s=>pattern.test(s)) : results.every(s=>pattern.test(s)));
   const features=[...cues].filter(([,pattern])=>results.every(s=>pattern.test(s))).map(([key])=>key);
-  return {tags:shared.length ? shared.map(([key]) => key) : ['unknown'],
+  const out={tags:shared.length ? shared.map(([key]) => key) : ['unknown'],
     ...(features.length?{features}:{})};
+  if (explain) {
+    const blank=results.filter(s=>!s.trim()).length;
+    out.reading=blank===2?'empty':blank===1?'partial':out.tags.includes('advance')?'advance':
+      out.tags.includes('unknown')?'no-cue':'mixed';
+  }
+  return out;
 }
 
 export function classifyPrompts(readings) {
@@ -99,7 +105,7 @@ export function classifyPrompts(readings) {
 }
 
 // Only on an already validated privatePhone PNG. Signals cannot authorize a touch.
-export function localDiagnosis(image,remaining=()=>Infinity) {
+export function localDiagnosis(image,remaining=()=>Infinity,options) {
   const text = ['11','6'].map(mode=>{
     try {
       const timeout=Math.min(10000,Math.floor(remaining()));
@@ -110,7 +116,7 @@ export function localDiagnosis(image,remaining=()=>Infinity) {
           env:{LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1'}, cwd:'/' });
     } catch { return null; }
   });
-  return diagnosePrompts(text);
+  return diagnosePrompts(text,options);
 }
 
 export function localPrompts(image) {

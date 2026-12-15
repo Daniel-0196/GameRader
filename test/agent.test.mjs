@@ -433,6 +433,30 @@ test('after an interrupted launch only a matching visible game can resume observ
   assert.equal((await step()).stage,'observed');
   assert.deepEqual([launches,reads],[1,1]);
 });
+test('one more read of an unclassified foreground is bounded and exports only a label',async t=>{
+  folder(t);enroll(cfg);activate();
+  const f=fixture('gossip');
+  f.env.RADAR_SCREEN_GAMES='gossip';
+  f.prompts=()=>diagnosePrompts(['PRIVATE','PRIVATE'],{explain:true});
+  const rows=[];
+  let now=Date.now();
+  const step=()=>rotate({active:()=>true,rows,phone:f.phone,now:()=>now,
+    device:{...cohort(1),at:new Date(now).toISOString()},observe:async expected=>{
+      const row=save(await sample({...f,expected}));
+      rows.push(row);
+      return row;
+    }});
+  now+=15000000;
+  assert.equal((await step()).stage,'blocked');
+  assert.equal(summary().coverage[0].reading,'no-cue');
+  f.prompts=()=>diagnosePrompts(['',''],{explain:true});
+  assert.equal((await step()).stage,'blocked');
+  assert.equal(summary().coverage[0].reading,'empty');
+  assert.equal((await step()).stage,'manual-review');
+  assert.equal(rows.length,2);
+  assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
+  assert.deepEqual(diagnosePrompts(['Accept','Accept'],{explain:true}).tags,['hold']);
+});
 test('rotate verified Play installs in order, leaving guarded games untouched',async t=>{
   folder(t);enroll(cfg);activate();
   const rows=[],device=cohort(4),log=[];

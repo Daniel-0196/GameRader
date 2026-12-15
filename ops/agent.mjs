@@ -120,6 +120,8 @@ function redact({game,current:c,executed,modelCalls,source}) {
     need(['idle','paused','foreground','capture','screen','loading','cost-or-guard','screen-guard','energy-hint',
       'detector','unclassified','disagreement'].includes(c.reason));
     current={observed:false,reason:c.reason};
+    if (c.reason==='unclassified' && selectedIds.includes(game) &&
+        ['empty','partial','advance','no-cue','mixed'].includes(c.reading)) current.reading=c.reading;
     if (c.guard!==undefined) {
       need(c.reason==='screen-guard');
       current.guard=cleanGuard(c.guard);
@@ -245,7 +247,8 @@ export function coverage(rows) {
     const features=[...new Set(seen.flatMap(row=>row.current.features??[]))];
     out.push({game,at,checks:seen.length,withFrame:frames.length,...(features.length?{features}:{}),
       stable:seen.filter(row=>row.current.observed).length,
-      last:current.observed?current.phase:current.reason,...(current.guard?{guard:current.guard}:{})});
+      last:current.observed?current.phase:current.reason,...(current.guard?{guard:current.guard}:{}),
+      ...(current.reading?{reading:current.reading}:{})});
   }
   return out;
 }
@@ -277,7 +280,7 @@ async function watchFour(env) {
     const result=await rotate({phone,device,rows:recent(),active,sleep:wait,
       refresh:()=>refreshInventory(phone,active),observe:async expected=>{
       const item=await sample({env:scope,phone,active,expected,sleep:wait,
-        prompts:image=>localDiagnosis(image,remaining)});
+        prompts:image=>localDiagnosis(image,remaining,{explain:true})});
       if (item.game===expected && selectedIds.includes(item.game) && active()) return save(item);
       throw Error();
     }});

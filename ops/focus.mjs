@@ -161,6 +161,19 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
   // A rejected store screen or a pending/ambiguous installation is never retried.
   if (!verified && !unavailable && previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
       !device.apps.some(a=>a.game===previous.game && a.playInstalled===true)) return previous;
+  // One extra *read* of a still-visible unclassified launch. No navigation,
+  // no second chance for a guard, and no repeated sampling of static screens.
+  if (previous?.stage==='blocked' && now()-previous.at>=65000 &&
+      device.apps.some(a=>a.game===previous.game && a.playInstalled===true && a.version)) {
+    const recent=rows.filter(r=>r.game===previous.game).slice(-2);
+    if (recent.at(-1)?.current.reason==='unclassified' && recent.at(-2)?.current.reason!=='unclassified'
+        && await phone.visibleGame()===previous.game) {
+      check();fresh();
+      const row=await observe(previous.game);
+      ok(row.game===previous.game);
+      return put(row.game,row.current.observed?'observed':row.current.reason==='loading'?'loading':'blocked');
+    }
+  }
   const {game,stage}=choose(device,rows,auth.reserved,now()<auth.installUntil,auth.unsupported);
   if (verified && (game!==previous.game || stage!=='check-listing')) return previous;
   const target=selectedGames.find(g=>g.id===game);

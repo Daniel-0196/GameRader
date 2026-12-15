@@ -76,7 +76,9 @@ export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep
           if (!cues.length && tags.includes('instruction')) cues.push('instruction');
           const features=selectedIds.includes(target.id)?cleanCues(evidence.features??[]):[];
           if (!cues.length && features.length) cues.push('feature');
-          if (cues.length!==1) return stop('unclassified');
+          if (cues.length!==1) return {...stop('unclassified'),...(selectedIds.includes(target.id) &&
+            ['empty','partial','advance','no-cue','mixed'].includes(evidence.reading)
+              ?{reading:evidence.reading}:{})};
           frames.push({phase:'hint-'+cues[0],cost:'unknown',...(features.length?{features}:{})});
         }
       } finally { image.fill(0); }
