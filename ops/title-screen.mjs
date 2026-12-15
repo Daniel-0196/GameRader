@@ -11,7 +11,8 @@ const need=ok=>{if(!ok)throw Error('Unverified title screen');};
 export const titleStages=Object.freeze(['choice','geometry','label','layout','button','price','moved',
   'unavailable','time','foreground','scene','matched','declined','reserved','sent','departed','same','unverified']);
 export const titleNotes=Object.freeze(['price-text','extra-text','other-action','near-number','repeat-agree',
-  'mark-context','optional-text','image','reader','pipe','worker','timeout','invalid','decode','target']);
+  'mark-context','optional-text','charge-label','charge-unit','decimal-value','version-position','version-context',
+  'image','reader','pipe','worker','timeout','invalid','decode','target']);
 const versions={foodstars:'1.60.0',gossip:'4.14.0'};
 
 function examine(input,python,id) {

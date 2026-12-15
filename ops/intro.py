@@ -19,9 +19,8 @@ EXCLUDE = tuple(FLAGS[k] for k in (
     'age', 'tracking', 'connect', 'verify', 'privacy-risk', 'loading', 'resource',
     'legal', 'settings', 'data', 'agreement', 'terms', 'privacy', 'policy', 'service'))
 MONEY = tuple(BARRIERS[k] for k in (
-    'amount', 'store', 'subscription', 'balance', 'energy', 'time', 'promotion')) + (
-    r'\b(?:usd|hkd|cny|cost|cash|credits?|spend|renew|unlock|purchase|vip)\b|[0-9][.,][0-9]{2}\b',
-    r'[₹₩₽¢₫₱฿￥]')
+    'amount', 'store', 'subscription', 'balance', 'energy', 'time', 'promotion'))
+UNITS = r'\b(?:usd|hkd|cny|cost|cash|credits?|spend|renew|unlock|purchase|vip)\b|[₹₩₽¢₫₱฿￥]'
 OTHER = r'\b(?:agree\w*|accept\w*|consent\w*|decline|reject|cancel|start|confirm|allow|choose|permit|skip)\b'
 
 
@@ -29,6 +28,33 @@ def overlaps(a, b, dx=0, dy=0):
     x, y, w, h = a
     u, v, m, n = b
     return x < u+m+dx and u < x+w+dx and y < v+n+dy and v < y+h+dy
+
+
+def price_evidence(tokens, box, version):
+    """Only the pinned installed build can explain an isolated footer token.
+
+    Retain the original words for all other checks. This normalization applies
+    to the decimal test alone. Never ignore an amount, unit, currency symbol,
+    offer, countdown or text in or adjacent to the action.
+    """
+    text=' '.join(t.casefold() for t, _, _ in tokens)
+    if any(re.search(pattern, text) for pattern in MONEY):
+        return 'charge-label'
+    if re.search(UNITS, text):
+        return 'charge-unit'
+    decimal=r'[0-9][.,][0-9]{2}\b'
+    for token, conf, rect in tokens:
+        if not re.search(decimal, token):
+            continue
+        x,y,w,h=rect
+        if token.casefold() not in (version, 'v'+version, 'ver.'+version, 'version:'+version):
+            return 'decimal-value'
+        if not (conf>=60 and 0<x<x+w<=720 and 0<h<=49 and (y>=1120 or y+h<=135)
+                and not overlaps(rect,box,90,100)):
+            return 'version-position'
+        if any(other != rect and overlaps(rect, other, 90, 18) and re.search(r'[$€£¥₹₩￥]|[0-9]', name)
+               for name, _, other in tokens):
+            return 'version-context'
 
 
 def qualify(p, box, layouts, reasons=None):
@@ -51,8 +77,9 @@ def qualify(p, box, layouts, reasons=None):
     symbols = []
     for details, tokens in layouts:
         content = ' '.join(w[0] for w in tokens)
-        if any(re.search(pattern, content) for pattern in MONEY):
-            return hold('price', 'price-text')
+        issue=price_evidence(tokens,box,'1.60.0')
+        if issue:
+            return hold('price', issue)
         if (set(details['tags']) - {'play', 'symbol', 'agree'} or re.search(r'\btrack\w*\b', content)
                 or any(re.search(pattern, content) for pattern in EXCLUDE)):
             return hold('choice', 'extra-text')
@@ -120,7 +147,7 @@ def agreement(p, box, layouts, glyphs, reasons=None):
         text = ' '.join(token for token, _, _ in words)
         if (set(details['tags']) != {'notice', 'rule', 'agree', 'data'} or
                 any(re.search(FLAGS[k], text) for k in NOT_ALLOWED) or
-                any(re.search(pattern, text) for pattern in MONEY) or re.search(EXTRA, text)):
+                price_evidence(words,box[:4],'4.14.0') or re.search(EXTRA, text)):
             if reasons is not None:
                 reasons.append('optional-text' if re.search(EXTRA, text) else 'extra-text')
             return 'choice'

@@ -252,7 +252,8 @@ export function nextTitle(rows,now=Date.now()) {
   // Only a first, uninspected title prompt may skip the repeated-block
   // cooldown. Never override a receipt or use this hint as action evidence.
   const first=healthy.filter(r=>r.outcome==='guard' && r.fact==='blocked' && (!r.intro || r.intro==='time' ||
-    (r.intro==='unavailable' && !r.introNote)));
+    (r.intro==='unavailable' && !r.introNote) ||
+    (r.game==='foodstars' && r.intro==='price' && r.introNote==='price-text')));
   const intro=first.find(titleHint) || first.find(documentHint);
   if(intro)return intro;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));

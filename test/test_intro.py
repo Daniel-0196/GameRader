@@ -140,4 +140,26 @@ class TitleInput(unittest.TestCase):
         self.assertEqual(reasons, ['near-number'])
         layouts[1][1].append(layouts[0][1].pop())
         self.assertEqual(intro.qualify(p, b, layouts, reasons), 'price')
-        self.assertEqual(reasons[-1], 'price-text')
+        self.assertEqual(reasons[-1], 'charge-label')
+
+class Footer(unittest.TestCase):
+    def test_installed_build_is_not_a_price(self):
+        for text in ['1.60.0', 'v1.60.0', 'ver.1.60.0']:
+            p, b, layouts = prompt()
+            layouts[0][1].append((text, 92, [42, 1230, 120, 29]))
+            self.assertEqual(intro.qualify(p, b, layouts), 'matched', text)
+
+    def test_never_suppress_similar_amounts_or_numbers_near_control(self):
+        for label in ['1.60', '1.60.00', '1.60.1', '$1.60.0', '2.00', '1.60.0 HKD', '1,60', 'VIP', 'coins',
+                      'buy', '2.10.4', 'USD', '1.60.0$', '1.60.0 $', '1.60.0 1.60']:
+            p, b, layouts = prompt()
+            layouts[0][1].append((label, 94, [30, 1230, 105, 30]))
+            self.assertEqual(intro.qualify(p, b, layouts), 'price', label)
+        for location, conf in [([215, 854, 140, 24], 97), ([112, 1040, 140, 25], 88),
+                               ([30, 1230, 105, 30], 39), ([200, 1150, 98, 67], 91)]:
+            p, b, layouts = prompt()
+            layouts[0][1].append(('1.60.0', conf, location))
+            self.assertEqual(intro.qualify(p, b, layouts), 'price')
+        p, b, layouts = prompt()
+        layouts[0][1].extend([('1.60.0', 95, [20, 1220, 90, 31]), ('$', 12, [115, 1220, 25, 31])])
+        self.assertEqual(intro.qualify(p, b, layouts), 'price')
