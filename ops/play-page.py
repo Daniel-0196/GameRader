@@ -173,6 +173,53 @@ def check(game, data):
         return fail('invalid-xml')
 
 
+def structure(nodes, labels, titles, publisher):
+    # For installer layout regression checks only. Integer classes and sizes
+    # are bounded. No coordinates, accessibility strings, or resource IDs.
+    parents = {c:p for p in nodes for c in p}
+    def path(n):
+        chain = [n]
+        while n in parents:
+            n = parents[n]
+            chain.append(n)
+        return chain
+    title = next(n for n in nodes if set(titles) & labels[n])
+    dev = next(n for n in nodes if publisher in labels[n])
+    def size(n):
+        l, t, r, b = rect(n)
+        return [t//100, r-l, b-t]
+    flags = set()
+    buttons, clicks = [], []
+    for n, words in labels.items():
+        for s in words:
+            key = s.lower()
+            if re.search(r'\bdownloads\b', key):
+                flags.add('downloads')
+            if re.search(r'\breviews\b', key):
+                flags.add('reviews')
+            if DISCLOSURE.fullmatch(s):
+                flags.add('disclosure')
+            elif BLOCK.search(s):
+                if key in ('open','play','close','dismiss','update','sponsored','enable','skip','continue',
+                           'uninstall','cancel','ok','try again','not now'):
+                    flags.add(key)
+                elif 'sponsored' in key:
+                    flags.add('ad-section')
+                else:
+                    flags.add('other')
+        if 'Install' not in words:
+            continue
+        targets = [o for o in path(n) if o.get('clickable')=='true']
+        item = targets[0] if targets else n
+        if targets:
+            clicks.append(item)
+        common = next(p for p in path(item) if p in path(title) and p in path(dev))
+        buttons.append([*size(item),len(targets),int(item.get('class') in BUTTONS),
+                        int(item.get('enabled')=='true'),sum('Install' in labels[o] for o in common.iter()),
+                        int(rect(dev)[3] <= rect(item)[1]), int(all(not labels[o]-{'Install'} for o in item.iter()))])
+    return {'labels': [size(title),size(dev)],'groups':buttons,'owners':len(set(clicks)),'flags':sorted(flags)}
+
+
 def explain(game, data):
     """Read-only shape summary. Never include markup, labels, account fields or a tap point."""
     try:
@@ -199,6 +246,9 @@ def explain(game, data):
                     n.get('password') == 'true' or any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words)):
                 blockers.add(blocked([n])['detail'])
         info['guards'] = sorted(blockers)
+        if (blockers <= {'other','disclosure'} and info['titles']==info['publishers']==1 and
+                1 <= info['installs'] <= 3):
+            info.update(structure(nodes, labels, titles, publisher))
         return info
     except Exception:
         return {'verdict': 'invalid-xml'}

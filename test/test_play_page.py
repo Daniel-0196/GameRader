@@ -192,8 +192,16 @@ class PlayPage(unittest.TestCase):
     def test_insets_are_diagnostic_only(self):
         root = sample()
         root[0].set('bounds', '[0,44][720,1184]')
-        node(root[0], 'Account PRIVATE')
         audit = runpy.run_path(str(SCRIPT))['explain']
+        node(root[0], 'Install', '[30,900][300,990]', click=True)
+        node(root[0], 'Sponsored')
+        diagnosis = audit('gossip', ET.tostring(root))
+        self.assertEqual(diagnosis['owners'], 2)
+        self.assertEqual(diagnosis['flags'], ['disclosure', 'sponsored'])
+        self.assertTrue(all(len(row)==9 for row in diagnosis['groups']))
+        root = sample()
+        root[0].set('bounds', '[0,44][720,1184]')
+        node(root[0], 'Account PRIVATE')
         summary = audit('gossip', ET.tostring(root))
         self.assertEqual(summary, dict(verdict='window', window=(0,44,720,1184), titles=1,
                                       publishers=1, installs=1, hasDetails=True, guards=['account']))

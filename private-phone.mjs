@@ -302,7 +302,18 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         && Array.isArray(window) && window.length===4 && window.every(n=>Number.isInteger(n) && n>=0 && n<=1280)
         && [titles,publishers,installs].every(n=>Number.isInteger(n) && n>=0 && n<=3000)
         && typeof hasDetails==='boolean' && Array.isArray(guards) && guards.every(g=>levels.includes(g)));
-      return {verdict,window,titles,publishers,installs,hasDetails,guards};
+      const out={verdict,window,titles,publishers,installs,hasDetails,guards};
+      if (result.labels) {
+        const {labels,groups,owners,flags}=result;
+        const types=['downloads','reviews','disclosure','open','play','close','dismiss','update','sponsored',
+          'enable','skip','continue','uninstall','cancel','ok','try again','not now','ad-section','other'];
+        const sized=(a,k)=>Array.isArray(a) && a.length===k && a.every(n=>Number.isSafeInteger(n) && n>=0 && n<=1280);
+        ensure(Array.isArray(labels) && labels.length===2 && labels.every(a=>sized(a,3)) &&
+          Array.isArray(groups) && groups.length===installs && groups.length<=3 && groups.every(a=>sized(a,9)) &&
+          Number.isInteger(owners) && owners>=0 && owners<=installs && Array.isArray(flags) && flags.every(t=>types.includes(t)));
+        Object.assign(out,{labels,groups,owners,flags});
+      }
+      return out;
     },
     // Diagnostic APK component metadata only. Never return a window title,
     // activity arguments, deep link, or any other app's identity.
