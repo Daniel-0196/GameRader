@@ -50,6 +50,8 @@ const stages=new Map(Object.entries({
   'check-page':'商店初审待复核','no-space':'可用空间不足','cooldown':'等待下轮检查'
 }));
 const details=new Map(Object.entries({
+ 'games-profile':'Play Games 登录或建档提示','google-service':'Google 服务窗口在前台','permissions':'系统权限提示',
+ 'launcher':'当前为设备桌面','other-window':'前台与目标不符','target':'待复核游戏前台',
  'idle-check':'空闲状态待核','page-read':'读取商店页面待复核','focus-changed':'前台已变化','page-ready':'已识别详情页',
  'not-store':'商店不在前台','focus-invalid':'前台未确认','store-window':'商店窗口待核','install':'安装入口待核','size':'页面尺寸待核',
  'blocked-account':'疑似账号提示','blocked-subscription':'疑似订阅提示','blocked-payment':'疑似支付提示',
@@ -199,8 +201,10 @@ for (const g of games) {
     g.detail=stages.get(step.stage)+(details.has(step.detail)?' · '+details.get(step.detail):'');
     g.checkAt=posted;
     g.context=['check-screen','check-app','observed','blocked','loading'].includes(step.stage)?'游戏检查':'设备检查';
-    g.signal=['blocked','check-source','no-space','check-device'].includes(step.stage)?'attention':'neutral';
-    g.next=['no-space','check-storage'].includes(step.stage)?'核实剩余空间，确认安装及资源下载所需容量。':
+    g.signal=['blocked','check-source','no-space','check-device','check-app'].includes(step.stage)?'attention':'neutral';
+    g.next=['games-profile','google-service','permissions','sensitive'].includes(step.detail)?
+      '请本人查看系统窗口，按自己的选择处理，返回目标游戏后再观察。此时没有截取系统界面。':
+      ['no-space','check-storage'].includes(step.stage)?'核实剩余空间，确认安装及资源下载所需容量。':
       step.stage==='check-source'?'先核对应用是否由 Google Play 安装，再校验版本。':
       '先复核设备状态与游戏前台，再检查首屏。';
   }

@@ -419,6 +419,20 @@ test('guarded titles stay suspended after other games fill the history',t=>{
   assert.equal(stats.coverage.find(r=>r.game==='gossip').last,'screen-guard');
   assert.equal(stats.coverage.find(r=>r.game==='tasty').checks,95);
 });
+test('after an interrupted launch only a matching visible game can resume observations',async t=>{
+  folder(t);enroll(cfg);activate();
+  let visible=false,launches=0,reads=0;
+  const phone={visibleGame:async()=>visible?'gossip':null,launch:async()=>{launches++;return true;},
+    foreground:async()=>visible,launchState:async()=>visible?'target':'google-service'};
+  const step=()=>rotate({active:()=>true,rows:[],phone,device:cohort(4),sleep:async()=>{},
+    observe:async game=>{reads++;return {game,current:{observed:true}};}});
+  assert.equal((await step()).detail,'google-service');
+  assert.equal((await step()).detail,'google-service');
+  assert.deepEqual([launches,reads],[1,0]);
+  visible=true;
+  assert.equal((await step()).stage,'observed');
+  assert.deepEqual([launches,reads],[1,1]);
+});
 test('rotate verified Play installs in order, leaving guarded games untouched',async t=>{
   folder(t);enroll(cfg);activate();
   const rows=[],device=cohort(4),log=[];

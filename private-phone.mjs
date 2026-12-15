@@ -295,6 +295,28 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // Look only at the foreground owner. No layout, image, or application
+    // name is returned from system, login or unrecognised windows.
+    async launchState(game) {
+      const pkg=target(game);
+      try {
+        await idle();
+        const line=await adb(['shell',focus]);
+        const m=/^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
+        if (!m) return 'focus-invalid';
+        if (['com.google.android.gms','com.google.android.play.games'].includes(m[1])) {
+          if (/games.*(?:signin|sign_in|profile|onboard|welcome)/i.test(m[2])) return 'games-profile';
+          return 'google-service';
+        }
+        if (['com.android.permissioncontroller','com.google.android.permissioncontroller'].includes(m[1]))
+          return 'permissions';
+        if (sensitive.test(m[2])) return 'sensitive';
+        if (m[1]===pkg) return 'target';
+        if (m[1]===play) return 'store-window';
+        if (['com.android.launcher3','com.android.launcher'].includes(m[1])) return 'launcher';
+        return 'other-window';
+      } catch {return 'idle-check';}
+    },
     async explainListing(game) {
       target(game);
       ensure(await focused()===play);

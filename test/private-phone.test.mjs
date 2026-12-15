@@ -415,6 +415,20 @@ test('inspect a held Play page without launching, tapping or exporting coordinat
     assert.equal(f.calls.some(c=>['listing','tap','start'].includes(c.kind)),false);
   }
 });
+test('launch holds return coarse owner categories without reading a dialog or issuing input',async()=>{
+  for (const [component,expected] of [
+    ['com.google.android.gms/.games.ProfileActivity','games-profile'],
+    ['com.google.android.gms/.Other','google-service'],
+    ['com.android.permissioncontroller/.PermissionActivity','permissions'],
+    [phoneGames[0].pkg+'/.SignIn','sensitive'],
+    [phoneGames[0].pkg+'/.GameActivity','target'],
+    ['com.example/.Private','other-window'],
+  ]) {
+    const f=setup({...listingPage,focus:'mCurrentFocus=Window{ba3 u0 '+component+'}'});
+    assert.equal(await f.adapter.launchState(phoneGames[0]),expected);
+    assert.ok(f.calls.every(c=>['route','id','lock','power','focus'].includes(c.kind)));
+  }
+});
 test('the four-game adapter reports only a selected foreground under its own scope',async()=>{
   const cohort=['gossip','tasty','travel','foodstars'];
   for(const {id,pkg} of phoneGames){

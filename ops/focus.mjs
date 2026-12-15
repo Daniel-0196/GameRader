@@ -38,6 +38,7 @@ function clean({game,stage,at,detail}) {
   return result;
 }
 export const pageStates=['idle-check','page-read','focus-changed','page-ready','not-store','focus-invalid','store-window',
+  'games-profile','google-service','permissions','launcher','other-window','target',
   'blocked-account','blocked-subscription','blocked-payment','blocked-safety','blocked-overlay','blocked-disclosure','blocked-other',
   'package','blocked','button','obscured','detail','unavailable','ambiguous','guard','title','publisher','install','invalid',
   'layout','unstable','window','bounds','metadata','loading','identity','dialog','anchor','action','size',
@@ -192,7 +193,14 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
     }
     stop='check-app';
     check();
-    if (await phone.visibleGame()!==game) {
+    if (previous?.stage==='check-app' && previous.game===game) {
+      // A launch may already have succeeded under a system dialog. Never
+      // relaunch over it. Resume only if the expected game is now visible.
+      const detail=await phone.launchState(target);
+      check();
+      if (detail!=='target') return put(game,stop,detail);
+      ok(await phone.visibleGame()===game);
+    } else if (await phone.visibleGame()!==game) {
       check();fresh();
       ok(await phone.launch(target)===true);
       await sleep(63000);
@@ -203,7 +211,11 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
     const row=await observe(game);
     ok(row.game===game);
     return put(game,row.current.observed?'observed':row.current.reason==='loading'?'loading':'blocked');
-  } catch {return put(game,stop);}
+  } catch {
+    if (stop==='check-app' && typeof phone.launchState==='function' && active())
+      return put(game,stop,await phone.launchState(target).catch(()=>'idle-check'));
+    return put(game,stop);
+  }
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
