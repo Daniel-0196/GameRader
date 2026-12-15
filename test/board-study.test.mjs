@@ -267,3 +267,18 @@ test('a calibration request requires previous localized motion and never approve
   assert.equal(checked.proof,undefined);
   assert.equal(await gate(),undefined);
 });
+
+test('diagnostic crop reads may never issue a candidate, no matter which motion fact is returned',async t=>{
+  const {gate,data}=batch(t);
+  const bound=[91,92,113,145,10400];
+  const zones={samples:3,regions:[10400,0,0,0,0,0],parts:[[...bound,46]],bounds:Array(5).fill(bound)};
+  await gate({analyze:()=>({...data,zones,stage:'animation',identical:1})});
+  await gate({analyze:()=>({...data,zones,identical:1,stage:'decoration',pulse:[3,10400,46,64,2,0]})});
+  const probe={total:1,hits:[[0,6,4,45,30,32,20,20,250]],withheld:Array(18).fill([0,0]),text:'PRIVATE'};
+  const result=await gate({analyze:()=>({...data,probe})});
+  assert.equal(result.view.probed,true);
+  assert.equal(result.proof,undefined);
+  assert.equal(stillStatus().probe.total,1);
+  assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
+  assert.equal(await gate(),undefined);
+});

@@ -39,6 +39,14 @@ function clean(data) {
   const out={stage:data.stage};
   if(data.surveyed===true)out.surveyed=true;
   if(data.calibrated===true)out.calibrated=true;
+  if(data.probed===true)out.probed=true;
+  if(data.probe) {
+    const {total,hits,withheld}=data.probe;
+    need(Number.isSafeInteger(total) && total>=0 && total<=999 && hits?.length===Math.min(total,12) &&
+      withheld?.length===count);
+    out.probe={total,hits:table(hits,[17,31,4,100,120,150,120,150,18000],12),
+      withheld:table(withheld,[54000,255],count)};
+  }
   if(data.pulse)out.pulse=numbers(data.pulse,[count,18000,255,255,2,2]);
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
@@ -63,7 +71,7 @@ function clean(data) {
 export function stillStatus() {
   try {
     const s=lstatSync(file);
-    need(s.isFile() && s.size<=2048 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
+    need(s.isFile() && s.size<=3072 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
     const raw=JSON.parse(readFileSync(file,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
     const {at,traceAt,game}=raw;
     need(game===title.id && new Date(at).toISOString()===at && new Date(traceAt).toISOString()===traceAt);
@@ -111,9 +119,9 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
       p.tags.every(k=>['merge','make','item','pair','move'].includes(k)));
 }
 
-function inspect(input,python,left,post=false,pulse=false) {
+function inspect(input,python,left,post=false,pulse=false,probe=false) {
   const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:pulse?['pulse']:[])],{input,cwd:'/',
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:probe?['probe']:pulse?['pulse']:[])],{input,cwd:'/',
     timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
     stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
@@ -159,7 +167,9 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     !old.calibrated && old.identical===1 && same(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     old.motion?.direction===trace.motion?.direction && directed(old.grid,old.pair,old.motion) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
-  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse?null:old))return;
+  const probe=old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed &&
+    old.pulse?.[4]>0 && old.pulse?.[5]===0 && localized(old.zones);
+  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse||probe?null:old))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
   try {
@@ -189,11 +199,12 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     stage='inspect';
     stream=Buffer.concat([...pieces,clip]);
     clip.fill(0);
-    const data=analyze(stream,python,left,false,!!pulse);
+    const data=analyze(stream,python,left,false,!!pulse,!!probe);
     const safe=clean(data);
-    if(pulse)safe.calibrated=true;
+    if(probe)safe.probed=true;
+    if(pulse||probe)safe.calibrated=true;
     if(spatial)safe.surveyed=true;
-    if(safe.stage==='ready' && !spatial) {
+    if(safe.stage==='ready' && !spatial && !probe) {
       stage=pulse?'calibration':'mismatch';
       proof={...agree(data,frames,study,trace,diagnose,left,pulse?old:null),prior:ctx.pilot.updated};
     }
@@ -203,7 +214,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

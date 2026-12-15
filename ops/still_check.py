@@ -79,13 +79,15 @@ def zones(frames,grid,a,b,rect):
             'bounds':[hull(change>th) for th in (0,2,8,20,32)]}
 
 
-def text_risk(frame):
-    # Read the moving decoration separately. Any numeric or price cue, a
-    # recognized choice or a confident word disqualifies this special case.
+def readings(frame, extra=False):
+    # Crop only the narrowly measured dim area. A decoded word is transient.
     crop = frame[90:240,88:208]
     gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
     sample = cv.normalize(gray,None,0,255,cv.NORM_MINMAX)
     sample = cv.resize(sample,None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
+    if extra:
+        sample = cv.threshold(sample,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
+        sample = cv.copyMakeBorder(sample,24,24,24,24,cv.BORDER_CONSTANT,value=255)
     for mode in (11,6):
         raw = subprocess.run(['/usr/bin/tesseract','stdin','stdout','-l','eng','--psm',str(mode),'tsv'],
             input=cv.imencode('.png',sample)[1].tobytes(),stdout=subprocess.PIPE,
@@ -96,10 +98,46 @@ def text_risk(frame):
             if len(fields)!=12 or fields[0]!='5':
                 continue
             text=fields[11].strip().lower()
-            if (re.search(r'[$€£¥]|[0-9]{2,}|buy|coin|gem|collect|offer|sale|order|pay|cost|tap|send|agree',text)
-                    or (float(fields[10])>=40 and re.search(r'[0-9]|[a-z]{2,}',text))):
-                return True
-    return False
+            conf=float(fields[10])
+            kind=1 if re.search(r'[$€£¥]|buy|coin|gem|collect|offer|sale|order|pay|cost|tap|send|agree',text) else (
+                2 if re.search(r'[0-9]{2,}',text) else
+                3 if conf>=40 and re.search(r'[0-9]',text) else
+                4 if conf>=40 and re.search(r'[a-z]{2,}',text) else 0)
+            if kind:
+                x,y,w,h=map(int,fields[6:10])
+                pad=24 if extra else 0
+                x,y=x-pad,y-pad
+                l,t=max(0,x//3),max(0,y//3)
+                r,b=min(120,(x+w+2)//3),min(150,(y+h+2)//3)
+                if l<r and t<b:
+                    yield [mode+20*int(extra),kind,max(0,int(conf)),l,t,r-l,b-t]
+
+
+def text_risk(frame):
+    return any(readings(frame))
+
+
+def decoration_survey(frames,read=readings):
+    # A local-only experiment. No output here authorizes an action.
+    stack=np.stack([f[90:240,88:208] for f in frames])
+    movable=np.any(stack.max(axis=0)!=stack.min(axis=0),axis=2)
+    hits=[]
+    for i in (0,len(frames)//2,len(frames)-1):
+        for extra in (False,True):
+            for mode,kind,conf,x,y,w,h in read(frames[i],extra):
+                count=int(movable[y:y+h,x:x+w].sum())
+                hits.append([i,mode,kind,conf,x,y,w,h,count])
+    # Withhold each sample and test the colour limits against the remaining
+    # observations. Do not export any limits or pixels.
+    withheld=[]
+    for i in range(len(stack)):
+        rest=np.delete(stack,i,axis=0)
+        lo,hi=rest.min(axis=0).astype(np.int16),rest.max(axis=0).astype(np.int16)
+        d=np.maximum(lo-stack[i],stack[i]-hi)
+        withheld.append([int((d>0).sum()),max(int(d.max()),0)])
+        rest.fill(0)
+    stack.fill(0)
+    return {'total':min(len(hits),999),'hits':hits[:12],'withheld':withheld}
 
 
 def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons):
@@ -208,7 +246,7 @@ def packet(stream):
     return data,frame
 
 
-def analyze(stream, pulse=False):
+def analyze(stream, pulse=False, survey=False):
     frames, hashes = [], []
     try:
         for i in range(N):
@@ -220,6 +258,8 @@ def analyze(stream, pulse=False):
         video = stream.read(4*1024**2+1)
         require(len(video)<=4*1024**2)
         result=clear_match(frames,video,hashes,pulse=pulse)
+        if survey:
+            result['probe']=decoration_survey(frames)
         if result['stage']=='ready':
             # OCR the exact selected frame, independently of the endpoints.
             for index in result['indices']:
@@ -293,8 +333,9 @@ def post(stream):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
-        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse']))
-        result=post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(sys.stdin.buffer,sys.argv[1:]==['pulse'])
+        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe']))
+        result=post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
+            sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe']),sys.argv[1:]==['probe'])
         print(json.dumps(result,separators=(',',':')))
     except Exception:
         print('{"stage":"unavailable"}')

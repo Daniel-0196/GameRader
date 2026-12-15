@@ -205,3 +205,18 @@ class ClearBatch(unittest.TestCase):
             self.assertEqual(still.clear_match(frames,b'movie',list(range(18)),recorded,pulse=True,verify=verify)['stage'],'animation')
         frames[4][108,130]=225
         self.assertFalse(check(nobody,empty))
+
+    def test_probe_distinguishes_static_labels_from_moving_pixels(self):
+        frames=[scene() for _ in range(18)]
+        for k,f in enumerate(frames):
+            f[101:111,99:109]=41+k
+        def read(f,extra):
+            if extra:
+                yield [26,3,54,60,60,9,9]
+            else:
+                yield [6,4,48,11,11,10,10]
+        p=still.decoration_survey(frames,read)
+        self.assertEqual(p['total'],6)
+        self.assertEqual([r[-1] for r in p['hits']],[100,0]*3)
+        self.assertEqual(p['withheld'][0],[300,1])
+        self.assertEqual(p['withheld'][3],[0,0])
