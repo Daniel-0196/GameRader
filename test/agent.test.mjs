@@ -1177,3 +1177,49 @@ test('Gossip terms need fresh document proof and cannot reuse the approved actio
   const b=await runPilot(ctx);
   assert.deepEqual([b.outcome,b.intro,b.confirmed,n],['unchanged','same',0,1]);
 });
+
+for(const mode of ['valid','other','stale','guard','title','event','loading','pending']){
+  test('fresh passive evidence after Play is scoped to the confirmed receipt, '+mode,async t=>{
+    const {ctx,sent,later}=foodTitle(t);
+    await runPilot(ctx);
+    later();
+    if(mode==='pending'){
+      const file='observer/pilot-foodstars.json';
+      writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file)),outcome:'pending',submitted:0}));
+    }
+    let samples=0;
+    const record=async (game,fact,options)=>{
+      assert.deepEqual(options,{localOnly:true});
+      samples++;
+      return {source:'foreground',at:new Date(Date.now()-(mode==='stale'?60000:0)).toISOString(),
+        game:mode==='other'?'gossip':game,executed:0,modelCalls:0,
+        current:mode==='guard'?{observed:false,reason:'screen-guard'}:
+          {observed:true,phase:mode==='event'?'hint-event':'hint-merge',cost:'unknown'}};
+    };
+    const layouts=[0,1].map(()=>({flags:['play'],labels:mode==='title'?[['play']]:[]}));
+    const read=async game=>({game,stage:'screen',proof:'b'.repeat(64),
+      summary:{kind:mode==='loading'?'loading':'unknown',layouts}});
+    const r=await runPilot({...ctx,read,record});
+    assert.equal(r.confirmed,Number(mode==='valid'));
+    assert.equal(samples,['pending','loading','title'].includes(mode)?0:1);
+    assert.deepEqual(sent,['play']);
+    assert.equal(r.used,1);
+    assert.equal(r.outcome,mode==='valid'?'changed':'review');
+  });
+}
+
+test('read only rotation records fresh hints locally without unlocking the last operation',async t=>{
+  folder(t);enroll(cfg);
+  const first=await runPilot();
+  const path='observer/pilot-gossip.json';
+  writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path)),outcome:'review',at:new Date(0).toISOString()}));
+  const log=[];
+  const phone={visibleGame:async()=>'gossip',launchState:async()=>'target',
+    executeProposal:async()=>log.push('unexpected')};
+  const read=async game=>({game,stage:'screen',proof:'d'.repeat(64),
+    summary:{kind:'unknown',layouts:[{flags:[]},{flags:[]}]}});
+  const record=async (id,fact,o)=>log.push([id,fact,o.localOnly]);
+  const a=await runPilot({phone,read,record});
+  assert.deepEqual([a.game,a.outcome,a.used,a.submitted,a.confirmed],['gossip','review',first.used,1,0]);
+  assert.deepEqual(log,[['gossip','unknown',true]]);
+});

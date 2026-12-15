@@ -484,9 +484,10 @@ async function watchFour(env) {
       try {
         result=await cycle({device,phone,python,active:valid,wait,left:remaining,firstReview,advisor,
           tutorial:still?.proof,postStudy:prior=>postStudy(context,prior,{onFrame}),
-          record:async (id,fact)=>{
+          record:async (id,fact,{localOnly=false}={})=>{
             await wait(1800);
             const observation=await observeTitle(id,valid);
+            if(localOnly)return observation;
             const view=observation.current;
             if (fact==='unknown' && id==='tasty' && view?.observed===false && view.reason==='unclassified' &&
                 view.reading==='no-cue' && !view.guard && remaining()<20500)return {layoutTimeShort:true};

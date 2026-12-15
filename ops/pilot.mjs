@@ -406,6 +406,33 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
     if(fact==='blocked')r.barrier=barrier(a.summary);
     const why=describe(a.summary);
     const unchanged=r.proof===a.proof;
+    // The local foreground sampler takes its own pair, checks the package
+    // again and excludes payment, identity, energy and other guarded cues.
+    // Passive follow-ups must never call the paid classifier or send input.
+    const passive=async()=>{
+      if(!active() || left()<18500 ||
+         !((fact==='unknown' && why==='unknown') || (fact==='loading' && why==='loading')))return;
+      const since=Date.now();
+      try {
+        const note=await record(id,fact,{localOnly:true});
+        const at=Date.parse(note?.at);
+        const c=note?.current;
+        if(active() && at>=since && at<=Date.now() && note.game===id &&
+           note.source==='foreground' && note.executed===0 && note.modelCalls===0 &&
+           c?.observed===true && c.cost==='unknown' && !c.guard && !c.reason)return c.phase;
+      } catch { /* Losing a passive reading can never release a held action. */ }
+    };
+    // "play" as a flag includes many in-game words. A literal Play label,
+    // terms text or any unresolved option precludes a positive transition.
+    const inGame=s=>s.layouts?.length===2 && s.layouts.every(p=>
+      (p.flags||[]).every(k=>k==='play') && (p.labels||[]).every(l=>
+        ['next','continue','tap','touch'].includes(l[0])));
+    const tutorialView=async()=>{
+      if(unchanged || r.outcome!=='submitted' || fact!=='unknown' || why!=='unknown' ||
+         !inGame(a.summary))return false;
+      const phase=await passive();
+      return ['hint-merge','hint-order','hint-instruction','hint-continue'].includes(phase);
+    };
     if (post && r.reference) {
       // A different PNG, a new modal or a changed category is not the effect
       // of the merge. Check both original cells again on the same lattice.
@@ -424,7 +451,8 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
       r.fact=fact;
       const same=r.cues.both.some(k=>['terms','privacy','data','agree','accept'].includes(k));
       const changed=!unchanged && !same && r.outcome==='submitted' &&
-        ['story','merge','loading','google-login'].includes(fact) && ['none','loading','login'].includes(why);
+        ((['story','merge','loading','google-login'].includes(fact) && ['none','loading','login'].includes(why))
+          || await tutorialView());
       r.intro=same?'same':changed?'departed':'unverified';
       if(changed)r.confirmed++;
       return finish(same?'unchanged':changed?'changed':'review',same?'same-screen':changed?why:'review');
@@ -444,8 +472,9 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         const cue=s=>s.layouts?.length===2 && (['merge','story'].includes(s.kind) ||
           s.layouts.every(p=>['drag','same'].includes(p.mergeCue) || p.labels?.some(l=>
             ['continue','tap','touch','next'].includes(l[0]) && l[5]>=82)));
-        if(b.game===id && b.stage==='screen' && b.proof && b.summary?.kind===fact &&
-          describe(b.summary)===why && cue(a.summary) && cue(b.summary)) {
+        if(b.game===id && b.stage==='screen' && b.proof && b.proof!==r.proof && b.summary?.kind===fact &&
+          describe(b.summary)===why && inGame(a.summary) && inGame(b.summary) &&
+          ((cue(a.summary) && cue(b.summary)) || await tutorialView())) {
           r.intro='departed';
           r.confirmed++;
           return finish('changed',why);
@@ -501,9 +530,14 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         }
       } finally {releaseTitle(title?.ticket);}
     }
+    if (readOnly) {
+      r.fact=fact;
+      r.decision='hold';
+      await passive();
+      return finish('review','review');
+    }
     reason='model';
     const proposal=ask(fact);
-    if (readOnly) return finish('review','review');
     // Even an apparently actionable new scene must wait for its normal turn.
     if (revisit && !(fact==='unknown' && why==='unknown' && proposal==='hold'))
       return finish('held',why);

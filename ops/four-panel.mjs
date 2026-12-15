@@ -378,6 +378,13 @@ function reading(g) {
   }
   if(g.id==='gossip' && raw?.intro && a.submitted>0 && raw.intro==='sent' && raw.fact==='terms' &&
       raw.outcome==='submitted')return ['已发送协议操作','等待核对下一页。协议和账号画面不留图。'];
+  if(g.id==='gossip' && a.submitted===1 && a.used===0) {
+    if(raw?.intro==='same')return ['仍在协议页','协议操作已发出一次，不会重试。'];
+    if(raw?.intro==='unverified')return ['协议已提交，下一页待核实','继续在服务器本地观察，等待识别游戏内提示。'];
+    if(raw?.intro==='departed' && a.confirmed===1)
+      return ['已离开协议页',raw.fact==='loading'?'正在加载，尚未确认开始游玩。':
+        raw.fact==='google-login'?'看到登录提示，未记录账号画面。':'看到了游戏内提示，尚未确认完成新手引导。'];
+  }
   if(g.id==='foodstars' && raw?.intro && a.used===1) {
     if(raw.intro==='sent' && raw.outcome==='submitted' && a.submitted===1)
       return ['已发送 Play 操作','设备已收到一次操作，等待核对游戏内画面。'];
