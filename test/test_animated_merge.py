@@ -428,3 +428,30 @@ class TutorialSpotlight(unittest.TestCase):
             self.reasons[1][j]=v
             self.assertEqual(self.proof(),(2,[]))
             self.reasons[1][j]=orig
+
+    def add_art(self):
+        self.moving[79:89,28:37]=True
+        self.moving[109:148,:26]=True
+        self.hits += [(4,[11,1,0,28,79,9,10,'$']),(4,[26,4,48,0,109,26,39,'ti'])]
+        self.reasons += [[1,11,1,0,28,79,9,10,90],[7,26,4,48,0,109,26,39,1014]]
+    def test_weak_mark_requires_moving_support_and_uncut_second_look(self):
+        self.add_art()
+        self.assertEqual(self.proof()[0],[5,3,5,4,96,42])
+        self.assertEqual(self.proof(wide=[self.hits[-2][1]]),(7,[]))
+        self.moving[81,28]=False
+        self.assertEqual(self.proof(),(2,[]))
+    def test_repeated_symbol_is_final_even_at_zero_confidence(self):
+        self.add_art()
+        self.hits.append((10,self.hits[-2][1]))
+        self.assertEqual(self.proof(),(2,[]))
+    def test_price_or_tap_is_final_even_at_zero_confidence(self):
+        self.add_art()
+        for word in ['$1','¥1.99','Tap','buy','sale','pay']:
+            self.hits[-2][1][-1]=word
+            self.assertEqual(self.proof(),(2,[]))
+    def test_uncut_region_is_checked_for_the_actual_affected_frame(self):
+        self.add_art()
+        def read(f,*args,**kwargs):
+            return [[6,1,14,28,79,9,10,'$3']] if f is self.frames[4] else []
+        with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
+            self.assertEqual(still.protected_background(self.frames,self.sharp,self.moving,self.reasons,self.hits,[],read),7)

@@ -245,15 +245,23 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   // A previous detector could not inspect a clipped static numeral in
   // context. Permit one fresh, independent batch with the new aperture test.
   // No old row can be used to issue a proof. Do not re-enter after input.
+  const edgeDigit=([reason,,kind,,x,y,w,h,n])=>reason===3 && kind===3 && !n &&
+    x>=80 && x+w===120 && y>=105 && h<=35 && y+h<=150;
+  const weakArt=([reason,mode,kind,conf,x,y,w,h,n])=>w>0 && h>0 && (
+    (reason===1 && [6,11].includes(mode) && kind===1 && !conf &&
+      x>0 && x+w<120 && y>0 && y+h<150 && w<=13 && h<=13 && n===w*h) ||
+    (reason===7 && kind===4 && conf>=40 && conf<65 && n*3>=w*h && w<=44 && h<=44));
   const aperture=live && old?.traceAt===trace?.at && old.stage==='decoration' &&
     old.consensus && old.rechecked && !old.readback && !old.spotlight && !old.edgeHold &&
-    old.contextCode===3 && priorBatches===2 && localized(old.zones) &&
+    localized(old.zones) &&
     old.pulse?.[3]<=66 && old.pulse[4]===1 && old.pulse[5]===0 &&
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     signals?.length>=2 && signals.length<=10 &&
-    signals.every(([reason,,kind,,x,y,w,h,n])=>reason===3 && kind===3 && !n &&
-      x>=80 && x+w===120 && y>=105 && h<=35 && y+h<=150) &&
+    ((old.contextCode===3 && priorBatches===2 && signals.every(edgeDigit)) ||
+      (old.contextCode===2 && priorBatches===3 && old.zones.samples>=4 &&
+        signals.filter(edgeDigit).length>=2 && signals.filter(r=>r[2]===1).length<=1 &&
+        signals.every(r=>edgeDigit(r) || weakArt(r)))) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
   const previous=recheck || edge || aperture || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;

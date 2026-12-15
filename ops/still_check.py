@@ -385,6 +385,18 @@ def spotlight(frames, sharp, grid, a, b):
         return [good,peak]
 
 
+def animated_speck(hit, moving):
+    """An isolated zero-confidence mark entirely inside moving artwork.
+
+    This is only a candidate for a second reading. A word, an amount, a
+    repeated mark or any supported result in the wider crop is still final.
+    """
+    mode,kind,confidence,x,y,w,h,word=hit
+    return (kind==1 and confidence==0 and mode in (6,11) and 0<w<=13 and 0<h<=13
+            and 0<x<x+w<120 and 0<y<y+h<150 and moving[y:y+h,x:x+w].all()
+            and len(word)==1 and word in '$€£¥')
+
+
 def protected_background(frames,sharp,moving,reasons,original,anchors,read=readings):
     """Treat clipped, stationary background glyphs as immutable pixels.
 
@@ -396,16 +408,31 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
             not original or any(f.shape!=(1280,720,3) for f in frames)):
         return 1
     rects=[]
+    weak=[]
     for why,mode,kind,confidence,x,y,w,h,changed in reasons:
+        # A high zoom level can turn a tiny moving highlight into a single
+        # character. Never resolve it by confidence alone.
+        if why==1 and kind==1 and not confidence and w*h==changed and 0<w<=13 and 0<h<=13:
+            weak.append([mode,kind,confidence,x,y,w,h])
+            continue
+        # Unlabelled low-confidence glyphs on moving artwork are checked
+        # against the original uncut tokens and full screen below.
+        if why==7 and kind==4 and 40<=confidence<65 and changed*3>=w*h and w<=44 and h<=44:
+            continue
         if not (why==3 and kind==3 and mode in (6,11,26,31) and 40<=confidence<=100 and
                 80<=x and x+w==120 and 105<=y and y+h<=150 and 0<h<=35 and not changed):
             return 2
         rect=[x,y,w,h]
         if rect not in rects:
             rects.append(rect)
+    if not rects or len(weak)>1:
+        return 2
+    specks=[hit for _,hit in original if animated_speck(hit,moving)]
+    if [list(hit[:7]) for hit in specks]!=weak:
+        return 2
     # Check the actual written token and its uncut surroundings for
     # actionable words or signs, amounts and times. No text is persisted.
-    risk=re.compile(r'[$€£¥₹₩%:@+=\-]|[0-9][.,][0-9]|buy|pay|price|cost|sell|watch|coin|diamond|gem|claim|refill|energy|stamina|shop|bonus|agree|accept|sign|confirm|login|reward|offer|purchase|free|spend|collect|subscription|\bads?\b')
+    risk=re.compile(r'[$€£¥₹₩%:@+=\-]|[0-9][.,][0-9]|buy|pay|price|cost|sell|watch|coin|diamond|gem|claim|refill|energy|stamina|shop|bonus|agree|accept|sign|confirm|login|reward|offer|purchase|free|spend|collect|subscription|sale|tap|send|order|choose|data|tracking|account|privacy|consent|trial|tickets?|coins?|payment|\bads?\b')
     def text_risk(hit):
         _,kind,_,x,y,w,h,word=hit
         if kind==1 or risk.search(word.lower()):
@@ -415,7 +442,7 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
         return not (kind==3 and x>=80 and x+w==120 and y>=105 and h<=35 and
             y+h<=150 and not moving[y:y+h,x:x+w].any() and len(word)<=7 and
             len(re.findall('[0-9]',word))<=2 and not re.search('[a-z]{3,}',word.lower()))
-    if any(text_risk(hit) for _,hit in original):
+    if any(text_risk(hit) for _,hit in original if hit not in specks):
         return 3
     for x,y,w,h in rects:
         patch=frames[0][90+y:90+y+h,88+x:88+x+w]
@@ -433,7 +460,9 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
     ring=spotlight(frames,sharp,grid,a,b)
     if not ring:
         return 6
-    for i in (sharp[0],sharp[-1]):
+    checks={sharp[0],sharp[-1]}
+    checks.update(i for i,hit in original if hit in specks)
+    for i in sorted(checks):
         for hit in read(frames[i],False,True,margin=60,scale=2):
             if text_risk(hit):
                 return 7
@@ -469,7 +498,7 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
         if report is not None:
             if tests[4] and reasons and ink<=66 and len(sharp)>=4:
                 code=contextual_counter(frames,indices,moving,reasons,original,anchors)
-                if code==3:
+                if code in (2,3):
                     evidence=protected_background(frames,sharp,moving,reasons,original,anchors)
                     if isinstance(evidence,list):
                         report['spotlight']=evidence

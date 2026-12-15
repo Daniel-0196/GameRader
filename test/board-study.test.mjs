@@ -479,3 +479,27 @@ for(const risk of [false,true])test('one new aperture check only after repeated 
   }
   assert.equal(await work(),undefined);
 });
+
+for(const mutation of ['none','static','confident','duplicate','missing edge','after decision'])test('moving art needs fresh proof in final batch '+mutation,async t=>{
+  const {gate,trace,data,ctx}=batch(t);
+  const b=[91,92,113,145,10897];
+  const zones={samples:5,regions:[10897,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[1,11,1,0,28,79,9,10,90],[3,6,3,96,109,122,11,20,0],
+    [3,31,3,96,109,122,11,20,0],[7,26,4,48,0,109,26,39,365],[7,31,4,59,3,79,35,14,332]];
+  if(mutation==='confident')signals[0][3]=50;
+  if(mutation==='duplicate')signals.push(signals[0]);
+  if(mutation==='static')signals[0][8]=89;
+  if(mutation==='missing edge')signals.splice(1,2);
+  if(mutation==='after decision')ctx.pilot.games[0].tutorial={proposal:'hold'};
+  const prior={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    clear:6,rechecked:true,batches:3,contextCode:2,zones,pulse:[5,11151,46,64,1,0]};
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  const run=()=>gate({live:true,analyze:()=>({...prior,edgeHold:7})});
+  const next=await run();
+  if(mutation==='none') {
+    assert.equal(next.view.batches,4);
+    assert.equal(next.proof,undefined);
+    assert.equal(await run(),undefined);
+  } else assert.equal(next,undefined);
+});
