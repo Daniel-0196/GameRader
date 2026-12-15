@@ -172,6 +172,29 @@ class ClearBatch(unittest.TestCase):
         frames[0],frames[2]=frames[2],frames[0]
         self.assertEqual(test(),options)
 
+    def test_boundary_residual_needs_same_batch_signed_pointer_support(self):
+        original=scene()
+        stroke=list(movie(original))[15]
+        self.assertIsNotNone(m.pointer(stroke,A,B))
+        candidates=[0,4,6,10,13,15,17]
+        frames=[original.copy() for _ in range(18)]
+        frames[17]=cv.addWeighted(original,.96,stroke,.04,0)
+        def check():
+            return still.clear_samples(frames,candidates,A,B)
+        self.assertEqual(check(),candidates)
+        frames[2]=stroke
+        self.assertEqual(check(),candidates[:-1])
+        frames[0]=cv.addWeighted(original,.97,stroke,.03,0)
+        self.assertEqual(check(),candidates[1:-1])
+        frames[0]=original
+        frames[17][520,215,0]+=1
+        self.assertEqual(check(),candidates)
+        frames[17]=cv.addWeighted(original,1.04,stroke,-.04,0)
+        self.assertEqual(check(),candidates)
+        frames[17]=cv.addWeighted(original,.96,stroke,.04,0)
+        frames[2]=list(movie(original))[2]
+        self.assertEqual(check(),candidates)
+
     def test_post_is_conservative_about_animations_and_disappearing_targets(self):
         orig=scene()
         prior={'grid':GRID,'pair':[5,3,5,4],'direction':1,

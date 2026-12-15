@@ -783,10 +783,37 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
     return not tests[4] and not tests[5], tests
 
 
+def fading_support(frames, base, k, a, b, full):
+    """A boundary frame needs an observed full pointer in the same batch.
+
+    The afterimage must be a weak version of that actual pointer. New text,
+    global fades, a moving item, and unrelated dark/light blocks do not have
+    the same signed colour changes on the same set of pixels.
+    """
+    area=np.s_[a[1]-20:a[1]+125,a[0]-20:b[0]+128]
+    baseline=base[area].astype(np.float32)
+    faint=frames[k][area].astype(np.float32)-baseline
+    support=np.max(np.abs(faint),axis=2)>0
+    for j in full:
+        if hand.pointer(frames[j],a,b) is None:
+            continue
+        stroke=frames[j][area].astype(np.float32)-baseline
+        active=np.max(np.abs(stroke),axis=2)>22
+        count=int((active & support).sum())
+        if count<.70*int(support.sum()) or count<.70*int(active.sum()):
+            continue
+        length=float(np.sqrt((faint*faint).sum()*(stroke*stroke).sum()))
+        if length>0 and float((faint*stroke).sum())>=.65*length:
+            return True
+    return False
+
+
 def clear_samples(frames,sharp,a,b):
-    """Discard at most one transient pointer afterimage from sharp candidates.
-    The retained full images must be byte-identical except for the separately
-    validated HUD region. Never average images or synthesize a clean frame.
+    """Keep actual byte-identical clear views outside the verified HUD.
+
+    A lone sandwiched afterimage may be omitted. At a boundary or with two
+    faint samples we additionally require physical support from the full
+    pointer. The device still has to reproduce an exact retained view.
     """
     if len(sharp)<4:
         return sharp
@@ -797,18 +824,28 @@ def clear_samples(frames,sharp,a,b):
         for area in (f[:90],f[90:240,:88],f[90:240,208:],f[240:]):
             digest.update(area.tobytes())
         groups.setdefault(digest.digest(),[]).append(k)
-    if len(groups)!=2:
+    if not 2<=len(groups)<=3:
         return sharp
-    kept,dropped=sorted(groups.values(),key=len,reverse=True)
-    if len(dropped)!=1 or len(kept)<3 or not kept[0]<dropped[0]<kept[-1]:
+    ordered=sorted(groups.values(),key=len,reverse=True)
+    kept=ordered[0]
+    dropped=[k for group in ordered[1:] for k in group]
+    if len(dropped)>2 or len(kept)<3:
         return sharp
-    d=cv.absdiff(frames[kept[0]],frames[dropped[0]]).max(axis=2)
-    d[90:240,88:208]=0
-    x,y,w,h,n=hull(d>0)
-    if not (a[0]-15<=x<=b[0]+18 and a[1]-18<=y<=a[1]+20 and
-            x+w<=b[0]+125 and y+h<=a[1]+125 and 58<=w<=132 and 58<=h<=132 and
-            2000<=n<=14000 and n>=w*h*.35 and d.max()<=12):
+    bracketed=len(dropped)==1 and kept[0]<dropped[0]<kept[-1]
+    if not bracketed and (len(kept)<4 or len(frames)<N):
         return sharp
+    full=[i for i in range(len(frames)) if i not in sharp]
+    base=frames[kept[0]]
+    for k in dropped:
+        d=cv.absdiff(base,frames[k]).max(axis=2)
+        d[90:240,88:208]=0
+        x,y,w,h,n=hull(d>0)
+        if not (a[0]-15<=x<=b[0]+18 and a[1]-18<=y<=a[1]+20 and
+                x+w<=b[0]+125 and y+h<=a[1]+125 and 58<=w<=132 and 58<=h<=132 and
+                2000<=n<=14000 and n>=w*h*.35 and d.max()<=12):
+            return sharp
+        if not bracketed and not fading_support(frames,base,k,a,b,full):
+            return sharp
     return kept
 
 
