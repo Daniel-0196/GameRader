@@ -282,3 +282,23 @@ test('diagnostic crop reads may never issue a candidate, no matter which motion 
   assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
   assert.equal(await gate(),undefined);
 });
+
+test('a previous crop experiment nominates one fresh batch only and still cannot supply coordinates',async t=>{
+  const {gate,data}=batch(t);
+  const bound=[91,92,113,145,10400];
+  const zones={samples:3,regions:[10400,0,0,0,0,0],parts:[[...bound,46]],bounds:Array(5).fill(bound)};
+  await gate({analyze:()=>({...data,zones,stage:'animation',identical:1})});
+  await gate({analyze:()=>({...data,zones,identical:1,stage:'decoration',pulse:[3,10400,46,64,2,0]})});
+  const probe={total:0,hits:[],withheld:Array(18).fill([0,0])};
+  const before=await gate({analyze:()=>({stage:'grid',probe})});
+  assert.equal(before.proof,undefined);
+  let checked;
+  const result=await gate({analyze:(b,p,left,post,pulse,probe,consensus)=>{
+    checked=consensus;
+    return {...data,zones,pulse:[3,10400,46,64,1,0],stage:'decoration'};
+  }});
+  assert.equal(checked,true);
+  assert.equal(result.view.consensus,true);
+  assert.equal(result.proof,undefined);
+  assert.equal(await gate(),undefined);
+});

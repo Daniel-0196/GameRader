@@ -220,3 +220,27 @@ class ClearBatch(unittest.TestCase):
         self.assertEqual([r[-1] for r in p['hits']],[100,0]*3)
         self.assertEqual(p['withheld'][0],[300,1])
         self.assertEqual(p['withheld'][3],[0,0])
+
+    def test_digit_and_repeated_readings_outrank_animated_background(self):
+        frames=[None]*3
+        motion=np.ones((150,120),dtype=bool)
+        def test(result,moving=motion):
+            return still.stable_text(frames,[0,1,2],moving,lambda *args:result.pop(0) if result else [])
+        weak=[6,3,48,30,60,10,10,'5']
+        for word,kind,conf in [('pay',1,8),('23',2,5),('9',3,92),('watch',4,48),('button',4,85)]:
+            self.assertTrue(test([[[11,kind,conf,40,20,15,10,word]]]))
+        self.assertTrue(test([[weak],[weak]]))
+        local=[11,4,47,33,78,19,10,'abc']
+        self.assertTrue(test([[local],[],[local]]))
+        self.assertFalse(test([[local],[],[local]],np.zeros_like(motion)))
+        self.assertFalse(test([[weak],[],[local]]))
+        self.assertTrue(test([[[6,1,10,42,9,25,12,'sale']]],np.zeros_like(motion)))
+
+    def test_grid_consensus_must_cover_both_temporal_ends(self):
+        frames=[scene()]*18
+        wrong=[45,378,900,7,5]
+        with patch.object(m,'geometry',side_effect=[[],GRID,GRID,[],GRID,GRID]):
+            self.assertEqual(m.inspect(frames,None,lambda *_:words())['stage'],'video')
+        for answer in ([GRID,wrong], [[],GRID,[],[],GRID,GRID], [[],GRID,GRID,wrong,GRID,GRID]):
+            with patch.object(m,'geometry',side_effect=answer):
+                self.assertEqual(m.inspect(frames,None,lambda *_:words())['stage'],'grid')

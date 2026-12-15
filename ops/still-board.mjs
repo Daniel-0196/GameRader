@@ -40,6 +40,7 @@ function clean(data) {
   if(data.surveyed===true)out.surveyed=true;
   if(data.calibrated===true)out.calibrated=true;
   if(data.probed===true)out.probed=true;
+  if(data.consensus===true)out.consensus=true;
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
     need(Number.isSafeInteger(total) && total>=0 && total<=999 && hits?.length===Math.min(total,12) &&
@@ -49,6 +50,7 @@ function clean(data) {
   }
   if(data.pulse)out.pulse=numbers(data.pulse,[count,18000,255,255,2,2]);
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
+  if(data.audit)out.audit=numbers(data.audit,[12,12,12,12,12]);
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
   if(data.grid) {
     out.grid=numbers(data.grid,[85,410,990,8,6]);
@@ -119,9 +121,9 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
       p.tags.every(k=>['merge','make','item','pair','move'].includes(k)));
 }
 
-function inspect(input,python,left,post=false,pulse=false,probe=false) {
+function inspect(input,python,left,post=false,pulse=false,probe=false,consensus=false) {
   const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:probe?['probe']:pulse?['pulse']:[])],{input,cwd:'/',
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:probe?['probe']:consensus?['consensus']:pulse?['pulse']:[])],{input,cwd:'/',
     timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
     stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
@@ -130,7 +132,7 @@ function checked(frame,left,diagnose) {
   const e=diagnose(frame,left,{explain:true});
   return !e.guard && e.tags?.join(',')==='unknown' && e.reading==='no-cue' && !e.features?.length;
 }
-function agree(data,frames,study,trace,diagnose,left,prior) {
+function agree(data,frames,study,trace,diagnose,left,prior,consensus=false) {
   const {grid,pair,rect,motion,score,clear,identical,near,zones,pulse}=clean(data);
   need(data.stage==='ready' && score.length===clear &&
     score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && same(trace.grid,grid) && same(trace.pair,pair) &&
@@ -143,12 +145,13 @@ function agree(data,frames,study,trace,diagnose,left,prior) {
   need(profiles.length===2 && profiles.every(([value,std,sat])=>value>=110 && std>=15 && sat>=6));
   let first,second,lock;
   if(pulse) {
-    need(prior && localized(prior.zones) && localized(zones) && same(prior.pair,pair) &&
-      same(prior.rect,rect) && same(prior.grid,grid) && prior.motion.direction===motion.direction &&
+    const measured=prior && localized(prior.zones) && same(prior.pair,pair) &&
+      same(prior.rect,rect) && same(prior.grid,grid) && prior.motion.direction===motion.direction;
+    need((measured || (consensus && prior?.probed && prior.probe)) && localized(zones) &&
       pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
       pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
       checked(frames[i],left,diagnose));
-    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones));
+    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus));
   } else {
     need(identical>=2 && near.every(n=>!n) && frames[i].equals(frames[j]));
     first=hash(frames[i]);second=hash(frames[j]);
@@ -167,9 +170,14 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     !old.calibrated && old.identical===1 && same(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     old.motion?.direction===trace.motion?.direction && directed(old.grid,old.pair,old.motion) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const probe=old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed &&
+  const probe=old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed && !old.consensus &&
     old.pulse?.[4]>0 && old.pulse?.[5]===0 && localized(old.zones);
-  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse||probe?null:old))return;
+  // Only a fresh full batch can resolve ambiguous lettering from the earlier
+  // crop experiment. A probe itself cannot issue a gesture.
+  const consensus=old?.traceAt===trace?.at && old?.probed && old?.calibrated && !!old.probe &&
+    !old.consensus && ['grid','decoration','motion','animation','pair'].includes(old.stage) &&
+    Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
+  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse||probe||consensus?null:old))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
   try {
@@ -199,14 +207,16 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     stage='inspect';
     stream=Buffer.concat([...pieces,clip]);
     clip.fill(0);
-    const data=analyze(stream,python,left,false,!!pulse,!!probe);
+    const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
     const safe=clean(data);
     if(probe)safe.probed=true;
-    if(pulse||probe)safe.calibrated=true;
+    if(consensus)safe.consensus=true;
+    if(pulse||probe||consensus)safe.calibrated=true;
     if(spatial)safe.surveyed=true;
     if(safe.stage==='ready' && !spatial && !probe) {
-      stage=pulse?'calibration':'mismatch';
-      proof={...agree(data,frames,study,trace,diagnose,left,pulse?old:null),prior:ctx.pilot.updated};
+      stage=pulse||consensus?'calibration':'mismatch';
+      proof={...agree(data,frames,study,trace,diagnose,left,pulse||consensus?old:null,!!consensus),
+        prior:ctx.pilot.updated};
     }
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
@@ -214,7 +224,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);
@@ -284,6 +294,6 @@ export function finishStill(still) {
   cleanup.delete(key);
   issued.delete(key);
   if(stats && stillStatus()?.at===still.view.at) {
-    save(still.view.traceAt,{...still.view,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
+    save(still.view.traceAt,{...still.view,audit:stats.audit,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
   }
 }

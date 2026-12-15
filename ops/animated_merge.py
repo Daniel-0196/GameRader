@@ -160,8 +160,19 @@ def motion(movie, first, a, b):
 def inspect(frames,video,read=bubble,decode_video=read_movie):
     out={'stage':'grid'}
     grid=geometry(frames[0])
-    if not grid or not equivalent(grid,geometry(frames[-1])):
-        return out
+    end=geometry(frames[-1])
+    if not equivalent(grid,end):
+        if len(frames)<12 or (grid and end):
+            return out
+        # An occluded frame may lose a seam vote. Require a lattice from
+        # both ends of this batch and reject any contradictory fit.
+        start_fits=[g for g in [grid,geometry(frames[1]),geometry(frames[2])] if g]
+        end_fits=[g for g in [end,geometry(frames[-2]),geometry(frames[-3])] if g]
+        if not start_fits or not end_fits:
+            return out
+        grid=start_fits[0]
+        if not all(equivalent(grid,g) for g in start_fits+end_fits):
+            return out
     out['grid']=grid
     out['stage']='prompt'
     rect=bubble_rect(frames[0])

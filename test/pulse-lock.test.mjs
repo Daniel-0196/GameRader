@@ -63,3 +63,28 @@ test('one changed board pixel in the source batch or a non-local motion area pre
   assert.throws(()=>lockFrames(batch,[0,1,2],box,zones));
   assert.throws(()=>lockFrames(batch,[0,0,1],box,zones));
 });
+
+import {nearPose} from '../ops/pulse-lock.mjs';
+
+test('compare one actual dim pose, never a new button or a collage of different phases',()=>{
+  const size=120*150*3;
+  const lo=Buffer.alloc(size,28),hi=Buffer.alloc(size,56);
+  const prior=Buffer.alloc(size,33), sample=Buffer.from(prior);
+  const observed=Array(18).fill(prior);
+  assert.equal(nearPose(sample,observed,lo,hi),true);
+  sample.fill(49,size/2);
+  assert.equal(nearPose(sample,observed,lo,hi),false);
+  sample.fill(33);
+  sample[4000]=120;
+  assert.equal(nearPose(sample,observed,lo,hi),false);
+  sample[4000]=57;
+  assert.equal(nearPose(sample,observed,lo,hi),false);
+  sample[4000]=33;
+  for(let k=2910;k<3210;k+=3) {
+    sample[k]=42;
+    hi[k]=41;
+  }
+  assert.equal(nearPose(sample,observed,lo,hi),true);
+  sample[1900]=68;
+  assert.equal(nearPose(sample,observed,lo,hi),false);
+});

@@ -1,6 +1,6 @@
-// Narrow layout of the dim animated decoration in the 720x1280 Tasty tutorial.
-// Each channel must remain in the observed range at that *same* pixel. Fixed
-// pixels in the patch and all pixels elsewhere are required to be identical.
+// A narrow dim animation on the 720x1280 Tasty tutorial. Locked pixels
+// are always exact. For subpixel motion verify the nearest observed pose,
+// spatial support, dimness, and the independent text and button checks.
 import {createHash} from 'node:crypto';
 import {decode} from '../kitchen.mjs';
 
@@ -19,18 +19,19 @@ export function localized(z) {
     x+w<=x0+width && y+h<=y0+height && area>=2500 && area<=15500 && peak<=60 && peak>=8;
 }
 
-function learn(f,lo,hi) {
+function learn(f,lo,hi,sample) {
   for(let y=y0;y<y0+height;y++)for(let x=x0;x<x0+width;x++) {
     const rgb=f.rgb(x,y);
     let off=rectOffset(x,y);
     for(let ch=0;ch<3;ch++,off++) {
       const v=rgb[ch];
+      if(sample)sample[off]=v;
       lo[off]=Math.min(v,lo[off]);
       hi[off]=Math.max(v,hi[off]);
     }
   }
 }
-function digest(f,lo,hi) {
+function digest(f,lo,hi,sample) {
   const data=Buffer.alloc(720*1280*3);
   let miss=0,peak=0;
   try {
@@ -40,6 +41,7 @@ function digest(f,lo,hi) {
       if(y>=y0 && y<y0+height && x>=x0 && x<x0+width) {
         let off=rectOffset(x,y);
         for(let ch=0;ch<3;ch++,off++) {
+          if(sample)sample[off]=rgb[ch];
           const delta=Math.max(0,lo[off]-rgb[ch],rgb[ch]-hi[off]);
           miss+=Number(delta>0);
           peak=Math.max(peak,delta);
@@ -55,18 +57,61 @@ function digest(f,lo,hi) {
   } finally {data.fill(0);}
 }
 
-export function lockFrames(frames,slots,box,zones) {
+// Even a dim state must be close to one actual capture as a whole. Do
+// not accept arbitrary mixtures of phases, bright additions, or changes in
+// places that never animated. A single new isolated colour is not motion.
+export function nearPose(sample,observed,lo,hi,audit=[]) {
+  const miss=reason=>{audit[reason]=(audit[reason]||0)+1;return false;};
+  need(sample.length===capacity && observed.length>=16);
+  let off=0;
+  for(let k=0;k<capacity;k++) {
+    const v=sample[k];
+    const excess=Math.max(0,lo[k]-v,v-hi[k]);
+    if (!excess)continue;
+    off++;
+    if(excess>22 || off>1600 || v>66 || hi[k]>66)return miss(0);
+    const x=Math.floor(k/3)%width,y=Math.floor(k/(3*width));
+    if(x<2 || x>=width-2 || y<1 || y>=height-2)return miss(1);
+    let min=lo[k],max=hi[k],moving=false;
+    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+      const p=k+(j*width+i)*3;
+      moving ||= hi[p]>lo[p];
+      min=Math.min(min,lo[p]);max=Math.max(max,hi[p]);
+    }
+    if(!moving || v<min || v>max)return miss(2);
+  }
+  if(off>0 && off<20)return miss(3);
+  for(const prior of observed) {
+    let diff=0,significant=0,strong=0,err=0,peak=0;
+    for(let k=0;k<capacity;k+=3) {
+      const d=Math.max(Math.abs(sample[k]-prior[k]),Math.abs(sample[k+1]-prior[k+1]),
+        Math.abs(sample[k+2]-prior[k+2]));
+      diff+=Number(d>0);
+      significant+=Number(d>8);
+      strong+=Number(d>20);
+      err+=d;
+      peak=Math.max(peak,d);
+      if(peak>33 || diff>5200 || significant>200 || strong>32 || err>14000)break;
+    }
+    if(peak<=33 && diff<=5200 && significant<=200 && strong<=32 && err<=14000)return true;
+  }
+  return miss(4);
+}
+
+export function lockFrames(frames,slots,box,zones,coherent=false) {
   need(localized(zones) && Array.isArray(slots) && slots.length===zones.samples &&
     slots.length<=18 && frames.length===18 && slots.every((v,i)=>Number.isInteger(v) &&
     v>=0 && v<frames.length && (!i || v>slots[i-1])) && box.length===4 &&
     box.every(Number.isSafeInteger) && box[1]===box[3] && box[1]>300 &&
     Math.abs(box[0]-box[2])>=80 && Math.abs(box[0]-box[2])<=99);
-  const lo=Buffer.alloc(capacity,255),hi=Buffer.alloc(capacity);
+  const lo=Buffer.alloc(capacity,255),hi=Buffer.alloc(capacity),observed=[];
   let retained=false;
   try {
     for(const png of frames) {
       const f=decode(png,{opaque:true});
-      try{learn(f,lo,hi);} finally {f.clear();}
+      const sample=coherent?Buffer.alloc(capacity):null;
+      if(sample)observed.push(sample);
+      try{learn(f,lo,hi,sample);} finally {f.clear();}
     }
     let varying=0;
     for(let i=0;i<capacity;i+=3) {
@@ -74,7 +119,7 @@ export function lockFrames(frames,slots,box,zones) {
       need(diff<=64);
       if(diff) {
         varying++;
-        need(Math.max(hi[i],hi[i+1],hi[i+2])<=154);
+        need(Math.max(hi[i],hi[i+1],hi[i+2])<=(coherent?66:154));
       }
     }
     need(varying>=zones.regions[0] && varying<=15900);
@@ -88,12 +133,12 @@ export function lockFrames(frames,slots,box,zones) {
       } finally {f.clear();}
     }
     const token=Object.freeze({});
-    locks.set(token,{lo,hi,first,box:[...box],expires:performance.now()+37000,
-      stats:{reads:0,stable:0,best:capacity,peak:255}});
+    locks.set(token,{lo,hi,observed,first,box:[...box],expires:performance.now()+37000,
+      stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0]}});
     retained=true;
     return {token,first,second:first};
   } finally {
-    if (!retained){lo.fill(0);hi.fill(0);}
+    if (!retained){lo.fill(0);hi.fill(0);for (const s of observed)s.fill(0);}
   }
 }
 export function accepts(token,png,expected,box) {
@@ -101,8 +146,9 @@ export function accepts(token,png,expected,box) {
   need(r && performance.now()<r.expires && expected===r.first &&
     box?.length===4 && r.box.every((v,i)=>v===box[i]) && r.stats.reads<12);
   const f=decode(png,{opaque:true});
+  const sample=r.observed.length?Buffer.alloc(capacity):null;
   try {
-    const result=digest(f,r.lo,r.hi);
+    const result=digest(f,r.lo,r.hi,sample);
     r.stats.reads++;
     if(result.digest!==expected)return false;
     r.stats.stable++;
@@ -110,13 +156,14 @@ export function accepts(token,png,expected,box) {
       r.stats.best=result.miss;
       r.stats.peak=result.peak;
     }
-    return result.miss===0;
-  } finally {f.clear();}
+    return sample?nearPose(sample,r.observed,r.lo,r.hi,r.stats.audit):result.miss===0;
+  } finally {f.clear();sample?.fill(0);}
 }
 export function clearLock(token) {
   const r=locks.get(token);
   if(!r)return;
   r.lo.fill(0);r.hi.fill(0);
+  for (const s of r.observed)s.fill(0);
   locks.delete(token);
   return r.stats;
 }

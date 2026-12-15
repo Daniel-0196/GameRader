@@ -79,7 +79,7 @@ def zones(frames,grid,a,b,rect):
             'bounds':[hull(change>th) for th in (0,2,8,20,32)]}
 
 
-def readings(frame, extra=False):
+def readings(frame, extra=False, include_word=False):
     # Crop only the narrowly measured dim area. A decoded word is transient.
     crop = frame[90:240,88:208]
     gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
@@ -110,7 +110,10 @@ def readings(frame, extra=False):
                 l,t=max(0,x//3),max(0,y//3)
                 r,b=min(120,(x+w+2)//3),min(150,(y+h+2)//3)
                 if l<r and t<b:
-                    yield [mode+20*int(extra),kind,max(0,int(conf)),l,t,r-l,b-t]
+                    row=[mode+20*int(extra),kind,max(0,int(conf)),l,t,r-l,b-t]
+                    if include_word:
+                        row.append(text)
+                    yield row
 
 
 def text_risk(frame):
@@ -140,7 +143,38 @@ def decoration_survey(frames,read=readings):
     return {'total':min(len(hits),999),'hits':hits[:12],'withheld':withheld}
 
 
-def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons):
+def stable_text(frames,indices,movable,read=readings):
+    # Borders of a dark illustration can form spurious tokens in block mode.
+    # Protect all purchase/choice strings and multi-digit readings, a confident
+    # digit, repeated overlapping digits, and stable text. Never output words.
+    seen=[]
+    for k in indices:
+        for extra in (False,True):
+            for mode,kind,conf,x,y,w,h,word in read(frames[k],extra,True):
+                if kind in (1,2) or (kind==3 and conf>=65):
+                    return True
+                word=re.sub(r'[^a-z0-9]','',word)
+                if re.search(r'(ad[s]?|claim|ok|shop|pay|sell|agree|yes|sale|spend|bonus|energy|accept|log[in]*|save|gift|reward|free|watch|sign|send|confirm|price|data|login|trial|diamond|upgrade|buy)',word) and len(word)>=3:
+                    return True
+                overlap=int(movable[y:y+h,x:x+w].sum())
+                # A stationary, non-interactive word is still locked pixel
+                # for pixel. Never ignore a confidence-bearing numeric label.
+                if kind==4 and not overlap:
+                    continue
+                if conf>=78:
+                    return True
+                for j,old,old_kind,ox,oy,ow,oh in seen:
+                    dx=max(0,min(x+w,ox+ow)-max(x,ox))
+                    dy=max(0,min(y+h,oy+oh)-max(y,oy))
+                    if dx*dy < .4*min(w*h,ow*oh):
+                        continue
+                    if (kind==3 and old_kind==3) or (word==old and k!=j and len(word)>=2):
+                        return True
+                seen.append((k,word,kind,x,y,w,h))
+    return False
+
+
+def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False):
     stack = np.stack([f[90:240,88:208] for f in frames])
     hi,lo=stack.max(axis=0),stack.min(axis=0)
     delta=(hi-lo).max(axis=2)
@@ -152,9 +186,12 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons):
     lo.fill(0)
     if not 3<=len(sharp)<=N or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
         return False, tests
+    if consensus:
+        tests[4]=int(stable_text(frames,[sharp[0],sharp[len(sharp)//2],sharp[-1]],moving))
     for k in (sharp[0],sharp[-1]):
         f=frames[k]
-        tests[4]+=int(check_text(f))
+        if not consensus:
+            tests[4]+=int(check_text(f))
         tests[5]+=int(any(x<208 and x+w>88 and y<240 and y+h>90 for x,y,w,h,_ in check_buttons(f)))
     return not tests[4] and not tests[5], tests
 
@@ -246,7 +283,7 @@ def packet(stream):
     return data,frame
 
 
-def analyze(stream, pulse=False, survey=False):
+def analyze(stream, pulse=False, survey=False, consensus=False):
     frames, hashes = [], []
     try:
         for i in range(N):
@@ -257,7 +294,8 @@ def analyze(stream, pulse=False, survey=False):
                 return {'stage':'guard'}
         video = stream.read(4*1024**2+1)
         require(len(video)<=4*1024**2)
-        result=clear_match(frames,video,hashes,pulse=pulse)
+        result=clear_match(frames,video,hashes,pulse=pulse,
+            verify=lambda batch,sharp:pulse_test(batch,sharp,consensus=consensus))
         if survey:
             result['probe']=decoration_survey(frames)
         if result['stage']=='ready':
@@ -333,9 +371,10 @@ def post(stream):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
-        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe']))
+        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe'],['consensus']))
         result=post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
-            sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe']),sys.argv[1:]==['probe'])
+            sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe'],['consensus']),sys.argv[1:]==['probe'],
+            sys.argv[1:]==['consensus'])
         print(json.dumps(result,separators=(',',':')))
     except Exception:
         print('{"stage":"unavailable"}')
