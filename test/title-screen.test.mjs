@@ -79,3 +79,23 @@ test('verify identity, time, foreground and idle before using title frames',asyn
     assert.ok(shots.every(b=>b.some(Boolean)));
   }
 });
+
+test('the document proof is bound to Gossip Harbor and cannot be used to enter Foodstars',async()=>{
+  const create=()=>{
+    const {context}=testCase();
+    context.id='gossip';
+    context.device.apps=[{game:'gossip',version:'4.14.0',playInstalled:true}];
+    context.phone.visibleGame=async()=>'gossip';
+    context.phone.foreground=async g=>g.id==='gossip';
+    return inspectTitle(context,(_data,_python,id)=>{
+      assert.equal(id,'gossip');
+      return {stage:'matched',box:[205,840,310,73]};
+    });
+  };
+  const a=await create();
+  assert.equal(a.stage,'matched');
+  assert.equal(matchTitle(a.ticket,png(),a.first,a.box,'foodstars'),false);
+  assert.equal(matchTitle(a.ticket,png(),a.first,a.box,'gossip'),false);
+  const b=await create();
+  assert.equal(matchTitle(b.ticket,png(),b.first,b.box,'gossip'),true);
+});

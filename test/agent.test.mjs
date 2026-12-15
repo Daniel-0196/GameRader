@@ -1153,3 +1153,27 @@ test('a title hint cannot replace the prior terms receipt or a second full-scree
   assert.equal(result.outcome,'guard');
   assert.deepEqual(sent,[]);
 });
+
+test('Gossip terms need fresh document proof and cannot reuse the approved action',async t=>{
+  folder(t);enroll(cfg);
+  const evidence=['personal','collect','document','agree','accept'].map(k=>[k,2,0]);
+  const layouts=[0,1].map(()=>({flags:['privacy','terms','accepted','data'],
+    labels:[['agree'],['accept']],evidence}));
+  const notice={basis:1,probes:[[2,96,1,6,3,1],[1,25,1,7,4,1],[2,95,1,6,0,1]],registered:[[0,0,0],[0,0,0]]};
+  const read=async game=>({game,proof:'a'.repeat(64),stage:'screen',
+    summary:{kind:'blocked',layouts,buttons:[[200,840,310,81,'green']],detail:[],notice}});
+  let n=0;
+  const verifyTitle=async({id})=>{
+    assert.equal(id,'gossip');
+    n++;
+    return {stage:'matched',ticket:{},box:[200,840,310,81],first:'e'.repeat(64),second:'e'.repeat(64)};
+  };
+  const ctx={read,verifyTitle};
+  const a=await runPilot(ctx);
+  assert.deepEqual([a.game,a.fact,a.intro,a.submitted,a.used],['gossip','terms','sent',1,0]);
+  assert.equal(onBudget({game:'gossip',fact:'terms'}),false);
+  const path='observer/pilot-gossip.json';
+  writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path)),at:new Date(Date.now()-80000).toISOString()}));
+  const b=await runPilot(ctx);
+  assert.deepEqual([b.outcome,b.intro,b.confirmed,n],['unchanged','same',0,1]);
+});

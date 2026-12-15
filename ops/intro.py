@@ -1,4 +1,4 @@
-"""Offline evidence for the Foodstars title page. Never persist pixels or OCR."""
+"""Offline evidence for the Foodstars title and Gossip Harbor initial document. Never persist pixels or OCR."""
 import json
 from pathlib import Path
 import re
@@ -11,6 +11,7 @@ import numpy as np
 import notice_view as notice
 from confirm_shape import decode
 from entry_screen import FLAGS, BARRIERS
+from entry_form import refine, CHOICES
 
 # A single low confidence glyph in background artwork must be examined in
 # context. It can never override an actual price or a choice on the button.
@@ -92,6 +93,73 @@ def identify(frame, raw, read=notice.run):
     return result, box if result == 'matched' else None
 
 
+# The approved initial Terms / Privacy notice is separate from any
+# opt-in, tracking preference, age statement or account action.
+DOCUMENT = ('terms', 'privacy', 'data')
+NOT_ALLOWED = ('age', 'tracking', 'connect', 'verify', 'privacy-risk', 'loading',
+               'resource', 'settings', 'purchase')
+EXTRA = (r'\b(?:third|partners?|share\w*|sharing|vendors?|thirdparty|cookies?|analy\w*|'
+         r'market\w*|tracking|email|e-mail|under [0-9]+|minor|guardian|birth\w*|'
+         r'subscribe\w*|promotion\w*|opt\w*|send|notify|decline|disagree|all|'
+         r'permission\w*|authorize|custom\w*|region|age|location|gps|choices?|'
+         r'allow|ads?|campaign\w*|tailor\w*|targeted|revoke|reject)\b')
+
+
+def agreement(p, box, layouts, glyphs):
+    if not box or p['basis'] != 'surface' or p['controls'] != 1 or p['squares'] or len(layouts) != 2:
+        return 'choice'
+    x, y, w, h, color = box
+    if not (145 <= w <= 620 and 48 <= h <= 184 and 480 <= y < y+h <= 1220 and
+            abs(x+w/2-360) <= 62 and color in ('green', 'blue', 'teal', 'yellow', 'orange', 'purple')):
+        return 'geometry'
+    for details, words in layouts:
+        text = ' '.join(token for token, _, _ in words)
+        if (set(details['tags']) != {'notice', 'rule', 'agree', 'data'} or
+                any(re.search(FLAGS[k], text) for k in NOT_ALLOWED) or
+                any(re.search(pattern, text) for pattern in MONEY) or re.search(EXTRA, text)):
+            return 'choice'
+        # Require both layouts to actually read the legal documents and
+        # the collection statement. Do not infer consent from one word.
+        if (not 20 <= len(words) <= 90 or not all(re.search(FLAGS[k], text) for k in DOCUMENT)
+                or not all(any(re.search(BARRIERS[k], token) and c >= 82 and not overlaps(rect, box[:4])
+                               for token, c, rect in words)
+                           for k in ('document', 'collect', 'personal', 'agree', 'accept'))):
+            return 'layout'
+    if len(p['button']) != 4 or any(set(b['tags']) - {'agree'} for b in p['button']):
+        return 'button'
+    probes = (glyphs or {}).get('probes', [])
+    if not glyphs or glyphs['basis'] != 1 or len(probes) != 3:
+        return 'button'
+    accept = CHOICES.index('accept')
+    # All six letters must be isolated in at least two independent
+    # thresholds. An alternate word or a separate choice vetoes the tap.
+    if any(k not in (accept, 1) or (k == 1 and c >= 45) or not centered
+           for k, c, n, count, edges, centered in probes):
+        return 'button'
+    if sum(k == accept and c >= 90 and n == 1 and count == 6 for k, c, n, count, edges, _ in probes) < 2:
+        return 'button'
+    if not any(k == accept and c >= 90 and not edges for k, c, _, _, edges, _ in probes):
+        return 'button'
+    return 'matched'
+
+
+def document(frame, raw, read=notice.run):
+    layouts = []
+
+    def collect(data, mode):
+        answer = read(data, mode)
+        if data is raw:
+            layouts.append(answer)
+        return answer
+
+    p, box = notice.page(frame, raw, collect)
+    if not box or len(box) != 5:
+        return 'choice', None
+    glyphs = refine(frame, [{'labels': []}, {'labels': []}], [box], reader=read)
+    stage = agreement(p, box, layouts, glyphs)
+    return stage, box[:4] if stage == 'matched' else None
+
+
 def inspect(stream, check=identify):
     frames = []
     targets = []
@@ -125,8 +193,9 @@ def inspect(stream, check=identify):
 if __name__ == '__main__':
     try:
         cv.setNumThreads(1)
-        if sys.stdin.isatty() or sys.stdout.isatty() or len(sys.argv) != 1:
+        if sys.stdin.isatty() or sys.stdout.isatty() or sys.argv[1:] not in (['foodstars'], ['gossip']):
             raise ValueError()
-        print(json.dumps(inspect(sys.stdin.buffer), separators=(',', ':')))
+        check = document if sys.argv[1] == 'gossip' else identify
+        print(json.dumps(inspect(sys.stdin.buffer, check), separators=(',', ':')))
     except Exception:
         print('{"stage":"unavailable"}')

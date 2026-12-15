@@ -332,7 +332,10 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           Array.isArray(box) && box.length===4 && box.every(Number.isSafeInteger) && remaining()>8000);
         const [x,y,w,h]=box;
         let gesture;
-        ensure(kind==='play'?game.id==='foodstars' && ticket && !animated && lock===undefined:ticket===undefined);
+        const verifiedEntry=ticket!==undefined;
+        if(verifiedEntry)ensure(ticket && !animated && lock===undefined &&
+          (kind==='play' && game.id==='foodstars' || kind==='terms' && game.id==='gossip'));
+        else ensure(kind!=='play');
         if(kind==='merge') {
           ensure([x,w].every(n=>n>=64 && n<=656) && [y,h].every(n=>n>=240 && n<=1170) &&
             (Math.abs(x-w)<=3 || Math.abs(y-h)<=3) && Math.hypot(x-w,y-h)>=72 && Math.hypot(x-w,y-h)<=420);
@@ -360,7 +363,7 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           try {
             checkPng(image);
             ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
-            matched=kind==='play'?matchTitle(ticket,image,second,box):
+            matched=verifiedEntry?matchTitle(ticket,image,second,box,game.id):
               lock===undefined?createHash('sha256').update(image).digest('hex')===second:
               accepts(lock,image,second,box);
           } finally {image.fill(0);}

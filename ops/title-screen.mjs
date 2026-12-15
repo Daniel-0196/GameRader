@@ -1,4 +1,4 @@
-// Local, single-use evidence for the first Foodstars title screen. No OCR,
+// Local, single-use evidence for two verified entry screens. No OCR,
 // images or action parameters are returned by the public observer status.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -10,11 +10,11 @@ const tickets=new WeakMap();
 const need=ok=>{if(!ok)throw Error('Unverified title screen');};
 export const titleStages=Object.freeze(['choice','geometry','label','layout','button','price','moved',
   'unavailable','time','foreground','scene','matched','declined','reserved','sent','departed','same','unverified']);
-const game=selectedGames.find(g=>g.id==='foodstars');
+const versions={foodstars:'1.60.0',gossip:'4.14.0'};
 
-function examine(input,python) {
+function examine(input,python,id) {
   const file=fileURLToPath(new URL('./intro.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',file],{input,timeout:16500,maxBuffer:512,
+  return JSON.parse(execFileSync(python,['-I','-B',file,id],{input,timeout:16500,maxBuffer:512,
     cwd:'/',killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',PATH:'/usr/bin:/bin',
       HOME:'/nonexistent',OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1'}}));
 }
@@ -54,9 +54,11 @@ function stable(a,b) {
   return changed<=720 && total<=90*160*7;
 }
 
-export async function inspectTitle({device,phone,active,wait,left,python},inspect=examine) {
+export async function inspectTitle({device,phone,active,wait,left,python,id='foodstars'},inspect=examine) {
+  if(!Object.hasOwn(versions,id))return {stage:'unavailable'};
+  const game=selectedGames.find(g=>g.id===id);
   const app=device?.apps?.find(a=>a.game===game.id);
-  if(app?.playInstalled!==true || app.version!=='1.60.0')return {stage:'unavailable'};
+  if(app?.playInstalled!==true || app.version!==versions[id])return {stage:'unavailable'};
   if(left()<26000)return {stage:'time'};
   let stage='foreground',stream,retained=false;
   const chunks=[],samples=[];
@@ -77,13 +79,15 @@ export async function inspectTitle({device,phone,active,wait,left,python},inspec
     if(left()<21000)return {stage:'time'};
     stage='unavailable';
     stream=Buffer.concat(chunks);
-    const result=inspect(stream,python);
+    const result=inspect(stream,python,id);
     if(['choice','geometry','label','layout','button','price','moved','unavailable'].includes(result.stage))
       return {stage:result.stage};
     need(result.stage==='matched' && Array.isArray(result.box) && result.box.length===4 &&
       result.box.every(Number.isSafeInteger));
     const [x,y,w,h]=result.box;
-    need(w>=80 && w<=288 && h>=36 && h<=119 && Math.abs(x+w/2-360)<=100 && y>=480 && y+h<=1220);
+    need(x>=6 && x+w<=714 && y>=480 && y+h<=1220);
+    if(id==='foodstars')need(w>=80 && w<=288 && h>=36 && h<=119 && Math.abs(x+w/2-360)<=100);
+    else need(w>=145 && w<=620 && h>=48 && h<=184 && Math.abs(x+w/2-360)<=62);
     for(const i of [1,3])samples.push(sample(chunks[i],result.box));
     if(samples[0].digest!==samples[1].digest)return {stage:'moved'};
     if(!stable(samples[0].scene,samples[1].scene))return {stage:'scene'};
@@ -93,7 +97,7 @@ export async function inspectTitle({device,phone,active,wait,left,python},inspec
     const ticket=Object.freeze({});
     const box=Object.freeze([...result.box]);
     const first=samples[0].digest;
-    tickets.set(ticket,{at,samples,box,first});
+    tickets.set(ticket,{id,at,samples,box,first});
     retained=true;
     return {stage:'matched',ticket,box,first,second:first};
   } catch {return {stage};}
@@ -110,13 +114,13 @@ export function releaseTitle(ticket) {
   if(entry)for(const {scene} of entry.samples)scene.fill(0);
 }
 
-export function matchTitle(ticket,image,digest,box) {
+export function matchTitle(ticket,image,digest,box,id='foodstars') {
   const entry=tickets.get(ticket);
   if(!entry)return false;
   let check;
   try {
     const age=performance.now()-entry.at;
-    if(age<0 || age>24500 || entry.first!==digest || box.length!==4 ||
+    if(id!==entry.id || age<0 || age>24500 || entry.first!==digest || box.length!==4 ||
       !entry.box.every((v,i)=>v===box[i]))return false;
     check=sample(image,entry.box);
     return check.digest===digest && entry.samples.every(s=>stable(s.scene,check.scene));

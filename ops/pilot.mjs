@@ -117,7 +117,7 @@ function clean(r) {
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
   if(r.barrier && fact==='blocked')result.barrier=sanitizeBarrier(r.barrier);
   if(r.intro!==undefined) {
-    need(game==='foodstars' && titleStages.includes(r.intro));
+    need(['foodstars','gossip'].includes(game) && titleStages.includes(r.intro));
     result.intro=r.intro;
   }
   if(r.tutorial) {
@@ -218,6 +218,17 @@ function titleHint(r) {
     list.some(([k,c])=>k==='play' && c===2) && list.every(([k,c,alone])=>
       k==='play' || (['agree','symbol'].includes(k) && c===0 && !alone)));
 }
+function documentHint(r) {
+  if(r.game!=='gossip' || r.used!==0 || r.submitted!==0 || r.proof ||
+    !onBudget({...r,fact:'terms'}) || r.cues?.one?.length!==0 || r.cues.both?.length!==5 ||
+    !['agree','accept','privacy','terms','data'].every(k=>r.cues.both.includes(k)))return false;
+  const b=r.barrier;
+  const expected=['document','personal','collect','agree','accept'];
+  return b?.targets===1 && b.reports.length===2 && b.reports.every(list=>list.length===5 &&
+    list.every(([k,c,alone])=>expected.includes(k) && c===2 && !alone)) &&
+    b.notice?.basis===1 && b.notice.probes.filter(([key,c,n,count,,centered])=>
+      key===2 && c>=90 && n===1 && count===6 && centered).length>=2;
+}
 export function onBudget(r) {
   if(r.fact==='play')return firstTitle(r);
   if(['story','merge'].includes(r.fact)) return r.used<limit;
@@ -237,10 +248,10 @@ export function nextTitle(rows,now=Date.now()) {
   const healthy=rows.filter(r=>r.reason!=='ledger');
   const post=healthy.find(r=>['submitted','pending'].includes(r.outcome));
   if(post)return post;
-  // Only a first, uninspected Play prompt may skip the repeated-block
+  // Only a first, uninspected title prompt may skip the repeated-block
   // cooldown. Never override a receipt or use this hint as action evidence.
-  const intro=healthy.find(r=>r.game==='foodstars' && r.outcome==='guard' && r.fact==='blocked' &&
-    (!r.intro || r.intro==='time') && titleHint(r));
+  const first=healthy.filter(r=>r.outcome==='guard' && r.fact==='blocked' && (!r.intro || r.intro==='time'));
+  const intro=first.find(titleHint) || first.find(documentHint);
   if(intro)return intro;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
   const ready=sorted.filter(r=>{
@@ -401,6 +412,15 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
       r.confirmed++;
       return finish('changed',why);
     }
+    if(post && lastFact==='terms' && id==='gossip' && r.intro==='sent') {
+      r.fact=fact;
+      const same=r.cues.both.some(k=>['terms','privacy','data','agree','accept'].includes(k));
+      const changed=!unchanged && !same && r.outcome==='submitted' &&
+        ['story','merge','loading','google-login'].includes(fact) && ['none','loading','login'].includes(why);
+      r.intro=same?'same':changed?'departed':'unverified';
+      if(changed)r.confirmed++;
+      return finish(same?'unchanged':changed?'changed':'review',same?'same-screen':changed?why:'review');
+    }
     if(post && lastFact==='play') {
       // Artwork on the title screen moves even without a tap. Require a
       // second, positive in-game reading before counting a transition.
@@ -431,17 +451,19 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
       r.fact=fact;
       return finish(changed?'changed':'unchanged',changed?why:'same-screen');
     }
-    if(!readOnly && !revisit && fact==='blocked' && ['purchase','ambiguous'].includes(why) &&
-       !r.proof && titleHint(r)) {
-      const title=await verifyTitle({device,phone,active,wait,left,python});
+    const entry=!readOnly && !revisit && fact==='blocked' && !r.proof &&
+      (['purchase','ambiguous'].includes(why) && titleHint(r)?'play':
+        why==='data' && documentHint(r)?'terms':null);
+    if(entry) {
+      const title=await verifyTitle({id,device,phone,active,wait,left,python});
       try {
         check();
         need(titleStages.includes(title.stage));
         r.intro=title.stage;
         if(title.stage==='matched') {
           reason='model';
-          const decision=ask('play');
-          if(decision!=='play') {
+          const decision=ask(entry);
+          if(decision!==entry) {
             r.intro='declined';
             return finish('mismatch','model');
           }
@@ -451,7 +473,7 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
             return finish('held','unstable');
           }
           reason='foreground';
-          const sent=await phone.executeProposal(target,{decision,kind:'play',box:title.box,
+          const sent=await phone.executeProposal(target,{decision,kind:entry,box:title.box,
             ticket:title.ticket,first:title.first,second:title.second},()=>{
             check();
             const age=Date.now()-Date.parse(device.at);

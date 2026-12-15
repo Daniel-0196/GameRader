@@ -84,3 +84,40 @@ class Title(unittest.TestCase):
             p, b, frames = prompt()
             p['button'][2][key] = value
             self.assertEqual(intro.qualify(p, b, frames), 'button')
+
+class InitialNotice(unittest.TestCase):
+    def sample(self):
+        page = {'controls': 1, 'squares': 0, 'basis': 'surface',
+                'button': [{'tags': ['agree']}] * 4}
+        box = [200, 880, 320, 77, 'green']
+        message = ('before you continue please review our terms of service and privacy policy '
+                   'we collect personal data by tapping accept you agree to these terms')
+        words = [(w, 95, [200, 602, 38, 19]) for w in message.split()]
+        layouts = [({'tags': ['notice', 'rule', 'data', 'agree']}, list(words)) for _ in range(2)]
+        glyphs = {'basis': 1, 'probes': [[2, 96, 1, 6, 3, 1], [1, 25, 1, 7, 4, 1], [2, 95, 1, 6, 0, 1]]}
+        return page, box, layouts, glyphs
+
+    def test_terms_require_both_documents_and_the_primary_accept_label(self):
+        self.assertEqual(intro.agreement(*self.sample()), 'matched')
+        for omit in ['personal', 'privacy', 'terms', 'agree', 'collect', 'accept']:
+            p, b, layouts, glyphs = self.sample()
+            words = layouts[1][1]
+            words[:] = [v for v in words if v[0] != omit]
+            self.assertNotEqual(intro.agreement(p, b, layouts, glyphs), 'matched', omit)
+        for probe in [[1, 7, 1, 7, 0, 1], [2, 90, 1, 7, 0, 1], [2, 96, 1, 6, 3, 1],
+                      [11, 99, 1, 6, 0, 1], [2, 98, 1, 6, 0, 0]]:
+            p, b, layouts, glyphs = self.sample()
+            glyphs['probes'][2] = probe
+            self.assertEqual(intro.agreement(p, b, layouts, glyphs), 'button')
+
+    def test_legal_document_is_not_a_grant_for_age_or_optional_processing(self):
+        for restriction in ('third party', 'ads', 'pay', 'allow', 'notification', 'marketing',
+                            'tracking', 'age', 'settings', 'collect email', 'parent', 'subscribe',
+                            'sign in', 'decline', 'accept all', 'optional', 'location', 'sharing'):
+            p, b, layouts, glyphs = self.sample()
+            layouts[1][1].append((restriction, 0, [180, 600, 90, 28]))
+            self.assertEqual(intro.agreement(p, b, layouts, glyphs), 'choice', restriction)
+        for field, n in [('controls', 2), ('squares', 1)]:
+            p, b, layouts, glyphs = self.sample()
+            p[field] = n
+            self.assertEqual(intro.agreement(p, b, layouts, glyphs), 'choice')
