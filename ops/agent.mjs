@@ -11,7 +11,7 @@ import {auditVisibility,reviewGesture,visualStatus,visiblePair} from './visual-r
 import {referenceFor} from './visual-decision.mjs';
 import {experience,updateExperience} from './device-history.mjs';
 import {cleanCountdown} from '../event-clock.mjs';
-import {rememberBoard,rememberEvent,rememberEffect,rememberHand,rememberBatch,privateBoard} from './panel-crop.mjs';
+import {rememberBoard,rememberEvent,rememberEffect,rememberHand,rememberBatch,readablePreview,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -371,8 +371,12 @@ export function previewTeaching(ctx,study,trace,images,mask=maskedForVision,save
   const candidates=images.map((_,i)=>i).reverse();
   const clear=candidates.filter(i=>clearSlots.includes(i));
   const animated=candidates.filter(i=>!clearSlots.includes(i));
-  const order=[clear[0],animated[0],animated[1],...candidates].filter(Number.isSafeInteger);
+  // Two unobstructed views before a pointer pose. Prefer frames which
+  // passed the independent decoder to the fast sampling estimates.
   const ready=batch?.view?.stage==='ready';
+  const confirmed=ready && Array.isArray(batch.verified)?candidates.filter(i=>batch.verified.includes(i)):[];
+  const ranked=[...new Set([...confirmed,...clear])];
+  const order=[...ranked.slice(0,2),animated[0],animated[1],...candidates].filter(Number.isSafeInteger);
   const start=performance.now();
   for(const i of [...new Set(order)].slice(0,ready?2:4)){
     if(!ctx.active() || ctx.left()<=(batch?(ready?35000:20000):69500) ||
@@ -381,7 +385,7 @@ export function previewTeaching(ctx,study,trace,images,mask=maskedForVision,save
     let small,pixels;
     try {
       ({small,pixels}=mask(image,ctx.python,ctx.left));
-      if(ctx.active() && visiblePair(pixels,ref)){
+      if(ctx.active() && visiblePair(pixels,ref) && readablePreview(pixels)){
         if(batch)save(study,trace,batch.view,pixels,ctx.device,at);
         else save(study,trace,pixels,ctx.device,at);
         return true;
@@ -441,8 +445,8 @@ async function watchFour(env) {
       let reviewed=false;
       const series=await boardSeries({...context,visibility:auditVisibility,
         previewHand:(...args)=>previewTeaching(context,...args),
-        previewBatch:(study,trace,view,images,uncovered)=>
-          previewTeaching(context,study,trace,images,maskedForVision,rememberBatch,{view,uncovered}),
+        previewBatch:(study,trace,view,images,uncovered,verified)=>
+          previewTeaching(context,study,trace,images,maskedForVision,rememberBatch,{view,uncovered,verified}),
         reviewMotion:async input=>{
         reviewed=true;
         await reviewGesture(context,input);

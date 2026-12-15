@@ -346,3 +346,25 @@ test('private batch image uses the same grid and remains linked after readback',
   assert.equal(privateBoard(data),undefined);
   assert.throws(()=>rememberBatch(study,trace,view,Buffer.alloc(432*456*3,60),ctx.device,images[15].at));
 });
+
+test('reject an obscured centre even if both items remain visible and try a verified still next',t=>{
+  const {ctx,job,opts,calls,previews}=setup(t);
+  const {study,trace}=job;
+  const view={...trace,traceAt:trace.at,at:new Date().toISOString(),stage:'ready'};
+  view.matchedAt=view.at;
+  const images=Array.from({length:18},(_,i)=>({at:new Date(Date.parse(trace.at)+i*10).toISOString(),image:Buffer.from([i])}));
+  const seen=[];
+  const mask=b=>{
+    seen.push(b[0]);
+    const ready=opts.mask(b);
+    if(seen.length===1)ready.pixels.fill(0,210*432*3);
+    return ready;
+  };
+  const batch={view,uncovered:[2,15,16],verified:[2,4,12]};
+  assert.equal(previewTeaching(ctx,study,trace,images,mask,rememberBatch,batch),true);
+  const shot=privateBoard({...ctx,boardStudy:study,handTrace:trace,stillBoard:view});
+  assert.deepEqual(seen,[12,4]);
+  assert.equal(shot.capturedAt,images[4].at);
+  assert.equal(calls.length,0);
+  assert.ok(previews.every(b=>!b.some(Boolean)));
+});

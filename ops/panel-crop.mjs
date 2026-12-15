@@ -170,16 +170,21 @@ function matches(data,shot) {
     review?.stage==='success' && review.game===shot.game && iso(review.at) &&
     review.at>=shot.at && Date.parse(review.at)-Date.parse(shot.at)<2500;
 }
-function visibleCentre(scan){
-  // PNG sub-filter. Count the unmasked central playing area without
-  // recreating the screen, writing pixels, or making black boxes smaller.
+export function readablePreview(pixels){
+  return Buffer.isBuffer(pixels) && pixels.length===width*height*3 && visibleCentre(pixels,false);
+}
+function visibleCentre(scan,sub=true){
+  // Use exactly the same centre test before choosing a masked preview and
+  // when validating the packed row stream. Never change or unmask pixels.
   let total=0,hidden=0;
   for(let y=178;y<328;y+=2){
-    const row=y*stride+1;
+    const row=sub?y*stride+1:y*width*3;
     let r=0,g=0,b=0;
     for(let x=0;x<300;x++){
       const i=row+3*x;
-      r=(r+scan[i])&255;g=(g+scan[i+1])&255;b=(b+scan[i+2])&255;
+      r=sub?(r+scan[i])&255:scan[i];
+      g=sub?(g+scan[i+1])&255:scan[i+1];
+      b=sub?(b+scan[i+2])&255:scan[i+2];
       if(x>=132){total++;if(r+g+b<=6)hidden++;}
     }
   }

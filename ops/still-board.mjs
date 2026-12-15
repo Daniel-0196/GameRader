@@ -443,7 +443,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         left()>(proof?35000:20000) && active()){
       try {
         const images=times.map((at,i)=>({at,image:frames[i]}));
-        ctx.previewBatch(study,trace,view,images,uncovered);
+        ctx.previewBatch(study,trace,view,images,uncovered,proof?(data.slots??data.indices):undefined);
       } catch { /* optional preview never creates evidence */ }
     }
     if(proof)Object.assign(proof,{traceAt:trace.at,matchedAt:view.at});
