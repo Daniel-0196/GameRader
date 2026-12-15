@@ -364,6 +364,40 @@ test('a completed install cannot advance past a Play account prompt',async t=>{
   assert.equal((await step(cohort(1))).game,'tasty');
   assert.equal(calls,2);
 });
+test('only confirmed device incompatibility can retire a listing without an install reservation',async t=>{
+  folder(t);enroll(cfg);activate();
+  const device=cohort(2),log=[];
+  const info={verdict:'metadata',window:[0,0,720,1208],titles:1,publishers:1,installs:0,
+    reasons:['device','incompatible','play-games'],guards:['other']};
+  const phone={freeListing:async(g,reserve,refresh)=>{
+    log.push(g.id);
+    if (g.id==='travel') return 'metadata';
+    await refresh();reserve();return 'submitted';
+  }};
+  const step=()=>rotate({active:()=>true,device,phone,rows:[],refresh:async()=>device,sleep:async()=>{}});
+  assert.equal((await step()).detail,'metadata');
+  for(const patch of [{titles:0},{publishers:2},{installs:1},{guards:['account']},{verdict:'blocked'},
+      {reasons:[]},{reasons:['device','incompatible','age']},{reasons:['region']},{reasons:['device']}]) {
+    phone.explainListing=async()=>({...info,...patch});
+    assert.equal((await step()).game,'travel');
+    assert.deepEqual(focusStatus().unsupported,[]);
+  }
+  let n=0;
+  phone.explainListing=async()=>++n===1?info:null;
+  assert.equal((await step()).detail,'metadata');
+  assert.deepEqual(log,['travel']);
+  phone.explainListing=async()=>info;
+  assert.equal((await step()).stage,'submitted');
+  assert.deepEqual(log,['travel','foodstars']);
+  const {unsupported,reserved}=focusStatus();
+  assert.deepEqual(unsupported,['travel']);
+  assert.deepEqual(reserved,['foodstars']);
+  assert.equal((await step()).stage,'verify-install');
+  const installed=cohort(2);
+  installed.apps[3]=cohort(4).apps[3];
+  assert.deepEqual(choose(installed,[],reserved,true,unsupported),{game:'gossip',stage:'check-app'});
+});
+
 test('an unrecognized store page holds across sessions, without saving raw content',async t=>{
   folder(t);enroll(cfg);activate();
   let calls=0;

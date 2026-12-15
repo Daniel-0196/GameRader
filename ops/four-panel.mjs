@@ -204,6 +204,15 @@ for (const g of games) {
       step.stage==='check-source'?'先核对应用是否由 Google Play 安装，再校验版本。':
       '先复核设备状态与游戏前台，再检查首屏。';
   }
+  if (enabled && missing && Array.isArray(focus.unsupported) && focus.unsupported.includes(g.id)) {
+    g.install='设备不兼容';
+    g.source='Google Play 提示';
+    g.tone='attention';
+    g.context='商店兼容性';
+    g.detail='本机不可安装';
+    g.signal='attention';
+    g.next='商店在这台设备上未提供安装入口。保留公开活动供对照，实机体验需另用兼容设备。';
+  }
   if (!counts[2]) g.features='';
   const events=get(store,g.id)?.events;
   g.events=(Array.isArray(events)?events:[]).filter(e=>typeof e?.id==='string' && /^\d{1,24}$/.test(e.id)

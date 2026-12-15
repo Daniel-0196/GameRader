@@ -14,6 +14,7 @@ const statuses=['check-storage','check-source','verify-install','submitted','ins
   'check-focus','check-device','manual-review','loading','pause','check-page','no-space','cooldown'];
 const limit=4*3600000;
 const slot=game=>{ok(selectedIds.includes(game));return dir+'play-'+game+'.reserved';};
+const incompatible=game=>{ok(selectedIds.includes(game));return dir+'play-'+game+'.incompatible';};
 function validFile(p) {
   const f=stat(p);
   ok(f?.isFile() && f.uid===process.getuid() && !(f.mode&0o077) && f.size<=4096 && f.nlink===1);
@@ -46,11 +47,18 @@ export function focusStatus() {
   try {
     const since=activation();
     const state=stat(progress)?clean(JSON.parse(validFile(progress))):null;
-    return {since,installUntil:since+limit,selected:selectedIds,state,
+    const unsupported=selectedIds.filter(game=>{
+      const p=incompatible(game);
+      if (!stat(p)) return false;
+      const item=JSON.parse(validFile(p));
+      ok(item.game===game && item.reason==='incompatible' && Number.isSafeInteger(item.since));
+      return item.since===since;
+    });
+    return {since,installUntil:since+limit,selected:selectedIds,state,unsupported,
       reserved:selectedIds.filter(g=>stat(slot(g)))};
   } catch {return {unavailable:true};}
 }
-export function choose(device,rows,reserved,mayInstall) {
+export function choose(device,rows,reserved,mayInstall,unsupported=[]) {
   // Never use an expired receipt or assume that an unknown source is absent.
   for (const game of selectedIds) {
     const app=device.apps.find(row=>row.game===game);
@@ -58,7 +66,7 @@ export function choose(device,rows,reserved,mayInstall) {
         (app.playInstalled===true && !app.version)) return {game,stage:'check-source'};
     if (app.playInstalled) continue;
     if (reserved.includes(game)) return {game,stage:'verify-install'};
-    if (!mayInstall) continue;
+    if (!mayInstall || unsupported.includes(game)) continue;
     if (!Number.isSafeInteger(device.freeMiB)) return {game,stage:'check-storage'};
     if (device.freeMiB<4096) return {game,stage:'no-space'};
     return {game,stage:'check-listing'};
@@ -87,6 +95,33 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
   };
   check();fresh();
   const previous=auth.state;
+  // Retire only a confirmed incompatibility, never a generic missing CTA.
+  // This is a per-activation exclusion. It neither consumes an install slot
+  // nor allows any interaction with the incompatible listing.
+  let unavailable=false;
+  if (previous?.stage==='check-page' && previous.detail==='metadata' && now()<auth.installUntil &&
+      !auth.reserved.includes(previous.game) && typeof phone.explainListing==='function' &&
+      device.apps.some(a=>a.game===previous.game && a.playInstalled===false && a.version===null)) {
+    const target=selectedGames.find(g=>g.id===previous.game);
+    const read=async()=>{
+      const p=await phone.explainListing(target).catch(()=>null);
+      check();fresh();
+      return p?.verdict==='metadata' && p.window?.join(',')==='0,0,720,1208' &&
+        p.titles===1 && p.publishers===1 && p.installs===0 && p.guards?.join(',')==='other' &&
+        p.reasons?.includes('device') && p.reasons.includes('incompatible') &&
+        p.reasons.every(r=>['device','incompatible','play-games','more-info','unavailable'].includes(r))
+        ?p.reasons.join(','):null;
+    };
+    const a=await read();
+    if (!a) return previous;
+    await sleep(600);
+    if (a!==await read() || now()>=auth.installUntil) return previous;
+    const file=incompatible(previous.game), tmp=file+'.'+randomUUID()+'.tmp';
+    record(tmp,{game:previous.game,since:auth.since,reason:'incompatible'});
+    renameSync(tmp,file);
+    auth.unsupported=focusStatus().unsupported;
+    unavailable=auth.unsupported.includes(previous.game);
+  }
   // A completed installation alone does not resolve an account or payment
   // prompt over Play. Never navigate past an ambiguous handoff.
   if (previous && ['submitted','verify-install','reserved'].includes(previous.stage) &&
@@ -123,9 +158,9 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
     }
   }
   // A rejected store screen or a pending/ambiguous installation is never retried.
-  if (!verified && previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
+  if (!verified && !unavailable && previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
       !device.apps.some(a=>a.game===previous.game && a.playInstalled===true)) return previous;
-  const {game,stage}=choose(device,rows,auth.reserved,now()<auth.installUntil);
+  const {game,stage}=choose(device,rows,auth.reserved,now()<auth.installUntil,auth.unsupported);
   if (verified && (game!==previous.game || stage!=='check-listing')) return previous;
   const target=selectedGames.find(g=>g.id===game);
   if (!['check-listing','check-app'].includes(stage)) return put(game,stage);
@@ -148,7 +183,8 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
         ok(typeof refresh==='function' && now()<auth.installUntil);
         device=await refresh();
         check();fresh();
-        const latest=choose(device,rows,focusStatus().reserved,now()<auth.installUntil);
+        const current=focusStatus();
+        const latest=choose(device,rows,current.reserved,now()<auth.installUntil,current.unsupported);
         ok(latest.game===game && latest.stage==='check-listing');
       });
       if (result==='submitted' && stat(slot(game))) return put(game,'submitted');
