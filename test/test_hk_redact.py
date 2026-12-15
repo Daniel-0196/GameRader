@@ -39,5 +39,15 @@ class Redaction(unittest.TestCase):
                 self.assertIsNone(masked(self.frame,rows,self.regions))
         self.assertIsNone(masked(self.frame,self.pages,[]))
         self.assertIsNone(masked(self.frame,self.pages,[self.regions[0]]))
+    def test_blocked_returns_one_code_and_no_pixels(self):
+        for code,patch in [(21,dict(flags=['PRIVATE'])),(21,dict(labels=['PRIVATE'])),
+                           (22,dict(spend=True)),(24,dict(mergeCue='same'))]:
+            report=[]
+            pages=[dict(self.pages[0],**patch),self.pages[1]]
+            self.assertIsNone(masked(self.frame.copy(),pages,self.regions,report=report))
+            self.assertEqual(report,[code])
+        report=[]
+        self.assertIsNone(masked(self.frame,self.pages,[(1,6,708,1250),self.regions[1]],report=report))
+        self.assertEqual(report,[25])
 if __name__=='__main__':
     unittest.main()

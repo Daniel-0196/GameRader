@@ -113,3 +113,11 @@ export function checkedTrial(row){
     expected:expected.map(c=>c.slice()),verdict,...(predicted?{predicted:predicted.map(c=>c.slice())}:{}),ms,feeMicros,
     ...(row.control!==undefined?{control:checkedControl(expected,row.control)}:{})};
 }
+
+const maskCategories=new Set(['regions','labels','spend','density','cue','area','guard','incomplete','prompt','worker']);
+export const maskCategory=k=>maskCategories.has(k)?k:undefined;
+export function visibilityResult(v){
+  const allow=new Set([...maskCategories,'covered','clear','unavailable']);
+  need(allow.has(v?.still) && allow.has(v?.video) && (v.video==='unavailable' || ['clear','covered'].includes(v.still)));
+  return {still:v.still,video:v.video};
+}

@@ -8,9 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {assessVisual,maskedForVision} from './hk-advisor.mjs';
 import {qualifiedBoard,title} from './board-study.mjs';
 import {rememberMotion,rememberGlimpse} from './panel-crop.mjs';
-import {version,checkedTrial,decodeProposal,evaluate,referenceFor} from './visual-decision.mjs';
+import {version,checkedTrial,decodeProposal,evaluate,referenceFor,maskCategory} from './visual-decision.mjs';
 
 const limit=3;
+const rejection=error=>maskCategory(error?.mask)??'worker';
 const file='observer/vision-merge.v1';
 const fail=ok=>{if(!ok)throw Error('Visual assessment unavailable');};
 const iso=s=>typeof s==='string' && Number.isFinite(Date.parse(s)) && new Date(s).toISOString()===s;
@@ -20,6 +21,7 @@ function clean(row){
   fail(stages.includes(row?.stage) && iso(row.traceAt) && iso(row.at) && row.at>=row.traceAt);
   const base=row.stage==='complete'?{stage:'complete',...checkedTrial(row)}:
     {stage:row.stage,traceAt:row.traceAt,at:row.at};
+  if(row.stage==='mask' && maskCategory(row.rejection))base.rejection=row.rejection;
   if(row.sampling!==undefined) {
     const {sweeps,examined,clear}=row.sampling;
     fail([1,2].includes(sweeps) && Number.isSafeInteger(examined) && examined>=0 && examined<=sweeps*15 &&
@@ -149,6 +151,36 @@ export function visiblePair(pixels,{grid,expected}){
   });
 }
 
+// A held independent batch already has a native screenshot and a second
+// video. Compare the same privacy gates locally after a previous rejection.
+// No model call, no budget/key access, no image output, no permission to act.
+export function auditVisibility({study,trace,video,still,frames,python,left,active},
+  {extract=samples,mask=maskedForVision,status=visualStatus}={}){
+  const rows=status()?.trials;
+  if(!rows || rows.at(-1)?.stage!=='mask' || rows.at(-1).traceAt!==trace?.at ||
+    !active() || left()<30000 || !Buffer.isBuffer(video) || !Buffer.isBuffer(still) ||
+    !Number.isSafeInteger(frames) || frames<40 || frames>360)return;
+  const ref=referenceFor(study,trace);
+  const inspect=frame=>{
+    let small,pixels;
+    try {
+      ({small,pixels}=mask(frame,python,left));
+      fail(Buffer.isBuffer(small) && Buffer.isBuffer(pixels));
+      return visiblePair(pixels,ref)?'clear':'covered';
+    } catch(error){return rejection(error);}
+    finally{small?.fill(0);pixels?.fill(0);}
+  };
+  const result={still:inspect(still),video:'unavailable'};
+  if(!['covered','clear'].includes(result.still) || !active() || left()<25000)return result;
+  let bytes;
+  try {
+    bytes=extract(video,python);
+    const frame=split(bytes,frames)[0][0][0].frame;
+    if(active() && left()>17000)result.video=inspect(frame);
+    return result;
+  } finally {bytes?.fill(0);}
+}
+
 // Store one intent per trace under the existing observer lock. A lost response
 // freezes the experiment. The ordinary scene classifier keeps its own receipt.
 export async function reviewGesture(ctx,{study,trace,video,capturedAt},
@@ -239,8 +271,10 @@ export async function reviewGesture(ctx,{study,trace,video,capturedAt},
     write([...history,{stage:'complete',...r,sampling}]);
     stage=null;
     if(active() && capturedAt)rememberMotion(r,accepted.at(-1).pixels,device,capturedAt);
-  } catch {
-    if(history && ref && stage && stage!=='pending')try {write([...history,trial()]);}catch{}
+  } catch(error) {
+    if(history && ref && stage && stage!=='pending')try {
+      write([...history,{...trial(),...(stage==='mask'?{rejection:rejection(error)}:{})}]);
+    }catch{}
   } finally {
     raw?.fill(0);
     for(const image of buffers)image.fill(0);

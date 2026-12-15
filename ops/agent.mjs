@@ -7,7 +7,7 @@ import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown,eventPixels} from './hk-advisor.mjs';
 import {timeline} from './session-view.mjs';
-import {reviewGesture,visualStatus} from './visual-review.mjs';
+import {auditVisibility,reviewGesture,visualStatus} from './visual-review.mjs';
 import {experience,updateExperience} from './device-history.mjs';
 import {cleanCountdown} from '../event-clock.mjs';
 import {rememberBoard,rememberEvent,privateBoard} from './panel-crop.mjs';
@@ -409,7 +409,7 @@ async function watchFour(env) {
       const entry=await noticeStudy(context);
       if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
       let reviewed=false;
-      const series=await boardSeries({...context,reviewMotion:async input=>{
+      const series=await boardSeries({...context,visibility:auditVisibility,reviewMotion:async input=>{
         reviewed=true;
         await reviewGesture(context,input);
       }});

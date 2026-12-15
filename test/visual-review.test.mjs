@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chmodSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {visualStatus,reviewGesture} from '../ops/visual-review.mjs';
+import {auditVisibility,visualStatus,reviewGesture} from '../ops/visual-review.mjs';
 import {assessVisual,info} from '../ops/hk-advisor.mjs';
 import {traceBoard} from '../ops/hand-motion.mjs';
 import {privateBoard,panelPhoto} from '../ops/panel-crop.mjs';
@@ -268,3 +268,31 @@ for(const [kind,data] of Object.entries({
     assert.ok(!input.some(Boolean));
   });
 }
+
+test('audit a held video against a native frame without a provider, storage or raw output',t=>{
+  const {ctx,job,opts,raw,previews,calls,vault}=setup(t);
+  const input={...job,active:ctx.active,left:ctx.left,frames:63,still:Buffer.alloc(64,20)};
+  const status=()=>({trials:[{stage:'mask',traceAt:job.trace.at}]});
+  let n=0;
+  const mask=f=>{n++;if(f[0]===5)throw Object.assign(Error('PRIVATE'),{mask:'density'});return opts.mask(f);};
+  assert.equal(auditVisibility(input,{...opts,mask}),undefined);
+  assert.equal(auditVisibility({...input,active:()=>false},{...opts,status,mask}),undefined);
+  assert.equal(auditVisibility({...input,trace:{...job.trace,at:job.study.at}},{...opts,status,mask}),undefined);
+  assert.equal(n,0);
+  assert.deepEqual(auditVisibility(input,{...opts,status,mask}),{still:'clear',video:'density'});
+  assert.equal(n,2);
+  assert.equal(calls.length,0);
+  assert.equal(budgetStatus(vault).requests,0);
+  assert.deepEqual(readdirSync('observer'),[]);
+  assert.ok([raw,...previews].every(b=>!b.some(Boolean)));
+});
+test('audit stops at blocked native frame and sanitizes unknown diagnostics',t=>{
+  const {ctx,job,opts,raw}=setup(t);
+  const input={...job,active:ctx.active,left:ctx.left,frames:63,still:Buffer.alloc(64,20)};
+  const status=()=>({trials:[{stage:'mask',traceAt:job.trace.at}]});
+  for(const mask of ['spend','PRIVATE']){
+    const result=auditVisibility(input,{...opts,status,mask:()=>{throw {mask};}});
+    assert.deepEqual(result,{still:mask==='spend'?'spend':'worker',video:'unavailable'});
+    assert.ok(raw.some(Boolean));
+  }
+});

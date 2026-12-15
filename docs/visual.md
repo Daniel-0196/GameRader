@@ -48,3 +48,9 @@ python3 -B -m unittest test/test_vision_frames.py test/test_hk_redact.py
 | `autoglm-swipe` | 只保留 `{action:"Swipe",start:[x,y],end:[x,y]}` 三个字段 | [Open-AutoGLM 的坐标转换](https://github.com/zai-org/Open-AutoGLM/blob/main/phone_agent/actions/handler.py)按千分比换成物理像素，落在画面以外的点会被拒绝 |
 
 不加载这两个框架，不执行模型原文，不向它们发送游戏画面。坐标格式测试不代表这些工具已参与实机推理。两次独立定位与一次三帧判断的输入、调用次数和费用需单独标明。
+
+## 定位脱敏失败
+
+当某次评测未能通过脱敏，服务器可以在同一段引导已有的独立复核被背景检查拦下后，就地核验一张原生屏幕截图和该批录屏的一帧。该检查只复用已有内存，不增加采集，不读取密钥、不发请求、不保存图片。原生画面如有风险提示，不再检查视频帧。它不会改变评测上限或操作权限。
+
+状态中的 `stillBoard.visibility` 仅有 `still` 和 `video` 两个枚举。可能为可见、遮挡、敏感提示、消费提示、识别不完整、区域异常、文字密度超限、教学内容、剩余可见面积太小、处理故障或无样本。不同时间取得的原生图和录屏帧可能处于不同动画阶段。结果只能用来确定检查方向，不能据此解除过往拦截。

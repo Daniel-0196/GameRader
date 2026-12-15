@@ -96,11 +96,19 @@ export function info(d=dir) {
   } catch {return paused(failure);}
 }
 export function advisorStatus() {return info();}
+const maskCodes=['regions','labels','spend','density','cue','area'];
+const maskFailure=key=>Object.assign(Error('Thumbnail unavailable'),{mask:key});
 function prepare(frame,python,remaining,panel) {
   const evidence=localDiagnosis(frame,remaining,{explain:true});
-  need(!evidence.guard && evidence.reading==='no-cue' && evidence.tags.length===1 && evidence.tags[0]==='unknown');
+  if(evidence.guard)throw maskFailure('guard');
+  if(evidence.reading!=='no-cue' || evidence.tags.length!==1 || evidence.tags[0]!=='unknown')
+    throw maskFailure(['partial','empty'].includes(evidence.reading)?'incomplete':'prompt');
   enough(remaining()>16000);
-  return redactBuffers(frame,python,panel);
+  try {return redactBuffers(frame,python,panel);}
+  catch(error){
+    const i=error?.status;
+    throw maskFailure(Number.isInteger(i) && i>=20 && i<=25?maskCodes[i-20]:'worker');
+  }
 }
 // Remain inside the existing observer, endpoint, privacy gate and budget.
 // This path has no device input capability and never updates scene evidence.

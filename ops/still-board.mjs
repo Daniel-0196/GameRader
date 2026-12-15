@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {qualifiedBoard,studyStatus,title,table,numbers} from './board-study.mjs';
+import {visibilityResult} from './visual-decision.mjs';
 import {cleanTrace,traceStatus} from './hand-motion.mjs';
 import {localDiagnosis} from '../prompts.mjs';
 import {localized,lockFrames,clearLock} from './pulse-lock.mjs';
@@ -47,6 +48,7 @@ function clean(data) {
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.contextCode!==undefined)out.contextCode=numbers([data.contextCode],[7])[0];
+  if(data.visibility && data.stage==='decoration')out.visibility=visibilityResult(data.visibility);
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
@@ -280,6 +282,13 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     }
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
+    if(live && !proof && safe.stage==='decoration' && typeof ctx.visibility==='function' && left()>30000){
+      try {
+        const audit=ctx.visibility({study,trace,video:stream.subarray(stream.length-clip.length),
+          still:frames[0],frames:safe.motion?.frames,python,left,active});
+        if(audit && active())safe.visibility=visibilityResult(audit);
+      } catch { /* Unavailable diagnostics never affect the measured outcome. */ }
+    }
     const view=save(trace.at,safe);
     if(proof)Object.assign(proof,{traceAt:trace.at,matchedAt:view.at});
     return {view,proof:issue(proof)};

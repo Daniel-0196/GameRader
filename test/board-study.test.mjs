@@ -443,3 +443,18 @@ for (const code of [0,2,3,5,7,8,'unsafe']) {
     assert.ok(!JSON.stringify(stillStatus()).includes('unsafe'));
   });
 }
+
+test('visibility assessment after a held study neither promotes a gesture nor exposes frames',async t=>{
+  const {ctx,gate,images,data}=batch(t);
+  let video,still;
+  ctx.visibility=input=>{
+    video=input.video;still=input.still;
+    return {still:'clear',video:'guard',detail:'PRIVATE'};
+  };
+  const next=await gate({live:true,analyze:()=>({...data,stage:'decoration'})});
+  assert.equal(next.proof,undefined);
+  assert.equal(next.view.stage,'decoration');
+  assert.deepEqual(stillStatus().visibility,{still:'clear',video:'guard'});
+  assert.ok(!video.some(Boolean) && !still.some(Boolean) && images.every(x=>!x.some(Boolean)));
+  assert.doesNotMatch(JSON.stringify(next.view),/PRIVATE|detail/);
+});

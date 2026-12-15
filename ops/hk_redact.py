@@ -9,24 +9,35 @@ import cv2 as cv
 import entry_screen as screen
 
 
-def masked(frame, pages, regions):
+def masked(frame, pages, regions, *, report=None):
+    # A single numeric category may be returned to the parent. Never send
+    # details, bounding boxes, recognized words or pixels on rejection.
+    def reject(code):
+        if report is not None:
+            report.append(code)
+        return None
     if (frame.shape!=(1280,720,3) or len(pages)!=2 or not 1<=len(regions)<=120
             or len(regions)!=sum(p['words'] for p in pages)):
-        return None
+        return reject(20)
     for p in pages:
-        if (p['flags'] or p['labels'] or p['spend'] is not False or
-                not 1<=p['words']<=60 or p['mergeCue']!='none'):
-            return None
+        if p['flags'] or p['labels']:
+            return reject(21)
+        if p['spend'] is not False:
+            return reject(22)
+        if not 1<=p['words']<=60:
+            return reject(23)
+        if p['mergeCue']!='none':
+            return reject(24)
     # Hide the top HUD and chat/footer entirely, plus all letters found by
     # either pass. Avoid metadata by re-encoding from decoded pixels.
     frame[:256]=0
     frame[1040:]=0
     for x,y,w,h in regions:
         if not (0<=x<x+w<=720 and 0<=y<y+h<=1280):
-            return None
+            return reject(20)
         frame[max(0,y-14):y+h+14,max(0,x-18):x+w+18]=0
     if cv.countNonZero(cv.cvtColor(frame,cv.COLOR_BGR2GRAY))<180000:
-        return None
+        return reject(25)
     return cv.resize(frame,(216,384),interpolation=cv.INTER_AREA)
 
 
@@ -43,14 +54,14 @@ def panel_pixels(masked_frame):
         cropped.fill(0)
 
 
-def preview(data,*,panel=False):
+def preview(data,*,panel=False,report=None):
     frame=screen.confirm_shape.decode(data)
     if frame is None:
         return None
     try:
         regions=[]
         pages=[screen.ocr(data,mode,regions=regions) for mode in (11,6)]
-        small=masked(frame,pages,regions)
+        small=masked(frame,pages,regions,report=report)
         if small is None:
             return None
         try:
@@ -70,9 +81,10 @@ if __name__=='__main__':
         if sys.argv[1:] not in ([],['--panel']) or sys.stdout.isatty() or os.geteuid()==0:
             sys.exit(1)
         panel=len(sys.argv)==2
-        output=preview(sys.stdin.buffer.read(6*1024*1024+1),panel=panel)
+        report=[]
+        output=preview(sys.stdin.buffer.read(6*1024*1024+1),panel=panel,report=report)
         if output is None:
-            sys.exit(1)
+            sys.exit(report[0] if report else 1)
         buffers=output if panel else (output,)
         try:
             if panel:
