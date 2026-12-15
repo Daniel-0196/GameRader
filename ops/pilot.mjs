@@ -1,0 +1,197 @@
+// On-device action selection runs only inside the Hong Kong observer timer.
+// The policy and the vision checker must agree. Model output is never a command.
+import {readFileSync,lstatSync,writeFileSync,renameSync,constants} from 'node:fs';
+import {randomUUID,createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {selectedGames} from '../phone-catalog.mjs';
+
+const ids=['gossip','tasty','foodstars'];
+const versions={gossip:'4.14.0',tasty:'70.0.0',foodstars:'1.60.0'};
+const limit=20;
+const actions=['terms','google-login','story','merge'];
+const facts=[...actions,'observe','blocked','unknown','loading'];
+const decisions=[...actions,'hold','observe','wait'];
+const outcomes=['pending','submitted','changed','unchanged','held','waiting','unavailable','budget','guard','observed','mismatch','review','technical'];
+const reasons=['consent','login','energy','purchase','verification','account','ambiguous','unknown','loading','foreground','idle','same-screen','unsupported','unsafe','model','review','none'];
+const code='SmolLM2-135M-Instruct-Q8_0';
+const dir='observer/';
+const info=p=>lstatSync(p,{throwIfNoEntry:false});
+const need=x=>{if(!x)throw Error('pilot unavailable');};
+const sha=s=>createHash('sha256').update(s).digest('hex');
+const clock=()=>new Date().toISOString();
+const path=id=>{need(ids.includes(id));return dir+'pilot-'+id;};
+const slot=(id,k)=>path(id)+'-'+k+'.reserved';
+const robot=fileURLToPath(new URL('./edge_model.py',import.meta.url));
+export function enabledFor(g) {
+  return Boolean(g && !g.unavailable && sha('cloud-pilot-v1/'+g.since)==='540d717d0c739008bc39300c5626721337287f6df9a91cb5ebe2e4e5346add46' &&
+    ids.every(id=>g.reserved.includes(id)) && g.unsupported.includes('travel'));
+}
+export function scheduled() {
+  try {return /\/gr-observer\.service(?:\/|$)/m.test(readFileSync('/proc/self/cgroup','utf8'));}
+  catch {return false;}
+}
+export function infer(fact) {
+  need(facts.includes(fact));
+  const raw=execFileSync('/usr/bin/python3',['-I','-B',robot,fact],{timeout:15500,maxBuffer:2048,
+    stdio:['ignore','pipe','ignore'],env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C.UTF-8'}});
+  const r=JSON.parse(raw);
+  need(r.stage==='decided' && decisions.includes(r.action) && Number.isSafeInteger(r.ms));
+  return r;
+}
+const count=v=>Number.isSafeInteger(v)&&v>=0&&v<1e8;
+function clean(r) {
+  const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
+  need(ids.includes(game) && typeof at==='string' && new Date(at).toISOString()===at &&
+    [rounds,used,submitted,confirmed,calls,ms].every(count) && used<=limit && submitted<=limit+2 &&
+    confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
+  return {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
+}
+function row(id) {
+  const name=path(id)+'.json',s=info(name);
+  const existing=Array.from({length:limit},(_,i)=>!!info(slot(id,i+1)));
+  const used=existing.filter(Boolean).length;
+  need(existing.slice(0,used).every(Boolean));
+  if(!s) {
+    need(!used);
+    return {game:id,at:new Date(0).toISOString(),rounds:0,used,submitted:0,confirmed:0,
+      fact:'observe',decision:'hold',outcome:'waiting',reason:'none',calls:0,ms:0};
+  }
+  need(s.isFile() && s.size<=2048 && !(s.mode&0o077) && s.uid===process.getuid() && s.nlink===1);
+  const data=JSON.parse(readFileSync(name,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
+  const result=clean(data);
+  need(result.game===id && result.used<=used);
+  result.used=used;
+  if (data.proof!==undefined) {
+    need(typeof data.proof==='string' && /^[a-f0-9]{64}$/.test(data.proof));
+    result.proof=data.proof;
+  }
+  return result;
+}
+function persist(r) {
+  const file=path(r.game)+'.json',tmp=file+'.'+randomUUID()+'.tmp';
+  r.at=clock();
+  const view=clean(r);
+  writeFileSync(tmp,JSON.stringify({...view,proof:r.proof})+'\n',{mode:0o600,flag:'wx',flush:true});
+  renameSync(tmp,file);
+  return view;
+}
+export function pilotStatus(grant) {
+  const enabled=enabledFor(grant);
+  if (!enabled) return null;
+  try {
+    const games=ids.map(row).map(clean);
+    const updated=games.filter(g=>g.rounds).map(g=>g.at).sort().at(-1)??null;
+    return {model:code,enabled,mode:'autonomous',updated,limit,games};
+  } catch {return {model:code,enabled:false,mode:'review'};}
+}
+export function describe(s) {
+  const flags=new Set(s?.layouts?.flatMap(p=>p.flags||[])||[]);
+  for (const [tag,why] of [['purchase','purchase'],['verify','verification'],['privacy-risk','account'],
+    ['tracking','unsafe'],['age','unsafe'],['settings','unsafe'],['data','unsafe']])
+    if (flags.has(tag)) return 'blocked'===s.kind?why:'unsafe';
+  if (s?.layouts?.some(p=>p.spend)) return 'energy';
+  if (flags.has('connect')) return 'login';
+  if (['terms','privacy','accepted'].some(k=>flags.has(k)))return 'consent';
+  if (s?.kind==='loading')return 'loading';
+  return s?.kind==='blocked'?'ambiguous':s?.kind==='unknown'?'unknown':'none';
+}
+export function onBudget(r) {
+  if(['story','merge'].includes(r.fact)) return r.used<limit;
+  if (!['terms','google-login'].includes(r.fact)) return false;
+  return !info(slot(r.game,r.fact)) && !(r.fact==='terms' && info(dir+'entry-'+r.game+'-terms.reserved'));
+}
+function reserve(r) {
+  need(onBudget(r));
+  const sequence=['story','merge'].includes(r.fact)?++r.used:r.fact;
+  writeFileSync(slot(r.game,sequence),'reserved\n',{mode:0o600,flag:'wx',flush:true});
+  r.outcome='pending';persist(r);
+}
+
+export function nextTitle(rows) {
+  // Verify the last input before switching titles. Never replay it.
+  return rows.find(r=>['submitted','pending'].includes(r.outcome))||
+    rows.slice().sort((a,b)=>a.at.localeCompare(b.at))[0];
+}
+
+export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{}}) {
+  const r=nextTitle(ids.map(row)), id=r.game;
+  const target=selectedGames.find(g=>g.id===id);
+  const post=['submitted','pending'].includes(r.outcome);
+  const finish=(outcome,reason='none')=>{r.outcome=outcome;r.reason=reason;return persist(r);};
+  const check=()=>need(active() && left()>1500);
+  const ask=fact=>{
+    check();
+    r.fact=fact;
+    const answer=think(fact);
+    check();
+    need(answer.stage==='decided' && decisions.includes(answer.action));
+    r.calls++; r.ms=answer.ms;
+    r.decision=answer.action;
+    return r.decision;
+  };
+  r.rounds++;
+  let reason='model';
+  try {
+    check();
+    const app=device.apps.find(a=>a.game===id);
+    if (!app?.playInstalled || app.version!==versions[id]) return finish('unavailable','unsupported');
+    if (post && Date.now()-Date.parse(r.at)<65000) return clean(r);
+    if (!post && ask('observe')!=='observe') return finish('mismatch','model');
+    reason='foreground';
+    const visible=await phone.visibleGame();
+    check();
+    if (visible!==id) {
+      if (post) return finish('review','foreground');
+      if (left()<86000 || !await phone.launch(target)) return finish('technical','idle');
+      await wait(68500);
+    }
+    check();
+    if (await phone.launchState(target)!=='target') return finish('held','foreground');
+    const a=await read(id);
+    need(a.game===id && a.stage==='screen' && a.proof && a.summary?.layouts?.length===2);
+    check();
+    const fact=a.summary.kind;
+    need(facts.includes(fact) && fact!=='observe');
+    const why=describe(a.summary);
+    const unchanged=r.proof===a.proof;
+    if (post) {
+      const changed=!unchanged && r.fact!==fact;
+      if (changed && r.outcome==='submitted') r.confirmed++;
+      r.fact=fact;
+      record(id,a.summary);
+      return finish(changed?'changed':'unchanged',changed?why:'same-screen');
+    }
+    reason='model';
+    const proposal=ask(fact);
+    record(id,a.summary);
+    if (['unknown','blocked'].includes(fact)) return finish('guard',why);
+    if (fact==='loading') return finish('waiting','loading');
+    if (why!==({terms:'consent','google-login':'login',story:'none',merge:'none'})[fact])
+      return finish('guard',why);
+    if (proposal!==fact || !actions.includes(fact)) return finish('mismatch','model');
+    if (!onBudget(r)) return finish('budget','review');
+    if (unchanged) return finish('held','same-screen');
+    if (left()<16000) return finish('technical','idle');
+    reason='foreground';
+    await wait(650);
+    const b=await read(id);
+    check();
+    if (b.game!==id || b.stage!=='screen' || b.summary?.kind!==fact || a.proof!==b.proof ||
+        JSON.stringify(a.summary.box)!==JSON.stringify(b.summary.box)) return finish('held','ambiguous');
+    const sent=await phone.executeProposal(target,{decision:proposal,kind:fact,box:b.summary.box,
+      first:a.proof,second:b.proof},()=>{
+      check();
+      need(Date.now()-Date.parse(device.at)<105000 && Date.now()>=Date.parse(device.at));
+      r.proof=a.proof;
+      reserve(r);
+    });
+    need(sent===true && r.outcome==='pending');
+    r.submitted++;
+    return finish('submitted');
+  } catch {
+    if(r.outcome==='pending') return finish('review','review');
+    if(post) return finish('review','foreground');
+    return finish('technical',reason);
+  }
+}

@@ -2,6 +2,7 @@
 // Google Play installations and rotation. No gameplay, model, or messages.
 import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
+import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -192,7 +193,10 @@ export function summary() {
   const rows=recent();
   data.retained=rows.length;
   data.plan=plan(rows);
-  if (enabled()) {data.focus=focusStatus();data.entry=consentStatus();data.model=modelHost();}
+  if (enabled()) {
+    data.focus=focusStatus();data.entry=consentStatus();data.model=modelHost();
+    data.pilot=pilotStatus(data.focus);
+  }
   if (stat(inventoryFile)) {
     try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
     catch { data.device={unavailable:true}; }
@@ -302,19 +306,19 @@ async function watchFour(env) {
   catch {return {stage:'busy'};}
   try {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
-    // Provisioning release. Remain separate from the device adapter.
-    if (focusStatus()?.state?.stage==='manual-review') {
-      const op=stat('observer/model-v1/policy.gguf')?'bench':'install';
-      const script=fileURLToPath(new URL('./edge_model.py',import.meta.url));
-      const result=JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',script,op],{
-        timeout:99000,maxBuffer:4096,stdio:['ignore','pipe','ignore'],
-        env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C.UTF-8'}}));
-      return {localModel:result,executed:0};
-    }
+    const pilot=enabledFor(focusStatus());
+    if (pilot && !scheduled()) return {pilot:pilotStatus(focusStatus()),executed:0};
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
     const grant=focusStatus();
+    if (pilot) {
+      const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
+      need(valid());
+      const result=await cycle({device,phone,active:valid,wait,left:remaining,
+        read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
+      return {pilot:result,executed:Number(result.outcome==='submitted')};
+    }
     if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {
       const review=await entryStudy({device,phone,active:()=>active()&&focusStatus()?.since===grant.since,
         inspect:inspectEntry});

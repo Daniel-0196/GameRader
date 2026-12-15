@@ -6,6 +6,8 @@ import sys
 import cv2 as cv
 import numpy as np
 import confirm_shape
+from agent_candidates import candidates
+from merge_cue import candidate as merge_candidate
 
 LABELS = ('accept','agree','consent','confirm','continue','ok','start','next','cancel','skip','decline','login','allow','play','sign','tap','download')
 FLAGS = {
@@ -62,9 +64,17 @@ def parse(tsv,scale=1,offset=(0,0)):
         items.append([key,*box,confidence,len(others)])
     standard=bool(re.fullmatch(r'[\W_]*terms of use[\W_]+(?:and )?privacy notice[\W_]*(?:agree[\W_]*)?',content))
     docs=all(re.search(r'\b'+w+r'\b',content) for w in ['terms','use','privacy','notice'])
-    extra=bool(re.search('[a-z0-9]{2,}',re.sub(r'\bagree\b','',content)))
+    extra=bool(re.search('[a-z0-9]{2,}',re.sub(r'\b(?:agree|accept)\b','',content)))
+    google=bool(re.fullmatch(r'sign in with google[.!]?',content))
+    story=bool(re.fullmatch(r'(?:tap|touch)(?: the screen| anywhere)? to continue[.!]?',content))
+    merge='none'
+    if re.fullmatch(r'merge (?:(?:the|these) )?(?:two )?(?:same|identical|matching) (?:items|objects)[.!]?',content):
+        merge='same'
+    if re.fullmatch(r'drag (?:one|this|the) item onto the other (?:identical |matching )?item(?: to merge)?[.!]?',content):
+        merge='drag'
+    spend=bool(re.search(r'[$€¥£]|\b(?:costs?|spend\w*|rewards?|coins?|price|free trial|ads?|refill|stamina|energy|diamonds?|gems?|watch|remaining|minutes?|buy|claim|pay|tickets?)\b|\d+:\d+',content))
     return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard,
-            'documents':docs,'extra':extra}
+            'documents':docs,'extra':extra,'exactGoogle':google,'exactStory':story,'spend':spend,'mergeCue':merge}
 
 def region(frame,mode,x,y,w,h,white=False):
     part=frame[y:y+h,x:x+w]
@@ -89,7 +99,14 @@ def examine(data):
             for white in (False,True):
                 r=region(frame,7,x+6,y+5,w-12,h-10,white)
                 detail.append([r['words'],r['labels'][:2],r['extra']])
-    return {'layouts':layouts,'buttons':boxes,'detail':detail}
+    summary={'layouts':layouts,'buttons':boxes,'detail':detail}
+    kind,box=candidates(summary)
+    summary.update({'kind':kind,'box':box})
+    if kind=='unknown' and layouts[0]['mergeCue']!='none':
+        pair=merge_candidate(frame,summary)
+        if pair:
+            summary.update({'kind':'merge','box':pair})
+    return summary
 
 if __name__=='__main__':
     try:

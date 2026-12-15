@@ -295,6 +295,42 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    async executeProposal(game,{decision,kind,box,first,second},reserve) {
+      return guarded(async()=>{
+        const pkg=target(game);
+        ensure(['foodstars','gossip','tasty'].includes(game.id) && decision===kind &&
+          ['terms','google-login','story','merge'].includes(kind) && typeof reserve==='function' &&
+          typeof first==='string' && /^[a-f0-9]{64}$/.test(first) && first===second &&
+          Array.isArray(box) && box.length===4 && box.every(Number.isSafeInteger) && remaining()>8000);
+        const [x,y,w,h]=box;
+        let gesture;
+        if(kind==='merge') {
+          ensure([x,w].every(n=>n>=64 && n<=656) && [y,h].every(n=>n>=240 && n<=1170) &&
+            (Math.abs(x-w)<=3 || Math.abs(y-h)<=3) && Math.hypot(x-w,y-h)>=72 && Math.hypot(x-w,y-h)<=420);
+          gesture=['swipe',String(x),String(y),String(w),String(h),'410'];
+        } else {
+          ensure(x>=6 && x+w<=714 && y>=480 && y+h<=1220 && w>=90 && w<=620 && h>=12 && h<=184);
+          if (kind!=='story') ensure(w>=145 && h>=48);
+          gesture=['tap',String(x+Math.floor(w/2)),String(y+Math.floor(h/2))];
+        }
+        ensure(await focused()===pkg);
+        const image=await adb(['exec-out','screencap','-p'],true);
+        const start=performance.now();
+        try {
+          checkPng(image);
+          ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280 &&
+            createHash('sha256').update(image).digest('hex')===second);
+        } finally {image.fill(0);}
+        ensure(await focused()===pkg);
+        await checkRoute();
+        ensure(performance.now()-start<1200);
+        reserve();
+        allowed();
+        ensure(performance.now()-start<1200);
+        const result=await run('/usr/bin/adb',['-s',serial,'shell','input',...gesture],256,5000);
+        return result.length===0;
+      });
+    },
     // Look only at the foreground owner. No layout, image, or application
     // name is returned from system, login or unrecognised windows.
     async launchState(game) {

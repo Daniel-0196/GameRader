@@ -507,3 +507,19 @@ test('exact transparent Play screen requires both handlers and still stops at pa
   assert.equal(reserves,0);
   assert.ok(!f.calls.some(c=>c.kind==='tap'));
 });
+
+test('pilot gates the final frame, decision type, coordinates, and pre-input reservation',async()=>{
+  const g=phoneGames.find(g=>g.id==='gossip');
+  const pic=fixture(720,1280), first=createHash('sha256').update(pic).digest('hex');
+  const opts={...listingPage,focus:focus.replace(game.pkg,g.pkg),capture:pic,tap:''};
+  const valid={first,second:first,kind:'story',decision:'story',box:[90,600,360,50]};
+  for(const patch of [{kind:'terms'},{box:[0,0,720,1280]},{second:'c'.repeat(64)},{kind:'buy',decision:'buy'},{}]){
+    const f=setup(opts);
+    await assert.rejects(f.adapter.executeProposal(g,{...valid,...patch},()=>{throw Error();}));
+    assert.ok(!f.calls.some(c=>c.kind==='tap'));
+  }
+  const f=setup(opts);let n=0;
+  assert.equal(await f.adapter.executeProposal(g,valid,()=>{n++;}),true);
+  assert.equal(n,1);
+  assert.deepEqual(f.calls.find(c=>c.kind==='tap').args.slice(-4),['input','tap','270','625']);
+});

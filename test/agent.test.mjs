@@ -581,3 +581,67 @@ test('a single manual terms submission never grants ongoing input', t=>{
   assert.deepEqual(summary().entry,[{game:'foodstars',terms:'submitted'}]);
   assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
 });
+
+import {cycle,nextTitle,onBudget,scheduled,enabledFor} from '../ops/pilot.mjs';
+const runPilot=(patch={})=>{
+  const phone={visibleGame:async()=>'gossip',launchState:async()=>'target',
+    executeProposal:async(g,p,reserve)=>{reserve();return true;}};
+  const device=cohort(4);
+  device.apps[0].version='4.14.0'; device.apps[1].version='70.0.0';device.apps[3].version='1.60.0';
+  return cycle({device,phone,active:()=>true,wait:async()=>{},left:()=>100000,
+    think:k=>({stage:'decided',action:k,ms:55}),read:async id=>({game:id,stage:'screen',proof:'a'.repeat(64),
+      summary:{kind:'story',box:[210,821,180,31],layouts:[{flags:['play']},{flags:['play']}]}}),
+    ...patch});
+};
+test('a model decision alone is insufficient for pilot input',async t=>{
+  folder(t);enroll(cfg);activate();
+  assert.equal(scheduled(),false);
+  assert.equal(enabledFor(focusStatus()),false);
+  const result=await runPilot({think:k=>({stage:'decided',action:k==='observe'?k:'terms',ms:101})});
+  assert.equal(result.outcome,'mismatch');
+  assert.equal(result.used,0);
+  assert.equal(result.submitted,0);
+  assert.equal(nextTitle([result,{game:'tasty',at:new Date(0).toISOString()}]).game,'tasty');
+});
+test('a prior consent reservation cannot be replayed and each game has a separate 20-step budget',t=>{
+  folder(t);enroll(cfg);
+  writeFileSync('observer/entry-foodstars-terms.reserved','done');
+  assert.equal(onBudget({game:'foodstars',fact:'terms'}),false);
+  assert.equal(onBudget({game:'gossip',fact:'terms'}),true);
+  for (const fact of ['story','merge']) {
+    assert.equal(onBudget({game:'gossip',fact,used:20}),false);
+    assert.equal(onBudget({game:'tasty',fact,used:19}),true);
+  }
+});
+test('server pilot writes a reservation before input and does not replay a lost receipt',async t=>{
+  folder(t);enroll(cfg);
+  const phone={visibleGame:async()=>'gossip',launchState:async()=>'target',executeProposal:async(g,p,reserve)=>{
+    reserve();throw Error('lost');
+  }};
+  const row=await runPilot({phone});
+  assert.equal(row.used,1);
+  assert.equal(row.submitted,0);
+  assert.equal(row.outcome,'review');
+  assert.ok(readdirSync('observer').includes('pilot-gossip-1.reserved'));
+});
+test('two identical observations and an agreeing model produce a bounded submitted receipt',async t=>{
+  folder(t);enroll(cfg);
+  const row=await runPilot();
+  assert.deepEqual([row.used,row.submitted,row.confirmed,row.calls],[1,1,0,2]);
+  assert.equal(row.outcome,'submitted');
+  assert.equal(JSON.stringify(row).includes('a'.repeat(64)),false);
+  assert.equal((await runPilot()).submitted,1);
+});
+test('a payment warning prevents the story action even if a model proposes it',async t=>{
+  folder(t);enroll(cfg);
+  const row=await runPilot({read:async game=>({game,proof:'b'.repeat(64),stage:'screen',
+    summary:{kind:'story',layouts:[{flags:['purchase']},{flags:['play']}]}})});
+  assert.equal(row.outcome,'guard');assert.equal(row.used,0);
+});
+test('the second classification cannot shift the action target',async t=>{
+  folder(t);enroll(cfg);
+  let i=0;
+  const row=await runPilot({read:async game=>({game,proof:'b'.repeat(64),stage:'screen',
+    summary:{kind:'story',box:[230,900+i++,90,25],layouts:[{flags:['play']},{flags:['play']}]}})});
+  assert.equal(row.outcome,'held');assert.equal(row.used,0);
+});
