@@ -208,7 +208,27 @@ def separate_number(frame, layouts, box, scan, read):
         return
     value,_,area=numbers[0]
     x,y,w,h=area
+    if not (0<=x<x+w<=720 and 0<=y<y+h<=1280):
+        return
     if not (0<x<x+w<720 and 0<y<y+h<1280 and w<=270 and h<=170):
+        # A clipped OCR region is not a reliable line crop. Assess the
+        # actual image at two page layouts without releasing the hold.
+        part=frame[max(0,y-16):y+h+16,max(0,x-38):x+w+38]
+        gray=cv.cvtColor(part,cv.COLOR_BGR2GRAY)
+        scale=min(2,960/max(gray.shape))
+        gray=cv.resize(gray,None,fx=scale,fy=scale,interpolation=cv.INTER_CUBIC)
+        ok=number=guard=0
+        for mode in (11,6):
+            info,items=read(cv.imencode('.png',gray)[1].tobytes(),mode)
+            text=' '.join(item[0] for item in items)
+            ok+=int(any(c>=55 for t,c,b in items))
+            number+=int(bool(re.search(r'[0-9]',text)))
+            guard+=int(bool(set(info['tags'])-{'play'}) or bool(re.search(UNITS,text)) or
+                       any(re.search(pattern,text) for pattern in MONEY+EXCLUDE))
+        scan.extend([int(x==0 or x+w==720),int(y==0 or y+h==1280),int(w>270),int(h>170),
+                     int(overlaps(area,box,80,40)),int(bool(re.search('[a-z]',value))),
+                     int(bool(re.search(r'[0-9]{2}|[0-9][.,]|[.,][0-9]',value))),
+                     ok,number,guard])
         return
     # Inspect the other OCR token on its own baseline. An independently
     # legible number, unit, sensitive word or price is still a hard stop.
@@ -377,7 +397,7 @@ if __name__ == '__main__':
             result = inspect(sys.stdin.buffer, lambda f, raw: document(f, raw, reasons=reasons))
         else:
             result = inspect(sys.stdin.buffer, lambda f, raw: identify(f, raw, reasons=reasons, scan=scan))
-        if len(scan) in (8,19,20,24) and result['stage']=='price':
+        if len(scan) in (8,19,20,24,29) and result['stage']=='price':
             result['scan']=scan
         if reasons and result['stage'] != 'matched':
             result['note'] = reasons[0]

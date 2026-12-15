@@ -375,7 +375,9 @@ function reading(g) {
     ]).get(raw.introNote):null;
     if(g.id==='foodstars' && raw.intro==='price' && raw.introNote==='charge-unit' &&
        Array.isArray(raw.unit) && raw.unit[0]===1 && raw.unit[3]===0 && raw.unit[4]===1)
-      return ['开始页待核实',raw.unit[10]>0?'疑似币种符号和数字位置接近，未点 Play。':
+      return ['开始页待核实',[20,29].includes(raw.unit.length)?
+        '数字所在区域不完整，无法排除消耗。已跳过 Play，继续观察其他游戏。':
+        raw.unit[10]>0?'疑似币种符号和数字位置接近，未点 Play。':
         raw.unit[10]===0?'疑似币种符号与附近数字未形成明确金额，继续核实。未点 Play。':
         '按钮外疑似币种符号，附近有数字，未点 Play。'];
     if(why && ['foodstars','gossip'].includes(g.id))

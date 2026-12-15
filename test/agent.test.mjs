@@ -1280,3 +1280,14 @@ for(const option of ['visible','returned','guard','moved','changing','dark','no-
     assert.equal(onBudget({game:'gossip',fact:'terms'}),false);
   });
 }
+
+test('a prior incomplete amount crop gives the next turn back to the ongoing tutorial',t=>{
+  foodTitle(t);
+  const f=JSON.parse(readFileSync('observer/pilot-foodstars.json'));
+  const when=Date.parse(f.at)+88000;
+  const row={...f,intro:'price',introNote:'charge-unit',
+    unit:[1,67,1,0,1,2,0,0,0,1,0,79,0,1,1,0,1,0,0,0]};
+  const tutorial={game:'tasty',at:new Date(when-40000).toISOString(),outcome:'guard',fact:'unknown',reason:'unknown'};
+  assert.equal(nextTitle([row,tutorial],when).game,'tasty');
+  assert.equal(nextTitle([row,tutorial],when+92*60000).game,'foodstars');
+});

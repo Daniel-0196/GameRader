@@ -235,3 +235,17 @@ class BackgroundDigits(unittest.TestCase):
                         lambda layouts:layouts[1][1].append(('₱',1,[23,182,75,18])),
                         lambda layouts:layouts[1][1].append(('buy',98,[133,667,110,32]))]:
             self.assertNotEqual(self.probe(change=replace)[0],'matched')
+
+class ClippedNumber(unittest.TestCase):
+    def test_incomplete_or_oversized_regions_never_release_play(self):
+        for area in ([0,210,105,33],[16,209,318,30],[36,215,73,190]):
+            p,b,layouts=prompt()
+            layouts[0][1].extend([('¢',67,[20,182,75,18]),('ab3r',79,area)])
+            frame=np.zeros((1280,720,3),np.uint8)
+            def read(*_):
+                return {'tags':[]},[('illustration',77,[9,9,25,12])]
+            scan=intro.scan_unit(frame,layouts,b,read,context=True)
+            self.assertIsNone(intro.separate_number(frame,layouts,b,scan,read))
+            self.assertEqual(len(scan),29)
+            self.assertEqual(scan[26:],[2,0,0])
+            self.assertEqual(intro.qualify(p,b,layouts),'price')
