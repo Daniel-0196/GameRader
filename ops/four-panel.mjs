@@ -435,7 +435,7 @@ function visionPanel(){
     list.limit!==3 || !list.trials.length || list.trials.length>3 || list.unavailable)return '';
   const reasons={
     samples:'没有取得三张连续的引导画面。',mask:'脱敏检查未通过，没有把这一组图片交给模型。',
-    obscured:'目标物品被遮挡，本轮没有调用视觉模型。',focus:'前台游戏发生变化。',timing:'可用时间不足。',pending:'正在等候返回结果。',request:'未收到可核验的模型回执。'
+    obscured:'同一次手势中没有凑齐三张能看清物品的画面，本轮没有调用视觉模型。',focus:'前台游戏发生变化。',timing:'可用时间不足。',pending:'正在等候返回结果。',request:'未收到可核验的模型回执。'
   };
   const desc={matched:'与引导一致',reversed:'起点和终点相反',different:'选中了其他格子',
     'off-grid':'落点不明确',wait:'需要更多画面',abstained:'建议暂不操作',invalid:'回答不符合约定'};
@@ -447,9 +447,14 @@ function visionPanel(){
     if(!utc(item?.traceAt) || !utc(item?.at) || item.at<item.traceAt || seen.has(item.traceAt))return '';
     seen.add(item.traceAt);
     const time=fmt(utc(item.at));
+    const scan=item.sampling;
+    const coverage=scan && [1,2].includes(scan.sweeps) && Number.isSafeInteger(scan.examined) &&
+      scan.examined>0 && scan.examined<=scan.sweeps*15 && Number.isSafeInteger(scan.clear) &&
+      scan.clear>=0 && scan.clear<=Math.min(scan.sweeps*3,scan.examined)?
+      '<small>本地检查 '+scan.examined+' 帧，'+scan.clear+' 帧能看清两个物品。</small>':'';
     if(item.stage!=='complete'){
       if(!Object.hasOwn(reasons,item.stage))return '';
-      rows.push('<li><time>'+time+'</time><strong>本轮未评分</strong><span>'+reasons[item.stage]+'</span></li>');
+      rows.push('<li><time>'+time+'</time><strong>本轮未评分</strong><span>'+reasons[item.stage]+coverage+'</span></li>');
       continue;
     }
     try {
@@ -467,7 +472,7 @@ function visionPanel(){
         ' · '+trial.control.ms+' 毫秒</small>':'';
       rows.push('<li><time>'+time+'</time><strong>'+desc[trial.verdict]+'</strong><span>'+guess+
         (trial.verdict==='matched'?'':actual)+'<small>'+trial.frames+' 帧 · '+trial.votes+' 次同向手势 · 模型用时 '+
-        (trial.ms/1000).toFixed(2)+' 秒 · 账本记入 '+(trial.feeMicros/1000000).toFixed(2)+' 元</small>'+control+'</span></li>');
+        (trial.ms/1000).toFixed(2)+' 秒 · 账本记入 '+(trial.feeMicros/1000000).toFixed(2)+' 元</small>'+control+coverage+'</span></li>');
     } catch {return '';}
   }
   return '<section class="list log vision"><h2>Tasty Travels · 视觉模型判断</h2><p>Qwen3-VL-Plus 根据三张脱敏画面判断拖动方向。服务器用同一段实机录屏核对，没有按这个建议操作手机。</p><ol>'+

@@ -43,6 +43,18 @@ export function rememberMotion(trial,pixels,device,capturedAt) {
   need(supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt);
   save({game,at,capturedAt,source:'motion'},pixels);
 }
+function glimpseReceipt(row,at){
+  const {examined,clear,sweeps}=row?.sampling??{};
+  return row?.stage==='obscured' && row.traceAt===at && within(at,row.at) &&
+    [1,2].includes(sweeps) && Number.isSafeInteger(examined) && examined>=sweeps*3 && examined<=sweeps*15 &&
+    Number.isSafeInteger(clear) && clear>=1 && clear<=sweeps*2;
+}
+export function rememberGlimpse(ref,trial,pixels,device,capturedAt) {
+  const {game,traceAt:at,studyAt}=ref;
+  need(game==='tasty' && supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt &&
+    glimpseReceipt(trial,at));
+  save({game,at,capturedAt,source:'glimpse'},pixels);
+}
 function clock(row){
   const timer=cleanCountdown(row?.countdown);
   return timer && Array.isArray(row.features) && row.features.includes('timer') &&
@@ -73,15 +85,17 @@ function matches(data,shot) {
   const {stage,last,review}=data.advisor??{};
   if(data.pilot?.enabled!==true || data.pilot.mode!=='autonomous' || !supported(data.device,shot.game) ||
      !iso(shot.at))return false;
-  if(shot.source==='motion'){
+  if(shot.source==='motion' || shot.source==='glimpse'){
     const v=data.visualReview,ref=referenceFor(data.boardStudy,data.handTrace);
     if(!within(shot.capturedAt,shot.at) || shot.game!==ref.game || shot.at!==ref.traceAt ||
         shot.capturedAt<ref.studyAt || v?.mode!=='shadow' || v.limit!==3 || !Array.isArray(v.trials) ||
         v.trials.length>3 || v.unavailable || stage!=='ready' || last?.scene!=='board' || last.game!==shot.game ||
         last.at!==ref.sourceAt || review?.stage!=='success' || review.game!==shot.game || !iso(review.at) ||
         review.at<ref.sourceAt || Date.parse(review.at)-Date.parse(ref.sourceAt)>=2500)return false;
-    const rows=v.trials.filter(t=>t?.stage==='complete' && t.traceAt===shot.at);
+    const rows=v.trials.filter(t=>t?.traceAt===shot.at);
     if(rows.length!==1)return false;
+    if(shot.source==='glimpse')return glimpseReceipt(rows[0],shot.at);
+    if(rows[0].stage!=='complete')return false;
     const evidence=checkedTrial(rows[0]);
     return ref.studyAt===evidence.studyAt && ref.sourceAt===evidence.sourceAt &&
       ref.frames===evidence.frames && ref.votes===evidence.votes &&
@@ -127,7 +141,7 @@ export function privateBoard(data) {
     const packed=verify(item.sub);
     try {return {game:item.game,at:item.at,sub:packed.toString('base64'),
       ...(item.capturedAt?{capturedAt:item.capturedAt}:{}),
-      ...(item.source==='motion'?{source:'motion'}:{}),
+      ...(['motion','glimpse'].includes(item.source)?{source:item.source}:{}),
       ...(item.source==='clock'?{source:'clock',countdown:cleanCountdown(item.countdown)}:{})};}
     finally {packed.fill(0);}
   } catch {return undefined;}

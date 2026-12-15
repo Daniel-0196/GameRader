@@ -10,6 +10,17 @@ import {privateBoard,panelPhoto} from '../ops/panel-crop.mjs';
 import {initBudget,budgetStatus} from '../budget.mjs';
 
 const file='observer/vision-merge.v1';
+function frames(sweeps){
+  const parts=[Buffer.from('GRF2'),Buffer.from([sweeps.length])];
+  for(const phases of sweeps)for(const phase of phases){
+    parts.push(Buffer.from([phase.length]));
+    for(const value of phase){
+      const header=Buffer.alloc(6);header.writeUInt16BE(value);header.writeUInt32BE(64,2);
+      parts.push(header,Buffer.alloc(64,value));
+    }
+  }
+  return Buffer.concat(parts);
+}
 function setup(t){
   const cwd=process.cwd(),dir=mkdtempSync(join(tmpdir(),'gr-visual-'));
   t.after(()=>{process.chdir(cwd);rmSync(dir,{recursive:true,force:true});});
@@ -35,7 +46,7 @@ function setup(t){
       launchState:async()=>'target',tutorialMotion:async()=>Buffer.from(video),capture:async()=>{
         const b=Buffer.alloc(44,2);b.writeUInt32BE(720,16);b.writeUInt32BE(1280,20);shots.push(b);return b;
       }}};
-  const raw=Buffer.concat([5,6,7].flatMap(x=>[Buffer.from([0,0,0,64]),Buffer.alloc(64,x)]));
+  const raw=frames([[[5],[6],[7]]]);
   const previews=[],calls=[];
   const opts={extract:clip=>{assert.deepEqual(clip,video);return raw;},mask:f=>{
     const small=Buffer.alloc(40,f[0]+10),pixels=Buffer.alloc(432*456*3,68);
@@ -182,3 +193,78 @@ test('unavailable tracker cannot manufacture a pair or drop a visual result',asy
   assert.equal(row.control,undefined);
   assert.equal(calls.length,1);
 });
+
+function blockedByMask(mask,blocked){
+  return f=>{
+    const out=mask(f);
+    if(blocked.includes(f[0]))out.pixels.fill(0,3*432*144,3*432*220);
+    return out;
+  };
+}
+test('a clean nearby frame can replace a tile covered by OCR but keeps the same sweep and one reservation',async t=>{
+  const {ctx,job,opts,calls,vault,previews}=setup(t);
+  const input=frames([[[4,5],[6,7],[8,9]]]);
+  await reviewGesture(ctx,job,{...opts,extract:()=>input,mask:blockedByMask(opts.mask,[4,6,8])});
+  assert.deepEqual(calls.map(r=>r.images),[[15,17,19]]);
+  assert.equal(budgetStatus(vault).requests,1);
+  assert.deepEqual(visualStatus().trials[0].sampling,{sweeps:1,examined:6,clear:3});
+  assert.ok([input,...previews].every(b=>!b.some(Boolean)));
+});
+test('never join clear phases from separate sweeps, keep only a checked still and no model charge',async t=>{
+  const {ctx,job,opts,calls,vault,previews}=setup(t);
+  const input=frames([[[20],[22],[24]],[[4],[6],[8]]]);
+  const capturedAt=new Date(Date.now()-900).toISOString();
+  await reviewGesture(ctx,{...job,capturedAt},{...opts,extract:()=>input,mask:blockedByMask(opts.mask,[4,24])});
+  const v=visualStatus();
+  assert.deepEqual(v.trials[0].sampling,{sweeps:2,examined:6,clear:4});
+  assert.equal(v.trials[0].stage,'obscured');
+  assert.equal(budgetStatus(vault).requests,0);
+  assert.equal(calls.length,0);
+  const context={...ctx,boardStudy:job.study,handTrace:job.trace,visualReview:v};
+  const photo=privateBoard(context);
+  assert.equal(photo.source,'glimpse');
+  assert.equal(photo.at,job.trace.at);
+  assert.equal(panelPhoto({...context,privateBoard:photo},'tasty').at,capturedAt);
+  assert.equal(panelPhoto({...context,privateBoard:{...photo,source:'motion'}},'tasty'),null);
+  for(const patch of [{stage:'mask'},{sampling:{sweeps:2,clear:0,examined:16}},{sampling:undefined},
+      {stage:'complete'},{traceAt:job.study.at}]) {
+    const visualReview={...v,trials:[{...v.trials[0],...patch}]};
+    assert.equal(privateBoard({...context,visualReview}),undefined);
+    assert.equal(panelPhoto({...context,visualReview,privateBoard:photo},'tasty'),null);
+  }
+  assert.ok([input,...previews].every(b=>!b.some(Boolean)));
+});
+test('a fresh second complete sweep earns a single call even if the earlier one was obstructed',async t=>{
+  const {ctx,job,opts,calls}=setup(t);
+  const input=frames([[[2],[3],[4]],[[20],[22],[24]]]);
+  await reviewGesture(ctx,job,{...opts,extract:()=>input,mask:blockedByMask(opts.mask,[3])});
+  assert.deepEqual(calls.map(r=>r.images),[[30,32,34]]);
+  assert.deepEqual(visualStatus().trials[0].sampling,{sweeps:2,examined:6,clear:5});
+});
+test('a privacy failure stops all fallback, even after two visible images',async t=>{
+  const {ctx,job,opts,calls,previews}=setup(t);
+  const input=frames([[[2],[3],[4,5]],[[20],[22],[24]]]);
+  const capturedAt=new Date(Date.now()-900).toISOString();
+  const touched=[];
+  await reviewGesture(ctx,{...job,capturedAt},{...opts,extract:()=>input,mask:f=>{
+    touched.push(f[0]);if(f[0]===4)throw Error('PRIVATE');return opts.mask(f);
+  }});
+  assert.deepEqual(touched,[2,3,4]);
+  assert.equal(visualStatus().trials[0].stage,'mask');
+  assert.deepEqual(readdirSync('observer'),['vision-merge.v1']);
+  assert.equal(calls.length,0);
+  assert.ok([input,...previews].every(b=>!b.some(Boolean)));
+});
+for(const [kind,data] of Object.entries({
+  duplicate:[[[2],[3],[3]]],mixed:[[[5],[6],[10]],[[7],[9],[12]]],
+  outside:[[[1],[2],[99]]],wrongOrder:[[[4,7],[5],[8]]],missing:[[[4],[],[8]]]
+})){
+  test('malformed or misordered stream dropped before masking '+kind,async t=>{
+    const {ctx,job,opts,calls,previews}=setup(t);
+    const input=frames(data);
+    await reviewGesture(ctx,job,{...opts,extract:()=>input});
+    assert.equal(visualStatus().trials[0].stage,'samples');
+    assert.equal(previews.length+calls.length,0);
+    assert.ok(!input.some(Boolean));
+  });
+}

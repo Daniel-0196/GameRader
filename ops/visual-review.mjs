@@ -7,7 +7,7 @@ import {closeSync,constants,fstatSync,lstatSync,openSync,readFileSync,renameSync
 import {fileURLToPath} from 'node:url';
 import {assessVisual,maskedForVision} from './hk-advisor.mjs';
 import {qualifiedBoard,title} from './board-study.mjs';
-import {rememberMotion} from './panel-crop.mjs';
+import {rememberMotion,rememberGlimpse} from './panel-crop.mjs';
 import {version,checkedTrial,decodeProposal,evaluate,referenceFor} from './visual-decision.mjs';
 
 const limit=3;
@@ -18,8 +18,16 @@ const secure=s=>s.uid===process.getuid() && !(s.mode&0o077);
 const stages=['samples','mask','obscured','timing','focus','pending','request','complete'];
 function clean(row){
   fail(stages.includes(row?.stage) && iso(row.traceAt) && iso(row.at) && row.at>=row.traceAt);
-  if(row.stage==='complete')return {stage:'complete',...checkedTrial(row)};
-  return {stage:row.stage,traceAt:row.traceAt,at:row.at};
+  const base=row.stage==='complete'?{stage:'complete',...checkedTrial(row)}:
+    {stage:row.stage,traceAt:row.traceAt,at:row.at};
+  if(row.sampling!==undefined) {
+    const {sweeps,examined,clear}=row.sampling;
+    fail([1,2].includes(sweeps) && Number.isSafeInteger(examined) && examined>=0 && examined<=sweeps*15 &&
+      Number.isSafeInteger(clear) && clear>=0 && clear<=Math.min(sweeps*3,examined) &&
+      (row.stage!=='complete' || clear>=3) && (row.stage!=='obscured' || clear<=2*sweeps));
+    base.sampling={sweeps,examined,clear};
+  }
+  return base;
 }
 function read() {
   const dir=lstatSync('observer');
@@ -90,17 +98,35 @@ function compareThumbnails(images,python,ref,track) {
   } catch { /* No fallback prediction, no extra provider calls. */ }
   finally {for(const item of isolated)item.fill(0);}
 }
-function split(b) {
-  fail(Buffer.isBuffer(b));
-  let off=0;
-  const rows=[];
-  for(let i=0;i<3;i++){
-    const size=b.readUInt32BE(off);off+=4;
-    fail(size>=24 && size<=6*1024*1024 && off+size<=b.length);
-    rows.push(b.subarray(off,off+size));off+=size;
+function split(b,frames) {
+  fail(Buffer.isBuffer(b) && b.length<=18*1024*1024 && b.toString('ascii',0,4)==='GRF2');
+  const sweeps=b.readUInt8(4),seen=new Set(),windows=[];
+  let off=5;
+  fail([1,2].includes(sweeps));
+  for(let j=0;j<sweeps;j++){
+    const phases=[];
+    let prior=-1;
+    for(let k=0;k<3;k++){
+      const n=b.readUInt8(off++),choices=[];
+      fail(n>=1 && n<=5);
+      for(let t=0;t<n;t++){
+        const i=b.readUInt16BE(off),size=b.readUInt32BE(off+2);off+=6;
+        fail(i>prior && i<frames && !seen.has(i) && size>=24 && size<=6*1024*1024 && off+size<=b.length);
+        seen.add(i);
+        choices.push({i,frame:b.subarray(off,off+size)});
+        off+=size;
+      }
+      prior=Math.max(...choices.map(x=>x.i));
+      phases.push(choices);
+    }
+    windows.push(phases);
   }
-  fail(off===b.length && !rows[0].equals(rows[1]) && !rows[1].equals(rows[2]) && !rows[0].equals(rows[2]));
-  return rows;
+  fail(off===b.length);
+  if(sweeps===2){
+    const bounds=windows.map(w=>w.flat().map(r=>r.i));
+    fail(Math.max(...bounds[0])<Math.min(...bounds[1]) || Math.max(...bounds[1])<Math.min(...bounds[0]));
+  }
+  return windows;
 }
 
 // Test visibility only on the already redacted pixels. Never remove a mask or
@@ -128,9 +154,9 @@ export function visiblePair(pixels,{grid,expected}){
 export async function reviewGesture(ctx,{study,trace,video,capturedAt},
     {extract=samples,mask=maskedForVision,infer=assessVisual,track=measureThumbnails}={}) {
   const {advisor,pilot,device,active,left,phone,python}=ctx;
-  const images=[],panels=[];
-  let raw,history,ref,stage;
-  const trial=()=>({stage,traceAt:ref.traceAt,at:new Date().toISOString()});
+  const buffers=[];
+  let raw,history,ref,stage,sampling;
+  const trial=()=>({stage,traceAt:ref.traceAt,at:new Date().toISOString(),...(sampling?{sampling}:{})});
   try {
     const prior=pilot?.games?.find(r=>r.game==='tasty');
     if(!active() || !qualifiedBoard({advisor,pilot,device}) || pilot.mode!=='autonomous' ||
@@ -147,20 +173,57 @@ export async function reviewGesture(ctx,{study,trace,video,capturedAt},
     fail(active() && await phone.foreground(title) && active());
     stage='samples';
     raw=extract(video,python);
-    const inputs=split(raw);
-    for(const frame of inputs){
-      stage='timing';
-      fail(active() && left()>17500);
-      stage='mask';
-      const {small,pixels}=mask(frame,python,left);
-      frame.fill(0);
-      if(Buffer.isBuffer(small))images.push(small);
-      if(Buffer.isBuffer(pixels))panels.push(pixels);
-      fail(Buffer.isBuffer(small) && Buffer.isBuffer(pixels));
-      stage='obscured';
-      fail(visiblePair(pixels,ref));
+    const sweeps=split(raw,ref.frames);
+    let accepted,latest;
+    sampling={sweeps:0,examined:0,clear:0};
+    for(const phases of sweeps) {
+      sampling.sweeps++;
+      const chosen=[];
+      for(const choices of phases) {
+        for(const {i,frame} of choices){
+          stage='timing';
+          fail(active() && left()>17500);
+          stage='mask';
+          sampling.examined++;
+          const {small,pixels}=mask(frame,python,left);
+          frame.fill(0);
+          if(Buffer.isBuffer(small))buffers.push(small);
+          if(Buffer.isBuffer(pixels))buffers.push(pixels);
+          fail(Buffer.isBuffer(small) && Buffer.isBuffer(pixels));
+          // Only an already scrubbed but unreadable tile allows a different
+          // frame. A privacy rejection drops the entire batch immediately.
+          if(!visiblePair(pixels,ref)) {
+            small.fill(0);pixels.fill(0);
+            continue;
+          }
+          sampling.clear++;
+          const candidate={i,small,pixels};
+          chosen.push(candidate);
+          if(!latest || latest.i<i)latest=candidate;
+          break;
+        }
+      }
+      if(chosen.length===3){
+        accepted=chosen;
+        break;
+      }
     }
     raw.fill(0);
+    stage='focus';
+    fail(active() && await phone.foreground(title) && active());
+    if(!accepted){
+      stage='obscured';
+      const row=trial();
+      write([...history,row]);
+      stage=null;
+      // A single clear, screened still is evidence for the private panel
+      // only. It does not demonstrate a direction or qualify for inference.
+      if(latest && capturedAt && active())rememberGlimpse(ref,row,latest.pixels,device,capturedAt);
+      return;
+    }
+    const images=accepted.map(p=>p.small);
+    stage='samples';
+    fail(images.every((a,i)=>images.slice(i+1).every(b=>!a.equals(b))));
     const control=active() && left()>17500?compareThumbnails(images,python,ref,track):undefined;
     stage='focus';
     fail(active() && await phone.foreground(title) && active());
@@ -173,13 +236,13 @@ export async function reviewGesture(ctx,{study,trace,video,capturedAt},
     const {grid,...evidence}=ref;
     const r=checkedTrial({schema:version,model:'qwen3-vl-plus',mode:'shadow',
       ...evidence,at:new Date().toISOString(),ms,feeMicros,...evaluate(ref,decision),control});
-    write([...history,{stage:'complete',...r}]);
+    write([...history,{stage:'complete',...r,sampling}]);
     stage=null;
-    if(active() && capturedAt)rememberMotion(r,panels.at(-1),device,capturedAt);
+    if(active() && capturedAt)rememberMotion(r,accepted.at(-1).pixels,device,capturedAt);
   } catch {
     if(history && ref && stage && stage!=='pending')try {write([...history,trial()]);}catch{}
   } finally {
     raw?.fill(0);
-    for(const image of [...images,...panels])image.fill(0);
+    for(const image of buffers)image.fill(0);
   }
 }
