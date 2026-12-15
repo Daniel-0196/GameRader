@@ -56,6 +56,12 @@ function clean(data) {
   if(data.contextCode!==undefined)out.contextCode=numbers([data.contextCode],[7])[0];
   if(data.visibility && data.stage==='decoration')out.visibility=visibilityResult(data.visibility);
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
+  if(data.warnings && data.stage==='decoration')out.warnings=warningTable(data.warnings);
+  if(data.background && data.stage==='decoration'){
+    const {at,stage,small,wide}=data.background;
+    need(['guard','measured','unavailable'].includes(stage) && new Date(at).toISOString()===at);
+    out.background={at,stage,small:warningTable(small),wide:warningTable(wide)};
+  }
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
     need(Number.isSafeInteger(total) && total>=0 && total<=999 && hits?.length===Math.min(total,12) &&
@@ -102,8 +108,8 @@ export function stillStatus() {
     return {at,traceAt,game,...clean(raw),...(raw.matchedAt?{matchedAt:raw.matchedAt}:{})};
   }catch{return null;}
 }
-function save(traceAt,data) {
-  const view={game:title.id,at:new Date().toISOString(),traceAt,...clean(data)};
+function save(traceAt,data,at=new Date().toISOString()) {
+  const view={game:title.id,at,traceAt,...clean(data)};
   if(data.stage==='ready')view.matchedAt=data.matchedAt??view.at;
   const tmp=file+'.'+randomUUID();
   writeFileSync(tmp,JSON.stringify(view),{mode:0o600,flag:'wx',flush:true});
@@ -460,6 +466,9 @@ export function finishStill(still) {
   }
 }
 
+function warningTable(list){
+  return table(list,[13,1,1,3,100],12);
+}
 function occlusion(raw) {
   const {stage}=raw;
   need(['guard','measured','unavailable'].includes(stage));
@@ -467,8 +476,11 @@ function occlusion(raw) {
 }
 export async function examineBlock(ctx,{analyze=inspect,diagnose=localDiagnosis,prior=stillStatus()}={}) {
   const {phone,active,wait,left,python}=ctx;
+  const extra=prior?.occlusion && prior.contextCode===7 && [3,7].includes(prior.layerHold) &&
+    !prior.background && !prior.readback && !prior.matchedAt &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial;
   if (!active() || left()<47000 || !qualifiedBoard(ctx) || !prior?.consensus ||
-      prior.game!=='tasty' || prior.stage!=='decoration' || prior.occlusion || !prior.pulse?.[4] ||
+      prior.game!=='tasty' || prior.stage!=='decoration' || (prior.occlusion && !extra) || !prior.pulse?.[4] ||
       Date.parse(prior.at)<Date.parse(ctx.pilot.updated) || Date.now()-Date.parse(prior.at)>20*60000)return;
   const chunks=[];
   let stream;
@@ -485,10 +497,17 @@ export async function examineBlock(ctx,{analyze=inspect,diagnose=localDiagnosis,
       if ((i===0 || i===5) && !checked(f,left,diagnose))throw Error();
     }
     stream=Buffer.concat(chunks);
-    const result=occlusion(analyze(stream,python,left,'explain'));
+    const raw=analyze(stream,python,left,'explain');
+    const result=occlusion(raw);
     need(active() && await phone.foreground(title) && active());
+    if(extra){
+      const background={at:new Date().toISOString(),stage:result.stage,small:raw.small??[],wide:raw.wide??[]};
+      return save(prior.traceAt,{...prior,background},prior.at);
+    }
     return save(prior.traceAt,{...prior,occlusion:result});
   } catch {
+    if(active() && extra)return save(prior.traceAt,{...prior,background:{at:new Date().toISOString(),
+      stage:'unavailable',small:[],wide:[]}},prior.at);
     if(active())return save(prior.traceAt,{...prior,occlusion:{stage:'unavailable',signals:[]}});
   } finally {
     for(const b of chunks)b.fill(0);

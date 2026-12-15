@@ -561,3 +561,18 @@ class WorkerStreamBoundary(unittest.TestCase):
                 self.assertEqual(len(frames),n)
                 self.assertEqual(movie,clip)
                 self.assertTrue(all(not f.any() for f in frames))
+
+class ReadCategories(unittest.TestCase):
+    def test_currency_and_privacy_categories_are_distinct_and_never_contain_text(self):
+        moving=np.zeros((150,120),bool)
+        moving[20,40]=True
+        samples=[(k,[11,3,86,109,122,11,20,'4:7']) for k in (0,0,2,5)]
+        samples+=[(2,[6,1,90,30,20,30,15,'$2.99']),
+                  (0,[6,4,72,30,20,30,15,'private@example.com'])]
+        self.assertEqual(still.warning_summary(samples,moving),[[1,0,1,1,90],[4,1,0,3,86],[7,0,1,1,72]])
+        self.assertEqual(still.risk_type('3.99'),2)
+        self.assertEqual(still.risk_type('3.0'),3)
+        self.assertEqual(still.risk_type('unpaid'),12)
+        self.assertEqual(still.risk_type('energy'),8)
+        self.assertEqual(still.risk_type('buy'),9)
+        self.assertNotIn('private',str(still.warning_summary(samples,moving)))

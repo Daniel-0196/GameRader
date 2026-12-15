@@ -331,6 +331,34 @@ def contextual_counter(frames,indices,moving,signals,original,anchors,read=readi
     return 0
 
 
+def risk_type(word):
+    # Fixed categories, not content. Explicit units and currency outrank
+    # ambiguous separators in a clipped ratio or timer.
+    for n,pattern in enumerate((
+            r'[$€£¥₹₩]|\b(?:usd|hkd|cny|eur|gbp)\b|元',
+            r'[0-9][.,][0-9]{2}',r'[0-9][.,][0-9]',r'[0-9]:[0-9]',
+            r'[+-][0-9]',r'%',r'@|\bid\b|account|login|privacy|consent|data|tracking',
+            r'coin|gem|energy|stamina|refill|diamond|ticket',
+            r'purchase|shop|checkout|pay|buy|price|billing|trial|spend|cost',
+            r'collect|claim|reward|offer|watch|\bads?\b',r'accept|confirm|agree|tap|send|order|choose',
+            r'id\b'),1):
+        if re.search(pattern,word,re.IGNORECASE):
+            return n
+    return 13
+
+
+def warning_summary(hits,moving):
+    grouped={}
+    for k,(mode,kind,conf,x,y,w,h,word) in hits:
+        if kind!=1 and not CONTROL.search(word):
+            continue
+        key=(risk_type(word),int(x+w==120),int(moving[y:y+h,x:x+w].any()))
+        seen=grouped.setdefault(key,[set(),0])
+        seen[0].add(k)
+        seen[1]=max(seen[1],conf)
+    return [[*key,len(seen),conf] for key,(seen,conf) in sorted(grouped.items())[:12]]
+
+
 def diagnose(stream):
     frames=[]
     try:
@@ -344,8 +372,19 @@ def diagnose(stream):
         moving=np.any(crops.min(axis=0)!=crops.max(axis=0),axis=2)
         crops.fill(0)
         signals=[]
-        stable_text(frames,[0,2,5],moving,reasons=signals)
-        return {'stage':'measured','signals':signals[:12]}
+        original=[]
+        wide=[]
+        indices=(0,2,5)
+        def gather(f,extra,raw):
+            k=next(i for i in indices if frames[i] is f)
+            for h in readings(f,extra,raw):
+                original.append((k,h))
+                yield h
+        stable_text(frames,indices,moving,read=gather,reasons=signals)
+        for k in indices:
+            wide.extend((k,h) for h in readings(frames[k],False,True,margin=60,scale=2))
+        return {'stage':'measured','signals':signals[:12],
+                'small':warning_summary(original,moving),'wide':warning_summary(wide,moving)}
     finally:
         for f in frames:
             f.fill(0)
@@ -597,6 +636,7 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
                     code=0
                 else:
                     report['layerHold']=layer
+                    report['warnings']=warning_summary(original,moving)
                     # Neither an explicit control nor a price on an uncut
                     # reading can be overruled by another magnification.
                     blocked=layer==7 or any((h[1]==1 or CONTROL.search(h[-1])) and

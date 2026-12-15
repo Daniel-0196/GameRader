@@ -457,6 +457,17 @@ async function watchFour(env) {
         const modelCalls=!reviewed?0:after?.reservedMicros===0 && [0,1].includes(diff)?diff:null;
         return {boardStudy:series.stage,executed:0,modelCalls};
       }
+      if(!series && remaining()>80000){
+        // A prior diagnostic crop was ambiguous. Compare fresh narrow and
+        // broad readings before switching apps. No gesture can be issued by
+        // this operation, and it cannot renew the original study time.
+        const held=stillStatus();
+        if(held?.stage==='decoration' && held.occlusion && !held.background &&
+            held.contextCode===7 && [3,7].includes(held.layerHold)){
+          const report=await examineBlock(context,{prior:held});
+          if(report && remaining()<86000)return {boardStudy:report.stage,executed:0,modelCalls:0};
+        }
+      }
       let firstReview;
       if (advisor.stage==='ready' && advisor.budget?.requests===0) {
         try { firstReview={advisor,last:recent().at(-1)}; }

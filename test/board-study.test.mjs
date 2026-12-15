@@ -586,3 +586,21 @@ for(const variant of ['digits','control','exhausted','active','shifted'])test('a
     assert.equal(await gate({live:true}),undefined);
   }else assert.equal(next,undefined);
 });
+
+test('a disputed label can be compared in context exactly once without changing the receipt or issuing an action',async t=>{
+  const {ctx,images,trace}=batch(t);
+  const prior={stage:'decoration',consensus:true,game:'tasty',traceAt:trace.at,layerHold:3,contextCode:7,
+    batches:4,at:new Date(Date.now()-500).toISOString(),pulse:[6,11143,46,64,1,0],
+    occlusion:{stage:'measured',signals:[[3,31,3,96,109,122,11,20,0]]}};
+  const out=await examineBlock(ctx,{prior,diagnose,analyze:()=>({stage:'measured',signals:[],
+    small:[[4,1,0,3,96]],wide:[],note:'PRIVATE'})});
+  assert.equal(out.at,prior.at);
+  assert.equal(out.batches,4);
+  assert.deepEqual(out.occlusion,prior.occlusion);
+  assert.equal(out.proof,undefined);
+  assert.equal(await examineBlock(ctx),undefined);
+  assert.deepEqual(stillStatus().background.small,[[4,1,0,3,96]]);
+  assert.equal(images.length,6);
+  assert.ok(images.every(b=>!b.some(Boolean)));
+  assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
+});
