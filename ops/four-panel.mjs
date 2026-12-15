@@ -1,6 +1,7 @@
 // Render only. Usage: node ops/four-panel.mjs status.json store.json /absolute/panel.html
 import {readFileSync, writeFileSync, lstatSync, constants, openSync, closeSync, fstatSync, ftruncateSync} from 'node:fs';
 import {isAbsolute,resolve} from 'node:path';
+import {timeline} from './session-view.mjs';
 import {selectedGames} from '../phone-catalog.mjs';
 
 const [input,storePath,output]=process.argv.slice(2);
@@ -292,7 +293,53 @@ const invKnown=Array.isArray(roster);
 const installed=invKnown?games.filter(g=>g.installed).length:'—';
 const publicCount=games.reduce((n,g)=>n+g.events.length,0);
 const paused=games.filter(g=>g.paused).length;
-const last=Math.max(posted,inventoryAt,refreshed,...games.flatMap(g=>[g.checkAt,g.pilot?.at||0]));
+// Recalculate the links from the source records. Never interpolate supplied
+// free text or an unverified "session" object, even from an offline snapshot.
+const session=identified?timeline(data):null;
+const latest=session?.latest;
+const evidenceAt=latest?Math.max(...[latest.sourceAt,latest.board?.at,latest.hand?.at,latest.batch?.at,
+  latest.model?.at,latest.reservedAt,latest.submittedAt,latest.effect?.at].map(utc)):0;
+const stageName=new Map(Object.entries({measured:'完成测量',animation:'有引导动画',tracked:'轨迹稳定',
+  ready:'画面核验通过',decoration:'背景读数待核',guard:'敏感提示待核',grid:'格线待核',motion:'轨迹待核',
+  pair:'相邻物品待核',prompt:'教学文字待核','prompt-changed':'提示发生变化',foreground:'前台待核',
+  calibration:'像素比对待核',conflict:'两次测量不符',outside:'棋盘外有变化',timeout:'本轮时间不足',
+  'source-clear-target-changed':'源格腾空，目标已变','same-pair':'仍是原来一对',obscured:'棋盘被遮挡',uncertain:'变化未能确认'}));
+function visualBudget() {
+  const b=data.advisor?.budget;
+  if(b?.limitMicros!==30000000 || ![b.spentMicros,b.reservedMicros,b.availableMicros,b.requests]
+    .every(v=>Number.isSafeInteger(v) && v>=0) || b.requests>3000 ||
+    b.spentMicros+b.reservedMicros+b.availableMicros!==b.limitMicros)return '';
+  const yuan=v=>(v/1000000).toFixed(2);
+  return '<p>百炼 · 共 '+b.requests+' 次调用　累计记账 '+yuan(b.spentMicros)+' 元'+
+    (b.reservedMicros?'　已预留 '+yuan(b.reservedMicros)+' 元':'')+'　预算余额 '+yuan(b.availableMicros)+' 元</p>';
+}
+function episode(s) {
+  if(!s)return '';
+  const label=r=>r?stageName.get(r.stage)??'待核实':'暂无记录';
+  const time=t=>utc(t)?fmt(utc(t))+':'+two(new Date(t).getUTCSeconds()):'—';
+  const step=(name,what,t,done)=>'<li class="'+(!t?'pending':done?'done':'hold')+'"><small>'+name+
+    '</small><b>'+what+'</b><time>'+time(t)+'</time></li>';
+  const video=data.handTrace?.motion;
+  const motion=s.hand && ['animation','tracked'].includes(s.hand.stage) && video &&
+    Number.isInteger(video.frames) && video.frames>=40 && video.frames<=360 &&
+    [-1,1].includes(video.direction) && Array.isArray(video.votes) && video.votes.length>=2 &&
+    video.votes.length<=5 && video.votes.every(row=>Array.isArray(row) && row[0]===video.direction);
+  const submitted=s.submittedAt?'已提交':s.reservedAt?'仅有预留记录':'无提交回执';
+  const title=s.effect?.stage==='source-clear-target-changed'?'已核实两格变化':s.effect?'效果待核实':
+    s.submittedAt?'已提交，等待复核':s.reservedAt?'提交结果未确认':s.model?'已作决定，未提交':'已识别棋盘';
+  return '<section class="shell session"><div class="modelbar"><div><h2>Tasty Travels · '+title+'</h2>'+
+    visualBudget()+'</div><small>香港服务器 · 独立教学复核</small></div><ol>'+
+    step('百炼场景','识别为棋盘',s.sourceAt,true)+
+    step('棋盘结构',label(s.board),s.board?.at,s.board?.stage==='measured')+
+    step('引导手势',motion?video.frames+' 帧 · '+video.votes.length+' 次向'+(video.direction===1?'右':'左'):label(s.hand),s.hand?.at,motion)+
+    step('独立复核',label(s.batch),s.batch?.at,s.batch?.stage==='ready')+
+    step('模型选择',s.model?.decision==='merge'?'提议合成':s.model?'暂不操作':'暂无决定',s.model?.at,s.model?.decision==='merge')+
+    step('设备回执',submitted,s.submittedAt||s.reservedAt,!!s.submittedAt)+
+    step('操作后复核',label(s.effect),s.effect?.at,s.effect?.stage==='source-clear-target-changed')+'</ol>'+
+    '<p class="note">仅展示能逐步追溯至同一条分类回执的记录。手势方向来自游戏引导。物品等级和资源变化需另行核实。'+
+    (session.previous?'上一轮的测量未计入本轮。':'')+'</p></section>';
+}
+const last=Math.max(posted,inventoryAt,refreshed,evidenceAt,...games.flatMap(g=>[g.checkAt,g.pilot?.at||0]));
 const entries=games.filter(g=>g.entry);
 const independent=present || entries.length>0;
 const scope=independent?'云手机观察记录':focus?.unavailable?'轮巡状态待核对':!enabled?'四款轮巡未确认':data.windowOpen===false?'观察窗口已暂停':'已选定四款游戏';
@@ -414,6 +461,13 @@ h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color
 @media(max-width:790px){.agentgrid{grid-template-columns:minmax(0,1fr)}.modelbar{padding:16px 18px}.receipts{padding:14px 17px}.modelbar h2{font-size:18px}.tallies b{font-size:23px}}
 @media(max-width:520px){.state{text-align:left;width:100%;border-top:1px solid var(--line);padding-top:10px;display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;justify-content:space-between}.modelbar p,.state small,.tallies small,.cell small{font-size:12px}.agenttop small{font-size:11px}.tallies,.steps{gap:8px}.cell b{font-size:13px}.agenttop{gap:5px}.agentgame .title b{font-size:14px}}
 @media print{.agentgrid{display:block}.agentgame{border-bottom:1px solid var(--line)}.modelbar{break-after:avoid}}
+.session{margin-bottom:18px}.session ol{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:20px 22px 13px;list-style:none;margin:0}
+.session li{display:block;border:none;padding:13px 8px 2px 0;position:relative;border-top:2px solid var(--line)}
+.session li:before{content:"";position:absolute;left:0;top:-6px;width:10px;height:10px;border-radius:50%;background:var(--line);box-shadow:0 0 0 3px white}
+.session .done:before{background:var(--accent)}.session .hold:before{background:#bd661a}.session li b,.session li time{display:block}
+.session li b{font-size:14px;line-height:1.5;margin:4px 0}.session li time{font-size:11px;color:var(--muted)}.session li.done b{color:#096356}.session li.hold b{color:#8c490d}.session li.pending b{color:#657581;font-weight:500}
+@media(max-width:980px){.session ol{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:18px}}
+@media(max-width:600px){.session ol{grid-template-columns:1fr;padding:16px 20px;gap:0}.session li{border:0;border-left:2px solid var(--line);display:grid;align-items:baseline;grid-template-columns:72px 1fr 58px;gap:6px;padding:5px 0 5px 16px}.session li:before{left:-6px;top:14px}.session li b{font-size:13px}.session li time{text-align:right}}
 </style></head>
 <body id="top"><header>
 <svg class="radar" viewBox="0 0 370 350" width="370" height="350" fill="none" aria-hidden="true">
@@ -421,6 +475,7 @@ h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color
 <div class="wrap"><div class="top"><div class="mini"><i class="mark"></i><b class="brand">Game<span>Rader</span></b></div><span class="meta">香港云手机　/　北京时间</span></div>
 <div class="intro"><div><h1>${present?'四款合成游戏自主运行记录':'四款合成游戏实机观察'}</h1><p>${last?'最近一次记录　'+fmt(last,true):'暂未取得四款游戏的实机记录'}</p></div></div></div></header>
 <main>
+${episode(latest)}
 ${modelPanel}
 ${independent?'<div class="sub"><h2><em>01</em>云手机独立观察</h2><p>安装与画面检测单独统计</p></div>':''}
 <div class="shell"><div class="summary">

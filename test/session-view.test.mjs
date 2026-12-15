@@ -77,3 +77,13 @@ test('timestamp reversal, duplicated pilot or wrong proof never identifies a ges
   s.pilot.games.push(r);
   assert.equal(timeline(s).latest.model,undefined);
 });
+
+test('an asserted effect without two independently consistent cell measurements is withheld',()=>{
+  const s=sample();
+  const r=s.pilot.games[0];
+  for (const bad of [[[1,1],[1,1]],[[1,1,4,0,30,10,49,60],[1,1,4,0,30,26,49,60]],
+    [[1,1,4,0,30,26,49,60],[1,0,4,0,30,26,49,60]]]) {
+    r.effect.samples=bad;
+    assert.equal(timeline(s).latest.effect,undefined);
+  }
+});

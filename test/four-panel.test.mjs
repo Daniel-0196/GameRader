@@ -47,3 +47,37 @@ test('only the four selected titles are read, and only an incomplete public page
   assert.equal(items[2].events[0].title,'demo');
   assert.doesNotMatch(JSON.stringify(items),/PRIVATE/);
 });
+
+test('reports only linked measurements and balances from the trusted projection',t=>{
+  const base=mkdtempSync(join(tmpdir(),'gr-cohort-'));
+  t.after(()=>rmSync(base,{force:true,recursive:true}));
+  const p=join(base,'phone.json'),s=join(base,'store.json'),h=join(base,'four.html');
+  const at=i=>new Date(Date.UTC(2026,11,15,8,0,i)).toISOString(),game='tasty';
+  const snapshot={
+    pilot:{model:'SmolLM2-135M-Instruct-Q8_0',enabled:true,limit:20,mode:'autonomous',updated:at(2),games:[]},
+    advisor:{stage:'ready',last:{game,scene:'board',at:at(1)},review:{game,stage:'success',at:at(2)},
+      budget:{requests:2,limitMicros:30000000,spentMicros:20000,reservedMicros:0,availableMicros:29980000}},
+    boardStudy:{game,at:at(12),sourceAt:at(1),stage:'measured'},
+    handTrace:{game,at:at(25),stage:'animation',studyAt:at(12),motion:{frames:71,direction:1,votes:[[1],[1]]}},
+    stillBoard:{game,at:at(57),traceAt:at(25),stage:'decoration'},
+    session:{latest:{model:{at:at(26),decision:'PRIVATE'},submittedAt:at(29)}}};
+  writeFileSync(s,'[]');
+  function render() {
+    writeFileSync(p,JSON.stringify(snapshot));
+    const result=spawnSync(process.execPath,[fileURLToPath(new URL('../ops/four-panel.mjs',import.meta.url)),p,s,h],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    return readFileSync(h,'utf8');
+  }
+  const first=render();
+  assert.match(first,/71 帧 · 2 次向右/);
+  assert.match(first,/背景读数待核/);
+  assert.match(first,/无提交回执/);
+  assert.match(first,/预算余额 29.98 元/);
+  assert.doesNotMatch(first,/PRIVATE|已提交，等待复核/);
+  snapshot.advisor.budget.availableMicros=20000000;
+  snapshot.advisor.last.at=snapshot.advisor.review.at=at(60);
+  snapshot.handTrace.motion.frames='<script>PRIVATE';
+  const next=render();
+  assert.doesNotMatch(next,/背景读数待核|预算余额|向右|PRIVATE/);
+  assert.match(next,/上一轮的测量未计入本轮/);
+});

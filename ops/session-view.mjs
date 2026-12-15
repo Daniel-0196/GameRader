@@ -1,5 +1,6 @@
 // Read-only projection for operators. Each join must cite the exact earlier
 // record. Never use arrival order, a cumulative counter, or "closest in time".
+import {validCellChecks} from './cell-effect.mjs';
 const iso=t=>typeof t==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(t) &&
   Number.isFinite(Date.parse(t)) && new Date(t).toISOString()===t;
 const follows=(t,prev)=>iso(t) && t>=prev;
@@ -17,15 +18,16 @@ function follow(out,row,still) {
     !follows(item.matchedAt,out.hand.at) || item.matchedAt>still.at || !follows(item.decidedAt,item.matchedAt))return;
   if(!['observe','hold','wait','merge','story','terms','google-login'].includes(item.proposal))return;
   out.model={at:item.decidedAt,decision:item.proposal==='merge'?'merge':'declined'};
-  if(item.proposal!=='merge' || !follows(item.reservedAt,item.decidedAt) || !(row.used>=1))return;
+  if(item.proposal!=='merge' || !follows(item.reservedAt,item.decidedAt) || !Number.isSafeInteger(row.used) || row.used<1 || row.used>20)return;
   out.reservedAt=item.reservedAt;
-  if(!follows(item.submittedAt,item.reservedAt) || !(row.submitted>=1))return;
+  if(!follows(item.submittedAt,item.reservedAt) || !Number.isSafeInteger(row.submitted) || row.submitted<1 || row.submitted>row.used+2)return;
   out.submittedAt=item.submittedAt;
   if(!follows(item.checkedAt,item.submittedAt) || !after.has(row.effect?.stage) ||
     !Array.isArray(row.effect.samples) || row.effect.samples.length>6)return;
   // Only the effect recorded by the validated pilot ledger can be referenced.
   // The count alone is never evidence, even following a submitted gesture.
-  if(row.effect.stage==='source-clear-target-changed' && (!row.confirmed || row.effect.samples.length<2))return;
+  if(row.effect.stage==='source-clear-target-changed' && (!Number.isSafeInteger(row.confirmed) ||
+    row.confirmed<1 || row.confirmed>row.submitted || !validCellChecks(row.effect.samples)))return;
   out.effect={at:item.checkedAt,stage:row.effect.stage,samples:row.effect.samples.length};
 }
 function series(sourceAt,data) {
