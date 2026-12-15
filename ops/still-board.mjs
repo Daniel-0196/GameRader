@@ -45,6 +45,7 @@ function clean(data) {
   if(data.rechecked===true)out.rechecked=true;
   if(data.resolvedEdges===true)out.resolvedEdges=true;
   if(data.faint===true)out.faint=true;
+  if(data.replanned===true)out.replanned=true;
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.isolated===true)out.isolated=true;
@@ -257,6 +258,30 @@ export function captureDelay(samples,motion,base,now,left) {
   return k*45;
 }
 
+// A new observation may disprove an earlier *hypothesis* about local
+// motion. It cannot validate an old gesture. Counters here never feed the
+// actuator. No second replan on an unchanged, stale, or sensitive view.
+export function recheckOverlay(row,now=Date.now()) {
+  const b=row?.background;
+  if(!b || b.stage!=='measured' || b.wide?.length!==0 || b.small?.length!==1 ||
+     row.replanned || row.stage!=='decoration' || row.contextCode!==7 || row.layerHold!==3 ||
+     row.matchedAt || row.readback || row.spotlight || !row.consensus || !row.calibrated ||
+     row.occlusion?.stage!=='measured' || row.batches>=4 || !(row.batches>=1) ||
+     !(Date.parse(b.at)>Date.parse(row.at) && now>=Date.parse(b.at) &&
+       now-Date.parse(row.at)<20*60000) || !same(row.signs,[1,0]) ||
+     !localized(row.zones) || row.zones.samples<4 || row.pulse?.[4]!==1 || row.pulse[5]!==0 ||
+     !(row.pulse[3]<=66))return false;
+  const fixed=([risk,edge,moving,n,c])=>risk===5 && edge===1 && moving===0 && n>=2 && c>=85;
+  const transient=([risk,edge,moving,n,c])=>[4,5].includes(risk) && edge===1 && moving===1 && n===1 && c<80;
+  const signals=row.occlusion.signals;
+  return b.small[0][3]===3 && fixed(b.small[0]) &&
+    row.warnings?.length===2 && row.warnings.some(fixed) && row.warnings.some(transient) &&
+    signals?.length>0 && signals.length<12 && signals.every(([why,,kind,conf,x,y,w,h,n])=>
+      ([2,3,6].includes(why) && [2,3].includes(kind) && x+w===120 && y>=90 && h<=50 && y+h<=150 &&
+        (!n || conf<80)) || (why===7 && kind===4 && conf<65 && n>=w*h*.5)) &&
+    signals.filter(([why,,kind,c,x,y,w,h,n])=>why===3 && kind===3 && c>=85 && !n && x>=80).length>=2;
+}
+
 export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus(),live=false,sample=likelyClear}={}) {
   const {active,left,phone,wait,python}=ctx;
   const old=stillStatus();
@@ -376,7 +401,11 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     signals?.filter(edgeDigit).length>=2 && signals.length<12 &&
     signals.every(r=>edgeDigit(r) || ([5,7].includes(r[0]) && r[2]===4 && r[3]<80 && r[8]>.8*r[6]*r[7])) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=insufficient || recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
+  const replan=live && old?.traceAt===trace?.at && recheckOverlay(old) &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    old.motion?.direction===trace.motion?.direction && !!directed(old.grid,old.pair,old.motion) &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial;
+  const previous=replan || insufficient || recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[],times=[],uncovered=[];
@@ -434,6 +463,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     if(live)data.frames=frames.length;
     const safe=clean(data);
     if(live)safe.batches=priorBatches+1;
+    if(replan || (old?.traceAt===trace?.at && old?.replanned))safe.replanned=true;
     if(recheck || aperture || (edge && old.rechecked))safe.rechecked=true;
     if(edge || (recheck && old.resolvedEdges))safe.resolvedEdges=true;
     if(data.anchors?.length)safe.protectedCounters=data.anchors.length;
@@ -469,7 +499,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   } catch {
     clearLock(proof?.lock);
     if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck,resolvedEdges:!!edge,
-      ...(live?{batches:priorBatches+1}:{})})};
+      ...(live?{batches:priorBatches+1}:{}),...(replan?{replanned:true}:{})})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

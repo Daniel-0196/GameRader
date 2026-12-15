@@ -705,3 +705,33 @@ test('a moving graphic touching a fixed clipped number permits a fresh measureme
     assert.equal(await gate({live:true}),undefined);
   } else assert.equal(next,undefined);
 });
+
+for (const variant of ['transient','price','extra','wide','hidden','timing','replay','paid','confirmed','guard','expired','exhausted'])
+test('new wide context can nominate a fresh sample once, never authorize it: '+variant,async t=>{
+  const {gate,data,trace,ctx}=batch(t);
+  const b=[91,92,114,145,10823];
+  const zones={samples:6,regions:[10823,0,0,0,0,0],parts:[[...b,45]],bounds:Array(5).fill(b)};
+  const signals=[[2,6,2,5,67,113,53,35,337],[3,31,3,96,109,122,11,20,0],[2,6,2,37,0,111,120,37,2140],
+    [3,11,3,70,67,97,53,45,830],[7,6,4,45,3,69,35,21,459],[3,31,3,96,109,122,11,20,0]];
+  const old={...data,game:'tasty',at:new Date(Date.now()-250).toISOString(),traceAt:trace.at,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    clear:8,rechecked:true,batches:2,contextCode:7,layerHold:3,badgeHold:2,zones,pulse:[6,11126,46,64,1,0],
+    signs:[1,0],warnings:[[4,1,1,1,70],[5,1,0,2,96]],
+    background:{stage:'measured',at:new Date().toISOString(),small:[[5,1,0,3,96]],wide:[]}};
+  if(variant==='price')old.warnings[0][0]=1;
+  if(variant==='extra')old.background.small.push([4,1,1,2,87]);
+  if(variant==='wide')old.background.wide.push([4,1,1,1,87]);
+  if(variant==='hidden')old.occlusion.signals.push([1,11,1,12,99,116,21,20,0]);
+  if(variant==='timing')old.background.at=old.at;
+  if(variant==='replay')old.replanned=true;
+  if(variant==='paid')old.signs=[1,1];
+  if(variant==='confirmed')ctx.pilot.games[0].submitted=1;
+  if(variant==='guard')old.background.stage='guard';
+  if(variant==='expired')old.at=new Date(Date.now()-1300000).toISOString();
+  if(variant==='exhausted')old.batches=4;
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(old),{mode:0o600});
+  const next=await gate({live:true,analyze:()=>({stage:'guard'})});
+  if(variant!=='transient')return assert.equal(next,undefined);
+  assert.deepEqual([next.view.batches,next.view.replanned,next.view.stage,next.proof],[3,true,'guard',undefined]);
+  assert.equal(await gate({live:true}),undefined);
+});
