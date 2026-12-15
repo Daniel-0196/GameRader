@@ -302,3 +302,21 @@ test('a previous crop experiment nominates one fresh batch only and still cannot
   assert.equal(result.proof,undefined);
   assert.equal(await gate(),undefined);
 });
+
+import {examineBlock} from '../ops/still-board.mjs';
+test('occlusion report is single-use and strips raw OCR',async t=>{
+  const {ctx,images,trace}=batch(t);
+  const prior={stage:'decoration',consensus:true,game:'tasty',traceAt:trace.at,
+    at:new Date().toISOString(),pulse:[4,10000,42,64,1,0]};
+  let sample;
+  const out=await examineBlock(ctx,{prior,diagnose,analyze:(b,py,left,mode)=>{
+    sample=b;
+    assert.equal(mode,'explain');
+    return {stage:'measured',signals:[[7,6,4,55,6,80,18,10,109]],text:'PRIVATE'};
+  }});
+  assert.equal(out.occlusion.signals.length,1);
+  assert.equal(out.proof,undefined);
+  assert.ok([...images,sample].every(b=>b.every(v=>!v)));
+  assert.equal(await examineBlock(ctx),undefined);
+  assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
+});

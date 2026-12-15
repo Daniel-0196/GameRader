@@ -143,35 +143,70 @@ def decoration_survey(frames,read=readings):
     return {'total':min(len(hits),999),'hits':hits[:12],'withheld':withheld}
 
 
-def stable_text(frames,indices,movable,read=readings):
+def stable_text(frames,indices,movable,read=readings,reasons=None):
     # Borders of a dark illustration can form spurious tokens in block mode.
     # Protect all purchase/choice strings and multi-digit readings, a confident
     # digit, repeated overlapping digits, and stable text. Never output words.
     seen=[]
+    def explain(reason,hit):
+        if reasons is not None:
+            reasons.append([reason,*hit])
     for k in indices:
         for extra in (False,True):
             for mode,kind,conf,x,y,w,h,word in read(frames[k],extra,True):
+                overlap=int(movable[y:y+h,x:x+w].sum())
+                hit=[mode,kind,conf,x,y,w,h,overlap]
                 if kind in (1,2) or (kind==3 and conf>=65):
-                    return True
+                    explain(kind,hit)
+                    if reasons is None:
+                        return True
+                    continue
                 word=re.sub(r'[^a-z0-9]','',word)
                 if re.search(r'(ad[s]?|claim|ok|shop|pay|sell|agree|yes|sale|spend|bonus|energy|accept|log[in]*|save|gift|reward|free|watch|sign|send|confirm|price|data|login|trial|diamond|upgrade|buy)',word) and len(word)>=3:
-                    return True
-                overlap=int(movable[y:y+h,x:x+w].sum())
+                    explain(4,hit)
+                    if reasons is None:
+                        return True
+                    continue
                 # A stationary, non-interactive word is still locked pixel
                 # for pixel. Never ignore a confidence-bearing numeric label.
                 if kind==4 and not overlap:
                     continue
                 if conf>=78:
-                    return True
+                    explain(5,hit)
+                    if reasons is None:
+                        return True
                 for j,old,old_kind,ox,oy,ow,oh in seen:
                     dx=max(0,min(x+w,ox+ow)-max(x,ox))
                     dy=max(0,min(y+h,oy+oh)-max(y,oy))
                     if dx*dy < .4*min(w*h,ow*oh):
                         continue
                     if (kind==3 and old_kind==3) or (word==old and k!=j and len(word)>=2):
-                        return True
+                        explain(6 if kind==3 else 7,hit)
+                        if reasons is None:
+                            return True
+                        break
                 seen.append((k,word,kind,x,y,w,h))
-    return False
+    return bool(reasons)
+
+
+def diagnose(stream):
+    frames=[]
+    try:
+        for i in range(6):
+            data,f=packet(stream)
+            frames.append(f)
+            if i in (0,5) and not hand.unguarded(data):
+                return {'stage':'guard','signals':[]}
+        require(not stream.read(1))
+        crops=np.stack([f[90:240,88:208] for f in frames])
+        moving=np.any(crops.min(axis=0)!=crops.max(axis=0),axis=2)
+        crops.fill(0)
+        signals=[]
+        stable_text(frames,[0,2,5],moving,reasons=signals)
+        return {'stage':'measured','signals':signals[:12]}
+    finally:
+        for f in frames:
+            f.fill(0)
 
 
 def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False):
@@ -371,8 +406,8 @@ def post(stream):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
-        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe'],['consensus']))
-        result=post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
+        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe'],['consensus'],['explain']))
+        result=diagnose(sys.stdin.buffer) if sys.argv[1:]==['explain'] else post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
             sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe'],['consensus']),sys.argv[1:]==['probe'],
             sys.argv[1:]==['consensus'])
         print(json.dumps(result,separators=(',',':')))

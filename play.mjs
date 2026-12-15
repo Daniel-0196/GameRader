@@ -377,12 +377,29 @@ function pilotSamples({pilot,focus,device,coverage}) {
     const noCue=fact==='unknown' && reason==='unknown' && decision==='hold';
     const overlay=(outcome==='guard' && !noCue) || outcome==='review' || ['terms','google-login','blocked'].includes(fact) ||
       overlays.includes(reason);
-    const merge=!overlay && fact==='merge';
+    // A new tutorial can replace the old hint immediately after the gesture.
+    // Keep the postcondition as a lab question even if the next screen is unknown.
+    // A change of colour or a counter never attests to the item level or cost.
+    const visual=game==='tasty' && app.version==='70.0.0' && used===1 &&
+      outcome==='changed' && confirmed>=1 && submitted>=1 && decision==='hold' &&
+      rows[0].effect?.stage==='source-clear-target-changed' && validCellChecks(rows[0].effect.samples);
+    const merge=!overlay && (fact==='merge' || visual);
     batch.push({game,at,fact,outcome,retest:merge?'mergeBestPair':'uiSnapshot',
+      ...(merge && visual?{observedEffect:'sourceClearTargetChanged'}:{}),
       labCheck:overlay?'verifyOverlayBlocksInput':merge?'verifyConsumptionAndUpgrade':'verifyStableFrames',
       blocked:Number(overlay || outcome==='guard')});
   }
   return batch;
+}
+
+function validCellChecks(checks) {
+  return Array.isArray(checks) && checks.length>=2 && checks.length<=6 &&
+    checks.every(row=>Array.isArray(row) && row.length===8 &&
+      row.every(v=>Number.isSafeInteger(v) && v>=0) &&
+      row[0]===1 && row[1]===1 && row[2]<=12 && row[3]<=4 &&
+      row[4]>=20 && row[4]<=255 && row[5]>=9 && row[5]<=100 &&
+      row[6]>=14 && row[6]<=220 && row[7]<65) &&
+    Math.max(...checks.map(s=>s[5]))-Math.min(...checks.map(s=>s[5]))<=6;
 }
 
 function focusCases(lab,sample) {

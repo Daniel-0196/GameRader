@@ -454,3 +454,27 @@ test('no pilot questions from technical errors, preflight, invalid counters or u
   for (const patch of [{enabled:false},{mode:privateText},{model:privateText},{limit:21},{updated:null}])
     assert.deepEqual(focusReview(trace,{...s,pilot:{...s.pilot,...patch}}),legacy);
 });
+
+test('a changed pair remains an open lab question even when the next hint has no label',()=>{
+  const trace=fromPlay(lab([observed]));
+  const s=pilotLabStatus();
+  const t=s.pilot.games.find(r=>r.game==='tasty');
+  const effect={stage:'source-clear-target-changed',samples:[[1,1,5,1,35,22,20,35],[1,1,6,1,34,21,23,42]]};
+  Object.assign(t,{decision:'hold',fact:'unknown',reason:'unknown',effect,raw:'PRIVATE'});
+  const last=()=>focusReview(trace,s).pilotCases.find(a=>a.game==='tasty');
+  assert.equal(last().retest,'uiSnapshot');
+  s.device.apps.find(a=>a.game==='tasty').version='70.0.0';
+  const question=last();
+  assert.equal(question.retest,'mergeBestPair');
+  assert.equal(question.labCheck,'verifyConsumptionAndUpgrade');
+  assert.equal(question.observedEffect,'sourceClearTargetChanged');
+  assert.equal(question.checkStatus,'pending');
+  assert.doesNotMatch(JSON.stringify(question),/PRIVATE|samples|profile|coordinate/);
+  for(const patch of [{stage:'same-pair'},{samples:[]},{samples:[[1,1,5,1,34,20,14,56]]},
+    {samples:[effect.samples[0],[1,1,5,1,34,80,14,56]]},{samples:[{},{}]}]){
+    t.effect={...effect,...patch};
+    assert.equal(last().retest,'uiSnapshot');
+  }
+  t.effect=effect;t.reason='purchase';
+  assert.equal(last().labCheck,'verifyOverlayBlocksInput');
+});

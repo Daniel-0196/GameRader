@@ -244,3 +244,13 @@ class ClearBatch(unittest.TestCase):
         for answer in ([GRID,wrong], [[],GRID,[],[],GRID,GRID], [[],GRID,GRID,wrong,GRID,GRID]):
             with patch.object(m,'geometry',side_effect=answer):
                 self.assertEqual(m.inspect(frames,None,lambda *_:words())['stage'],'grid')
+
+    def test_explanation_provides_categories_not_words(self):
+        def read(f,extra,include):
+            if not extra:
+                yield [6,4,55,4,78,40,19,'example']
+                yield [6,1,2,12,46,11,22,'buy']
+        reasons=[]
+        self.assertTrue(still.stable_text([None]*3,[0,1,2],np.ones((150,120),bool),read,reasons))
+        self.assertEqual(set(r[0] for r in reasons),{1,7})
+        self.assertTrue(all(isinstance(n,int) for r in reasons for n in r))

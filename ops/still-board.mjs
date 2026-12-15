@@ -41,6 +41,7 @@ function clean(data) {
   if(data.calibrated===true)out.calibrated=true;
   if(data.probed===true)out.probed=true;
   if(data.consensus===true)out.consensus=true;
+  if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
     need(Number.isSafeInteger(total) && total>=0 && total<=999 && hits?.length===Math.min(total,12) &&
@@ -123,7 +124,7 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
 
 function inspect(input,python,left,post=false,pulse=false,probe=false,consensus=false) {
   const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:probe?['probe']:consensus?['consensus']:pulse?['pulse']:[])],{input,cwd:'/',
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post==='explain'?['explain']:post?['post']:probe?['probe']:consensus?['consensus']:pulse?['pulse']:[])],{input,cwd:'/',
     timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
     stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
@@ -295,5 +296,41 @@ export function finishStill(still) {
   issued.delete(key);
   if(stats && stillStatus()?.at===still.view.at) {
     save(still.view.traceAt,{...still.view,audit:stats.audit,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
+  }
+}
+
+function occlusion(raw) {
+  const {stage}=raw;
+  need(['guard','measured','unavailable'].includes(stage));
+  return {stage,signals:table(raw.signals,[7,31,4,100,120,150,120,150,18000],12)};
+}
+export async function examineBlock(ctx,{analyze=inspect,diagnose=localDiagnosis,prior=stillStatus()}={}) {
+  const {phone,active,wait,left,python}=ctx;
+  if (!active() || left()<47000 || !qualifiedBoard(ctx) || !prior?.consensus ||
+      prior.game!=='tasty' || prior.stage!=='decoration' || prior.occlusion || !prior.pulse?.[4] ||
+      Date.parse(prior.at)<Date.parse(ctx.pilot.updated) || Date.now()-Date.parse(prior.at)>20*60000)return;
+  const chunks=[];
+  let stream;
+  try {
+    if (await phone.visibleGame()!==title.id || await phone.launchState(title)!=='target')return;
+    for(let i=0;i<6;i++) {
+      need(active() && left()>27500);
+      if (i)await wait(110+i*21);
+      const f=await phone.capture(title);
+      const n=Buffer.alloc(4);
+      chunks.push(n,f);
+      need(active() && f.length<=6*1024**2 && f.readUInt32BE(16)===720 && f.readUInt32BE(20)===1280);
+      n.writeUInt32BE(f.length);
+      if ((i===0 || i===5) && !checked(f,left,diagnose))throw Error();
+    }
+    stream=Buffer.concat(chunks);
+    const result=occlusion(analyze(stream,python,left,'explain'));
+    need(active() && await phone.foreground(title) && active());
+    return save(prior.traceAt,{...prior,occlusion:result});
+  } catch {
+    if(active())return save(prior.traceAt,{...prior,occlusion:{stage:'unavailable',signals:[]}});
+  } finally {
+    for(const b of chunks)b.fill(0);
+    stream?.fill(0);
   }
 }

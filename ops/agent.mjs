@@ -8,7 +8,7 @@ import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
-import {checkStill,finishStill,stillStatus,postStudy} from './still-board.mjs';
+import {checkStill,examineBlock,finishStill,stillStatus,postStudy} from './still-board.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -363,6 +363,8 @@ async function watchFour(env) {
       need(valid());
       const advisor=advisorStatus();
       const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
+      const blocked=await examineBlock(context);
+      if (blocked)return {occlusion:blocked.occlusion.stage,executed:0,modelCalls:0};
       const still=await checkStill(context);
       if (still && !still.proof)return {stillBoard:still.view.stage,executed:0,modelCalls:0};
       const trace=still?null:await traceBoard(context);
