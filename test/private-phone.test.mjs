@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { crc32, deflateSync } from 'node:zlib';
 import { games } from '../history.mjs';
 import { phoneGames } from '../phone-catalog.mjs';
-import { privatePhone } from '../private-phone.mjs';
+import { privatePhone,selectedPhone } from '../private-phone.mjs';
 
 const serial = '10.97.42.2:5555';
 const route = '10.97.42.2 dev grphone src 10.97.42.1 uid 1001 \n    cache \n';
@@ -42,7 +42,8 @@ function setup(data = {}) {
     RADAR_PRIVATE_WINDOW:'unattended', RADAR_VISION_KEY:'do-not-pass', ANDROID_SERIAL:'do-not-pass',
     ADB_SERVER_SOCKET:'do-not-pass', HOME:'/do-not-pass', ...data.env };
   const values = { route, id: id + '\n', lock, power, focus, start, capture:png, connect:'connected to ' + serial, ...data };
-  const adapter = privatePhone({env, active:data.active, execFile:async (file,args,options) => {
+  const adapter = (data.reviewPage ? selectedPhone : privatePhone)({env, active:data.active,
+    reviewPage:data.reviewPage,sleep:async()=>{},execFile:async (file,args,options) => {
     const cmd = args.at(-1);
     const kind = file === '/usr/sbin/ip' ? 'route'
       : args[0] === 'connect' ? 'connect'
@@ -52,7 +53,9 @@ function setup(data = {}) {
       : cmd.startsWith('dumpsys power') ? 'power'
       : cmd.startsWith('dumpsys window') ? 'focus'
       : cmd.startsWith('inspect_app()') ? 'inventory'
-      : cmd==='df -k /data' ? 'space'
+      : cmd==="stat -f -c '%a %S' /data" ? 'space'
+      : args[3]==='am' ? 'listing' : args[3]==='input' ? 'tap'
+      : cmd.startsWith('uiautomator dump') ? 'page'
       : cmd.startsWith('p=') ? 'start' : 'unknown';
     calls.push({kind,file,args,options});
     const value = values[kind];
@@ -232,7 +235,13 @@ test('reject corrupted, truncated, oversized or non-PNG frames and suppress chil
 
 // Run the on-device filter against a shell function, never an actual Android bridge.
 function mockPackages(_,env,cmd) {
-  const fixture=`dumpsys() {
+  const fixture=`cmd() {
+  [ "$1 $2 $3" = "package list packages" ] || exit 1
+  [ "$4" = -u ] || [ "$4" = -e ] || exit 1
+  [ "$5 $6" = "--user 0" ] && [ -n "$7" ] || exit 1
+  echo "package:$7"
+}
+dumpsys() {
   [ "$#" = 2 ] && [ "$1" = package ] || exit 1
   echo "Packages:"
   echo "  Package [private.other] (handle):"
@@ -261,7 +270,12 @@ test('inventory targets only the static catalog, batches lookups and returns no 
   assert.equal(queries.length,Math.ceil(phoneGames.length/5));
   assert.deepEqual(queries.flatMap(q=>[...q.matchAll(/^inspect_app (\S+) /gm)].map(m=>m[1])),
     phoneGames.map(g=>g.pkg));
-  assert.doesNotMatch(queries.join('\n'),/list packages|am start|screencap|com\.dreamgames|com\.scopely|\binput\b/);
+  assert.doesNotMatch(queries.join('\n'),/am start|screencap|com\.dreamgames|com\.scopely|\binput\b/);
+  for(const q of queries){
+    const lines=q.split('\n').filter(line=>line.includes('list packages'));
+    assert.equal(lines.length,3);
+    for (const line of lines) assert.match(line,/cmd package list packages (?:-[ue] )?--user 0 "\$1" 2>&1\)/);
+  }
   assert.ok(queries.every(q=>q.includes('dumpsys package "$1"') && q.length<4096));
   assert.ok(calls.every(c=>['connect','route','id','lock','power','inventory'].includes(c.kind)));
   assert.equal(calls.filter(c=>c.kind==='id').length,queries.length+1);
@@ -286,15 +300,16 @@ test('only explicit absence or a known non-Play source counts as false, missing 
   }
 });
 
-const dataSpace='Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-1 8192 2048 6143 25% /data\n';
-test('storage probe reads only df -k /data, rounds down and rejects invalid or ambiguous rows',async()=>{
+const dataSpace='1535 4096\n';
+test('storage probe reads stat available blocks and unit for /data, rounds down and rejects malformed output',async()=>{
   const {adapter,calls}=setup({space:dataSpace});
   assert.equal(await adapter.spaceMiB(),5);
-  assert.deepEqual(calls.filter(c=>c.kind==='space').map(c=>c.args.slice(2)),[['shell','df -k /data']]);
+  assert.deepEqual(calls.filter(c=>c.kind==='space').map(c=>c.args.slice(2)),[['shell',"stat -f -c '%a %S' /data"]]);
+  assert.equal(await setup({space:'0 4096'}).adapter.spaceMiB(),0);
+  assert.equal(await setup({space:'128 16384'}).adapter.spaceMiB(),2);
   assert.ok(calls.every(c=>['connect','route','id','lock','power','space'].includes(c.kind)));
-  for(const space of ['',dataSpace+dataSpace,dataSpace.replace('1K-blocks','1B-blocks'),
-      dataSpace.replace('6143','9000'),dataSpace.replace('25%','123%'),
-      dataSpace.replace('/data','/cache'),dataSpace.replace('6143','-1000')]) {
+  for(const space of ['',dataSpace+dataSpace,'100 0','100 -1','1024 1023','0 1','400 %S',
+      '1024 4096 /data','-2 4096','12345678912345678 4096','1024\n4096']) {
     await assert.rejects(setup({space}).adapter.spaceMiB(),denied);
   }
 });
@@ -312,5 +327,64 @@ test('inventory and space reject arguments, wrong peer, recent input, pauses or 
   }
   for (const inventory of ['@other.private\nfound','@other.app\nmissing','missing','']) {
     await assert.rejects(setup({inventory}).adapter.inventory(),denied);
+  }
+});
+
+test('absence requires two successful empty targeted checks, never a disabled app or retained package',async()=>{
+  for (const [action,dump,expected] of [
+    ['return 0',':',false],
+    ['return 0','echo "Unable to find package: $2"',false],
+    ['return 0','echo "  Package [$2] (retained):"',null],
+    ['return 1',':',null],
+    ['echo "Error: denied" >&2',':',null],
+    ['[ "$4" = "-u" ] && return 0; return 1',':',null],
+    ['[ "$4" = "-u" ] && return 0; echo "package:$6"',':',null],
+    ['[ "$4" = "-u" ] && echo "package:$7"; return 0',':',null],
+    ['echo "package:$7.other"',':',null],
+    ['echo "package:$7"; echo "package:$7.other"',':',null],
+  ]) {
+    const inventory=(_,env,cmd)=>execFileSync('/bin/sh',['-c',
+      `cmd() { ${action}; }\ndumpsys() { ${dump}; }\n`+cmd],
+      {env:{PATH:'/bin:/usr/bin',LC_ALL:'C'},encoding:'utf8',timeout:3000});
+    const rows=await setup({inventory}).adapter.inventory();
+    assert.deepEqual(rows,phoneGames.map(({id})=>({game:id,playInstalled:expected,version:null})));
+  }
+});
+
+const listingPage={
+  active:()=>true, reviewPage:()=>({status:'ready',x:350,y:400}),
+  listing:'Starting: Intent { act=android.intent.action.VIEW pkg=com.android.vending }',
+  focus:n=>n===1?focus:'  mCurrentFocus=Window{ba33 u0 com.android.vending/com.google.android.finsky.activities.MainActivity}',
+  page:'<?xml version="1.0"?><hierarchy></hierarchy>UI hierchary dumped to: /dev/tty\r\n',tap:'',
+};
+test('selected adapter only admits the four pinned packages and verifies two Play layouts before the sole reservation',async()=>{
+  for(const g of phoneGames) {
+    const app=setup(listingPage);
+    if(!['gossip','tasty','travel','foodstars'].includes(g.id)) {
+      await assert.rejects(app.adapter.freeListing(g,()=>{}));
+      await assert.rejects(app.adapter.launch(g));
+      assert.equal(app.calls.length,0);
+      continue;
+    }
+    let n=0;
+    assert.equal(await app.adapter.freeListing(g,()=>{n++;}),'submitted');
+    assert.equal(n,1);
+    assert.equal(app.calls.filter(c=>c.kind==='page').length,2);
+    const cmd=app.calls.find(c=>c.kind==='listing');
+    assert.deepEqual(cmd.args.slice(-4),['-d','market://details?id='+g.pkg,'-p','com.android.vending']);
+    assert.deepEqual(app.calls.filter(c=>c.kind==='tap').map(c=>c.args.slice(-4)),[['input','tap','350','400']]);
+  }
+});
+test('wrong store, unconfirmed page, changed layout, invalid reservation or new focus prevent all taps',async()=>{
+  let i=0;
+  for(const patch of [{focus},{focus:n=>n===4?focus:listingPage.focus(n)},
+    {listing:'Starting: Intent { pkg=com.other }'},{page:'PRIVATE'},
+    {reviewPage:()=>({status:'blocked'})},{reviewPage:()=>({status:'ready',x:1000,y:0})},
+    {reviewPage:()=>({status:'ready',x:350+i++,y:440})},{}]){
+    const app=setup({...listingPage,...patch});
+    let attempted=0;
+    await app.adapter.freeListing(phoneGames[0],()=>{attempted++;throw Error('stop');}).catch(()=>{});
+    assert.equal(app.calls.filter(c=>c.kind==='tap').length,0);
+    assert.equal(attempted,Object.keys(patch).length===0?1:0);
   }
 });

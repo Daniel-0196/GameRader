@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Pure UIAutomator XML check. Caller pins and verifies the package URI and foreground."""
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+APPS = {
+    'gossip': (('Gossip Harbor: Merge & Story', 'Gossip Harbor®: Merge & Story'), 'Microfun Limited'),
+    'tasty': (('Tasty Travels: Merge Game',), 'Century Games PTE. LTD.'),
+    'travel': (('Travel Town - Merge Adventure',), 'Magmatic Games!'),
+    'foodstars': (('Foodstars: Merge & Cook',), 'Happibits Game'),
+}
+LIMIT = 1 << 20
+RECT = re.compile(r'\[(\d{1,4}),(\d{1,4})\]\[(\d{1,4}),(\d{1,4})\]', re.ASCII)
+OVERLAY = re.compile(r'popup|dialog|bottom.?sheet|overlay|alert|buttonPanel|EditText|WebView|android:id/button\d', re.I)
+BLOCK = re.compile(
+    r'[$€£¥￥₹₩₽₫₺฿₱₦₪₴]|\b(?:USD|HKD|CAD|AUD|EUR|GBP|CNY|JPY|INR|SGD)\b|\b\d+[.,]\d{2}\b|'
+    r'\b(?:pay(?:ment|ments)?|billing|buy|purchase[sd]?|subscribe|subscription|free trial|play pass|'
+    r'sign[ -]?in|log[ -]?in|account[s]?|password|passkey|pin|verif\w+|authenticat\w+|captcha|'
+    r'confirm\w*|permission[s]?|terms|accept|agree|cancel|approve|redeem|pre-register|'
+    r'sponsored|search results|choose a device|select a device)\b|'
+    r'^(?:continue|next|skip|not now|try again|allow|deny|ok|yes|no|close|dismiss|open|uninstall|update|enable|play)$|'
+    r'支付|付款|订阅|购买|付费|登录|账号|帐号|密码|验证|确认|同意|許可|驗證|賬戶|登入|購買', re.I)
+DISCLOSURE = re.compile(r'(?:Contains ads\s*[·•,]\s*)?In[-‑ ]app purchases', re.I)
+BUTTONS = {'android.widget.' + c for c in ('Button', 'TextView', 'LinearLayout', 'FrameLayout', 'RelativeLayout')}
+BUTTONS.update({'android.view.View', 'android.view.ViewGroup'})
+
+
+def fail(code):
+    return {'status': code}
+
+
+def rect(node):
+    m = RECT.fullmatch(node.get('bounds', ''))
+    if not m:
+        raise ValueError()
+    l, t, r, b = map(int, m.groups())
+    if not (l <= r <= 720 and t <= b <= 1280):
+        raise ValueError()
+    return l, t, r, b
+
+
+def contains(box, x, y):
+    l, t, r, b = box
+    return l <= x < r and t <= y < b
+
+
+def classify(game, data):
+    if game not in APPS:
+        return fail('unknown-game')
+    if len(data) > LIMIT or b'<!' in data or b'\0' in data:
+        return fail('invalid-xml')
+    root = ET.fromstring(data.decode('utf-8'))
+    if root.tag != 'hierarchy' or root.get('rotation') != '0' or len(root) != 1:
+        return fail('window')
+    nodes = list(root[0].iter())
+    if len(nodes) > 3000 or any(n.tag != 'node' or (n.text or '').strip() or (n.tail or '').strip() for n in nodes):
+        return fail('invalid-xml')
+    if any(n.get('package') != 'com.android.vending' for n in nodes):
+        return fail('package')
+    boxes = {n: rect(n) for n in nodes}
+    if boxes[root[0]] != (0, 0, 720, 1280):
+        return fail('window')
+    parents = {c: p for p in nodes for c in p}
+    titles, developer = APPS[game]
+    title_nodes, dev_nodes, installs = [], [], []
+    labels = {}
+    for n in nodes:
+        if OVERLAY.search(n.get('class', '') + ' ' + n.get('resource-id', '')) or n.get('password') == 'true':
+            return fail('blocked')
+        words = {' '.join(n.get(k, '').split()) for k in ('text', 'content-desc', 'hint')} - {''}
+        labels[n] = words
+        if any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words):
+            return fail('blocked')
+        if any(s in titles for s in words):
+            title_nodes.append(n)
+        if developer in words:
+            dev_nodes.append(n)
+        if 'Install' in words:
+            installs.append(n)
+    if len(title_nodes) != 1:
+        return fail('title')
+    if len(dev_nodes) != 1:
+        return fail('developer')
+    if len(installs) != 1:
+        return fail('install')
+
+    def path(n):
+        chain = [n]
+        while n in parents:
+            n = parents[n]
+            chain.append(n)
+        return chain
+
+    title, dev, label = title_nodes[0], dev_nodes[0], installs[0]
+    chain = path(label)
+    # Compose frequently puts the semantics on a child TextView and the click on a View.
+    buttons = [n for n in chain if n.get('clickable') == 'true']
+    if len(buttons) != 1:
+        return fail('button')
+    button = buttons[0]
+    if button.get('class') not in BUTTONS or any(button.get(k) == 'true' for k in ('checkable', 'scrollable', 'long-clickable')):
+        return fail('button')
+    if any(n.get('enabled') != 'true' or n.get('visible-to-user') == 'false'
+           for n in set(chain + path(title) + path(dev))):
+        return fail('button')
+    subtree = set(button.iter())
+    if any(labels[n] - {'Install'} or (n is not button and n.get('clickable') == 'true') for n in subtree):
+        return fail('button')
+    l, t, r, b = boxes[button]
+    x, y = (l + r) // 2, (t + b) // 2
+    a, h, c, d = boxes[title]
+    e, f, g, j = boxes[dev]
+    if not (50 <= h < d <= 440 and 90 <= c - a and abs(e - a) <= 120 and
+            d - 20 <= f < j <= t and g - e >= 55 and t - j <= 460 and
+            240 <= y <= 900 and 180 <= x <= 540 and r - l >= 170 and 42 <= b - t <= 170):
+        return fail('layout')
+    if not all(contains(boxes[n], x, y) for n in chain):
+        return fail('layout')
+    # Any unrelated view covering the target, even a non-clickable mask, is ambiguous.
+    if any(contains(boxes[n], x, y) for n in nodes if n not in chain and n not in subtree):
+        return fail('obscured')
+    if any(contains(boxes[n], x, y) and (labels[n] or n.get('focusable') == 'true')
+           for n in subtree if n not in chain):
+        return fail('obscured')
+    # Exclude search/list cards with the same name, developer and action.
+    metadata = [s.lower() for n in nodes if j <= boxes[n][1] < t for s in labels[n]]
+    detail = any(s.lower() in {'about this game', 'data safety', 'ratings and reviews', "what's new"}
+                 for n in nodes if boxes[n][1] >= b for s in labels[n])
+    stats = ' '.join(metadata)
+    if not detail and not (re.search(r'\bdownloads\b', stats) and re.search(r'\breviews\b', stats)):
+        return fail('detail')
+    return {'status': 'ready', 'x': x, 'y': y}
+
+
+def check(game, data):
+    try:
+        return classify(game, data)
+    except Exception:
+        return fail('invalid-xml')
+
+
+if __name__ == '__main__':
+    result = check(sys.argv[1], sys.stdin.buffer.read(LIMIT + 1)) if len(sys.argv) == 2 else fail('unknown-game')
+    print(json.dumps(result, separators=(',', ':')))

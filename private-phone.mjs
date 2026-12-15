@@ -3,18 +3,17 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { games } from './history.mjs';
-import { phoneGames } from './phone-catalog.mjs';
+import { phoneGames, selectedGames } from './phone-catalog.mjs';
+import { setTimeout as wait } from 'node:timers/promises';
 
 const execute = promisify(exec);
 const address = '10.97.42.2';
 const serial = address + ':5555';
 const maxImage = 10 * 1024 * 1024;
-const packages = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].includes(g.id))
+const originals = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].includes(g.id))
   .map(g => [g.id, g.pkg]));
-// Installation evidence only. This list must never feed target(), launch,
-// visibleGame, or safeBeforeLaunch, which stay limited to the original three.
-const inventoryApps = phoneGames.map(({id,pkg})=>({id,pkg}));
-const safeBeforeLaunch = new Set([...packages.values(), 'com.android.launcher3', 'com.android.launcher']);
+// Inventory membership alone never grants foreground access.
+const play='com.android.vending';
 const sensitive = /login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview/i;
 const launcher = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
 const existingActivity = new Set([
@@ -31,13 +30,25 @@ const power = "dumpsys power | grep -E '^[[:space:]]*(mWakefulness|(mLast|last)U
 const lock = "dumpsys window policy | grep -E '^[[:space:]]*(showing|inputRestricted)='";
 const focus = "dumpsys window | grep '^[[:space:]]*mCurrentFocus='";
 
-// Android sees only exact package requests. Restrict the output on the device
-// to installation flags, source classification and dotted numeric versions.
+// Pass the non-empty package filter on every call. The Android filter is a
+// substring, so require one exact match or reject the whole per-app result.
+// -u includes retained data, -e excludes disabled installs. Only two clean
+// empty lists can indicate absence. Never treat a failed query as missing.
 function inventoryQuery(batch) {
   const inspect = String.raw`inspect_app() {
   echo "@$1"
+  [ -n "$1" ] || exit 1
+  known=$(cmd package list packages -u --user 0 "$1" 2>&1) || return 0
+  if [ -z "$known" ]; then
+    current=$(cmd package list packages --user 0 "$1" 2>&1) || return 0
+    [ -z "$current" ] || return 0
+    echo missing
+  else
+    [ "$known" = "package:$1" ] || return 0
+    enabled=$(cmd package list packages -e --user 0 "$1" 2>&1) || return 0
+    [ "$enabled" = "$known" ] || return 0
+  fi
   dumpsys package "$1" | sed -nE '
-s/^Unable to find package: '"$2"'$/missing/p
 /^  Package \['"$2"'\]/,/^  Package \[|^[^[:space:]]/ {
   s/^  Package \['"$2"'\].*/found/p
   s/^[[:space:]]+versionName=([0-9.]{1,48})$/version=\1/p
@@ -64,15 +75,12 @@ function installation({id:game,pkg}, block) {
 }
 
 function availableMiB(output) {
-  const lines=output.split(/\r?\n/);
-  ensure(lines.length===2 &&
-    /^Filesystem\s+1K-blocks\s+Used\s+Available\s+Use%\s+Mounted on$/.test(lines[0]));
-  const match=/^\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,3})%\s+\/data$/.exec(lines[1]);
+  const match=/^(\d+)[ \t]+(\d+)$/.exec(output);
   ensure(match);
-  const [total,used,available,pct]=match.slice(1).map(Number);
-  ensure([total,used,available].every(Number.isSafeInteger) && total>0 &&
-    used+available<=total && pct<=100);
-  return Math.floor(available/1024);
+  const [available,unit]=match.slice(1).map(Number);
+  ensure(unit>=512 && unit<=1048576 && (unit & (unit-1))===0 &&
+    Number.isSafeInteger(available*unit));
+  return Math.floor(available*unit/1048576);
 }
 
 function checkPower(text) {
@@ -132,7 +140,18 @@ function checkPng(image) {
  * only in a manually reserved exclusive window and pause before taking over.
  * execFile is the promisified form of node:child_process.execFile for offline tests.
  */
-export function privatePhone({ env = process.env, execFile = execute, active = () => {} } = {}) {
+export function privatePhone(options={}) { return makePhone(options); }
+// The operator-authorized observer is separate from the older three-game
+// adapter. It accepts no arbitrary target, URL, command or tap coordinates.
+export function selectedPhone(options) {
+  ensure(typeof options.active==='function' && typeof options.reviewPage==='function');
+  return makePhone(options,true);
+}
+function makePhone({ env = process.env, execFile = execute, active = () => {}, reviewPage, sleep=wait },selected=false) {
+  const packages = selected ? new Map(selectedGames.map(g=>[g.id,g.pkg])) : originals;
+  const inventoryApps = selected ? selectedGames : phoneGames;
+  const safeBeforeLaunch = new Set([...originals.values(),...packages.values(), 'com.android.launcher3','com.android.launcher']);
+  if (selected) safeBeforeLaunch.add(play);
   const digest = env.RADAR_DEVICE_SHA256;
   function allowed() {
     ensure(active() !== false);
@@ -175,6 +194,8 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
     const line = await adb(['shell', focus]);
     const result = /^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
     ensure(result && !sensitive.test(result[2]));
+    if (result[1]===play && selected)
+      ensure(/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(result[2]));
     return result[1];
   }
   function target(game) {
@@ -197,7 +218,53 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
     await idle();
     return true;
   }
+  async function page(game) {
+    ensure(await focused()===play);
+    await checkRoute();
+    const bytes=await run('/usr/bin/adb',['-s',serial,'shell','-tt','uiautomator dump /dev/tty'],1024*1024,13000);
+    try {
+      const start=bytes.indexOf('<?xml'), end=bytes.lastIndexOf('</hierarchy>');
+      if (start!==0 || end<=0 || !/^(?:UI (?:hierarchy|hierchary) dumped to: \/dev\/tty)?$/.test(bytes.toString('utf8',end+12).trim()))
+        return {status:'invalid-xml'};
+      return reviewPage(game.id,bytes.subarray(start,end+12));
+    } finally { bytes.fill(0); }
+  }
+  const listing = selected ? {
+    async freeListing(game,reserve) {
+      return guarded(async()=>{
+        const pkg=target(game);
+        ensure(typeof reserve==='function' && safeBeforeLaunch.has(await focused()));
+        const uri='market://details?id='+pkg;
+        const args=['-s',serial,'shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-p',play];
+        await checkRoute();
+        const response=await run('/usr/bin/adb',args,4096,5000,true);
+        const line=response.toString('utf8').trim();
+        ensure(line.startsWith('Starting: Intent {') && line.includes('pkg='+play) &&
+          !/error|exception|failure|unable to resolve/i.test(line));
+        await sleep(6000);
+        const a=await page(game);
+        if (a.status!=='ready') return a.status;
+        await sleep(500);
+        const b=await page(game);
+        if (b.status!=='ready') return b.status;
+        const {x,y}=b;
+        if (a.x!==x || a.y!==y || !Number.isInteger(x) || !Number.isInteger(y) ||
+            x<16 || x>704 || y<110 || y>860) return 'unstable';
+        const start=performance.now();
+        ensure(await focused()===play);
+        await checkRoute();
+        ensure(performance.now()-start<1500);
+        reserve();
+        allowed();
+        ensure(performance.now()-start<1500);
+        const receipt=await run('/usr/bin/adb',['-s',serial,'shell','input','tap',String(x),String(y)],256,5000);
+        ensure(!receipt.length);
+        return 'submitted';
+      });
+    },
+  } : {};
   return Object.freeze({
+    ...listing,
     async checkIdle() {
       return guarded(connectIdle);
     },
@@ -231,7 +298,7 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
       return guarded(async () => {
         ensure(!args.length);
         await connectIdle();
-        const result=availableMiB(await adb(['shell','df -k /data']));
+        const result=availableMiB(await adb(['shell',"stat -f -c '%a %S' /data"]));
         await idle();
         return result;
       });

@@ -1,13 +1,17 @@
-// Server-side observation worker. No gestures, remote inference or message delivery.
+// Default: foreground only. A separate operator opt-in allows four named
+// Google Play installations and rotation. No gameplay, model, or messages.
 import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {focusStatus,enabled,rotate} from './focus.mjs';
 import {constants, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
   unlinkSync, writeFileSync} from 'node:fs';
 import {daily} from './daily-status.mjs';
 export {daily} from './daily-status.mjs';
 import {fileURLToPath} from 'node:url';
 import {clock} from '../history.mjs';
-import {phoneGames as games,phoneIds as ids} from '../phone-catalog.mjs';
-import {privatePhone} from '../private-phone.mjs';
+import {phoneGames as games,phoneIds as ids,selectedIds} from '../phone-catalog.mjs';
+import {privatePhone,selectedPhone} from '../private-phone.mjs';
 import {cleanGuard} from '../prompts.mjs';
 import {inspector, observe, settings} from './guide-status.mjs';
 import {plan} from './observer-policy.mjs';
@@ -167,6 +171,7 @@ export function summary() {
   const rows=recent();
   data.retained=rows.length;
   data.plan=plan(rows);
+  if (enabled()) data.focus=focusStatus();
   if (stat(inventoryFile)) {
     try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
     catch { data.device={unavailable:true}; }
@@ -184,9 +189,11 @@ export function summary() {
 // A launch or a screenshot alone cannot prove that a player made progress.
 const inventoryFile=directory+'/inventory.v1';
 export function cleanInventory({at,apps,freeMiB}) {
-  need(new Date(at).toISOString()===at && Array.isArray(apps) && apps.length===ids.length);
+  need(new Date(at).toISOString()===at && Array.isArray(apps));
+  const roster=apps.length===ids.length?ids:selectedIds;
+  need(apps.length===roster.length);
   need(freeMiB===null || (Number.isSafeInteger(freeMiB) && freeMiB>=0 && freeMiB<1000000));
-  return {at,freeMiB,apps:ids.map(game=>{
+  return {at,freeMiB,apps:roster.map(game=>{
     const row=apps.find(x=>x?.game===game);
     need(row && [null,false,true].includes(row.playInstalled));
     const {playInstalled,version}=row;
@@ -223,6 +230,34 @@ export function coverage(rows) {
   return out;
 }
 
+function reviewPage(id,bytes) {
+  const path=fileURLToPath(new URL('./play-page.py',import.meta.url));
+  return JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',path,id],{input:bytes,timeout:2000,
+    maxBuffer:256,cwd:'/',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',PATH:'/usr/bin:/bin'}}));
+}
+
+async function watchFour(env) {
+  const lock=directory+'/focus.lock';
+  const end=performance.now()+108000;
+  const active=()=>performance.now()<end && available() && enabled();
+  if (!active()) return {stage:'pause'};
+  try {writeFileSync(lock,'busy\n',{flag:'wx',mode:0o600});}
+  catch {return {stage:'busy'};}
+  try {
+    if (focusStatus()?.unavailable) return {stage:'check-device'};
+    const phone=selectedPhone({env,active,reviewPage});
+    const device=await refreshInventory(phone,active);
+    const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
+    const result=await rotate({phone,device,rows:recent(),active,sleep,observe:async()=>{
+      const item=await sample({env:scope,phone,active});
+      if (item.game && selectedIds.includes(item.game) && active()) return save(item);
+      throw Error();
+    }});
+    return {focus:result,executed:0,modelCalls:0};
+  } catch {return {stage:'check-device'};}
+  finally {unlinkSync(lock);}
+}
+
 async function main(op) {
   if (op==='status') return summary();
   if (op==='queue') return queue();
@@ -231,6 +266,7 @@ async function main(op) {
   need(op==='watch');
   access();
   const env=parse(read(config,2048));
+  if (enabled()) return watchFour(env);
   const end=performance.now()+80000;
   const active=()=>performance.now()<end && available();
   const phone=privatePhone({env,active});

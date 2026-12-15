@@ -297,3 +297,59 @@ test('a private inventory is separate from foreground evidence and never a permi
   assert.equal(queue().entries[0].game,'gossip');
   assert.equal(summary().plan.labCheck,'verifyConsumptionAndUpgrade');
 });
+
+import {choose,rotate,focusStatus} from '../ops/focus.mjs';
+import {selectedIds} from '../phone-catalog.mjs';
+const cohort=(n=0)=>({at:new Date().toISOString(),freeMiB:18000,
+  apps:selectedIds.map((game,i)=>({game,playInstalled:i<n,version:i<n?'1.2':null}))});
+function activate() {
+  writeFileSync('observer/focus-four.v1',JSON.stringify({at:Date.now(),ids:selectedIds}),{mode:0o600});
+}
+test('selected four require known source, enough space, a fresh device check and a persistent opt-in',async t=>{
+  folder(t);enroll(cfg);
+  assert.equal(focusStatus(),null);
+  assert.equal(choose(cohort(),[],[],false).stage,'expired');
+  assert.equal(choose({...cohort(),freeMiB:1024},[],[],true).stage,'no-space');
+  assert.equal(choose({...cohort(),freeMiB:null},[],[],true).stage,'check-storage');
+  for (const patch of [{playInstalled:null},{version:'1.2'},{playInstalled:true}]) {
+    const data=cohort();
+    Object.assign(data.apps[0],patch);
+    assert.equal(choose(data,[],[],true).stage,'check-source');
+  }
+  let count=0;
+  const phone={freeListing:async(g,claim)=>{claim();count++;return 'submitted';}};
+  const params={active:()=>true,device:cohort(),rows:[],phone};
+  await assert.rejects(rotate(params));
+  activate();
+  await assert.rejects(rotate({...params,active:()=>false}));
+  await assert.rejects(rotate({...params,device:{...cohort(),at:new Date(0).toISOString()}}));
+  assert.equal((await rotate(params)).stage,'submitted');
+  assert.deepEqual(focusStatus().reserved,['gossip']);
+  assert.equal((await rotate(params)).stage,'verify-install');
+  assert.equal(count,1);
+  assert.equal(choose(cohort(1),[],['gossip'],true).game,'tasty');
+  assert.equal(choose(cohort(3),[],[],true).game,'foodstars');
+});
+test('an unrecognized store page holds across sessions, without saving raw content',async t=>{
+  folder(t);enroll(cfg);activate();
+  let calls=0;
+  const params={active:()=>true,device:cohort(),rows:[],phone:{freeListing:async()=>{calls++;return 'PRIVATE';}}};
+  for (let i=0;i<2;i++) assert.equal((await rotate(params)).stage,'check-page');
+  assert.equal(calls,1);
+  assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
+  assert.deepEqual(focusStatus().reserved,[]);
+});
+test('rotate verified Play installs in order, leaving guarded games untouched',async t=>{
+  folder(t);enroll(cfg);activate();
+  const rows=[],device=cohort(4),log=[];
+  const phone={visibleGame:async()=>null,launch:async g=>{log.push(g.id);return true;},foreground:async()=>true};
+  const first=await rotate({active:()=>true,rows,phone,device,sleep:async ms=>log.push(ms),
+    observe:async()=>({game:'gossip',current:{observed:false,reason:'screen-guard'}})});
+  assert.deepEqual(log,['gossip',63000]);
+  assert.equal(first.stage,'blocked');
+  for (const game of selectedIds) {
+    assert.deepEqual(choose(device,rows,[],false),{game,stage:'check-app'});
+    rows.push({game,at:new Date().toISOString(),current:{observed:false,reason:'screen-guard'}});
+  }
+  assert.equal(choose(device,rows,[],true).stage,'manual-review');
+});
