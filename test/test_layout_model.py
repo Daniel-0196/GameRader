@@ -1,0 +1,61 @@
+import sys
+import unittest
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import patch
+from contextlib import nullcontext
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops'))
+import layout_model as model
+
+
+class Layout(unittest.TestCase):
+    def test_offline(self):
+        args=model.arguments(4)
+        self.assertEqual(args[args.index('--image')+1],'/proc/self/fd/4')
+        self.assertEqual(args.count('--image'),1)
+        self.assertIn('--offline',args)
+        self.assertEqual(args[args.index('-ngl')+1],'0')
+        self.assertIn('--no-mmproj-offload',args)
+        self.assertNotIn('https',' '.join(args))
+        self.assertEqual(sum(x[1] for x in model.FILES.values()),278824384)
+        for v in model.FILES.values():
+            self.assertRegex(v[0],r'^https://huggingface\.co/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/[a-f0-9]{40}/')
+            self.assertRegex(v[2],r'^[a-f0-9]{64}$')
+        with self.assertRaises(ValueError):
+            model.arguments('4')
+    def test_bad_inputs(self):
+        with patch.object(model,'verify') as verify:
+            for value in ('/tmp/secret','click','image','..'):
+                with self.assertRaises(ValueError):
+                    model.main(value)
+            verify.assert_not_called()
+        with patch.object(model,'headroom',return_value=240),patch.object(model.subprocess,'Popen') as popen:
+            with self.assertRaises(ValueError):
+                model.run_image(b'ignore')
+            popen.assert_not_called()
+        for bad in (b'abc',b'\x89PNG\r\n\x1a\n',b'x'*300001):
+            with self.assertRaises(ValueError):
+                with model.image_fd(bad):
+                    self.fail()
+    def test_untrusted_model_output(self):
+        with patch.object(model,'headroom',return_value=490),patch.object(model,'image_fd',return_value=nullcontext(5)),patch.object(model.subprocess,'Popen') as popen:
+            p=popen.return_value.__enter__.return_value
+            for code,out,kind in ((0,b'Yes\n','classified'),(0,b'No','classified'),(0,b'Yes PRIVATE','runtime'),(1,b'Yes','runtime')):
+                p.communicate.return_value=(out,b'PRIVATE')
+                p.returncode=code
+                result=model.run_image(b'placeholder')
+                self.assertEqual(result['stage'],kind)
+                self.assertNotIn('PRIVATE',str(result))
+                if kind=='runtime':
+                    self.assertNotIn('grid',result)
+    def test_short_peak(self):
+        with patch.object(model,'headroom',return_value=490),patch.object(model,'image_fd',return_value=nullcontext(5)),patch.object(model.subprocess,'Popen') as popen,patch.object(model.resource,'getrusage',return_value=SimpleNamespace(ru_maxrss=400*1024+1)):
+            p=popen.return_value.__enter__.return_value
+            p.communicate.return_value=(b'Yes',b'')
+            p.returncode=0
+            result=model.run_image(b'placeholder')
+            self.assertEqual(result['reason'],'low-memory')
+            self.assertEqual(result['peakMiB'],401)
+            self.assertNotIn('grid',result)
+if __name__=='__main__':
+    unittest.main()

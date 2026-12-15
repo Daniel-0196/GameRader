@@ -4,6 +4,7 @@ import {closeSync,openSync,fstatSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
+import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -197,6 +198,7 @@ export function summary() {
   if (enabled()) {
     data.focus=focusStatus();data.entry=consentStatus();data.model=modelHost();
     data.pilot=pilotStatus(data.focus);
+    if(data.pilot)data.visionTrial=trialStatus();
   }
   if (stat(inventoryFile)) {
     try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
@@ -329,6 +331,10 @@ async function watchFour(env) {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
     const pilot=enabledFor(focusStatus());
     if (pilot && !scheduled()) return {pilot:pilotStatus(focusStatus()),executed:0};
+    if (pilot && !trialStatus()) {
+      const visionTrial=prepareTrial({python,active:()=>active()&&scheduled()&&enabledFor(focusStatus()),left:remaining});
+      if (visionTrial) return {visionTrial,executed:0};
+    }
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
@@ -380,7 +386,18 @@ async function main(op) {
   if (op==='status') return summary();
   if (op==='queue') return queue();
   if (op==='enroll') return enroll(readFileSync(0,'utf8'));
-  if (op==='replay') return benchmark({python});
+  if (op==='replay') {
+    if (!enabledFor(focusStatus())) return benchmark({python});
+    const release=observerLock();
+    if (!release)return {stage:'busy',executed:0};
+    try {
+      const report=await benchmark({python});
+      if (!report.matchesBaseline || !trialStatus())return report;
+      const end=performance.now()+59000;
+      const visionTrial=trialReplay({python,active:()=>available()&&enabledFor(focusStatus()),left:()=>end-performance.now()});
+      return {...report,visionTrial};
+    } finally {release();}
+  }
   need(op==='watch');
   access();
   const env=parse(read(config,2048));
