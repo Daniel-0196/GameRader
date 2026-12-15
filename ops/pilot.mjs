@@ -123,7 +123,10 @@ function displayProbe(raw) {
     [a,b].every(v=>v[3]>=99 && v[0]>=240 || (blank(v) && v[3]>=90))?'light':
     [a,b].every(v=>v[1]<=3 && v[5]<=1)?'flat':
     [a,b].every(v=>v[1]>15 && v[5]>5)?'detail':'unclear';
-  return {first:a,second:b,fixed:raw.fixed,kind,...(raw.returned===true?{returned:true}:{})};
+  const inspect=kind==='light' && raw.fixed && raw.returned===true &&
+    ['details','launcher-blank','secondary-blank'].includes(raw.inspected);
+  return {first:a,second:b,fixed:raw.fixed,kind,...(raw.returned===true?{returned:true}:{}),
+    ...(inspect?{inspected:raw.inspected}:{})};
 }
 function clean(r) {
   const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
@@ -621,6 +624,15 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         if(b.game===id && b.stage==='screen' && b.proof && b.summary?.kind==='unknown' &&
            describe(b.summary)==='unknown' && b.summary.layouts?.length===2) {
           r.surface=displayProbe({first:a.summary.surface,second:b.summary.surface,fixed:a.proof===b.proof,returned});
+          if(returned && id==='gossip' && priorDisplay?.kind==='light' && priorDisplay.fixed &&
+             !r.used && r.proof && !unchanged && info(slot(id,'terms')) && r.surface?.kind==='light' &&
+             r.surface.fixed && left()>11000 && typeof phone.inspectBlankReturn==='function'){
+            try {
+              const inspected=await phone.inspectBlankReturn(target,a.proof);
+              check();
+              r.surface=displayProbe({...r.surface,inspected});
+            } catch { /* Diagnostics never clear the review state. */ }
+          }
         }
       }
       await passive();

@@ -394,6 +394,12 @@ function reading(g) {
     const s=raw.surface;
     const label=new Map([['dark','两次采样均近乎黑屏'],['light','两次采样均近乎白屏'],
       ['flat','两次采样均接近纯色'],['detail','画面有细节，尚未识别引导'],['unclear','画面仍待确认']]).get(s.kind);
+    if(g.id==='gossip' && s.kind==='light' && s.fixed && s.returned &&
+       ['launcher-blank','secondary-blank','details'].includes(s.inspected)){
+      const what=s.inspected==='details'?'画面中央仍有细节，尚未辨认内容。':
+        s.inspected==='launcher-blank'?'当前是游戏启动窗口，画面中央全白。':'前台与游戏启动窗口不同，画面中央全白。';
+      return ['切回后仍未识别到游戏',what+'三次采样一致，未重复点击协议。'];
+    }
     if(label)return [label,(s.returned?'已从其他游戏切回。':'')+
       (s.fixed?'两次实拍完全相同。':'两次截图的文件摘要不同。')+'没有重复操作，也未外发画面。'];
   }

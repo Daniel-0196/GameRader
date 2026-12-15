@@ -591,3 +591,35 @@ test('a Play proposal cannot use a raw screenshot hash or a caller-created ticke
     }
   }
 });
+
+test('blank return check binds an exact third frame and never changes the game or exposes components',async()=>{
+  const g=phoneGames.find(g=>g.id==='gossip'),other=phoneGames.find(g=>g.id==='tasty');
+  const header=Buffer.alloc(13);
+  header.writeUInt32BE(720);header.writeUInt32BE(1280,4);header[8]=8;header[9]=2;
+  const picture=(detail=false)=>{
+    const bytes=Buffer.alloc(2161*1280,255);
+    for(let i=0;i<bytes.length;i+=2161)bytes[i]=0;
+    if(detail)bytes[2161*470+3]=254;
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+      chunk('IDAT',deflateSync(bytes)),chunk('IEND',Buffer.alloc(0))]);
+  };
+  const image=picture(),second=picture(true),sha=b=>createHash('sha256').update(b).digest('hex');
+  const primary=focus.replace(game.pkg,g.pkg);
+  const settings={...listingPage,focus:primary,capture:image,resolve:g.pkg+'/com.unity3d.player.GameActivity'};
+  for(const [opts,level] of [[{},'launcher-blank'],[{resolve:g.pkg+'/.Main'},'secondary-blank'],
+    [{capture:second},'details']]) {
+    const {adapter,calls}=setup({...settings,...opts});
+    assert.equal(await adapter.inspectBlankReturn(g,sha(opts.capture||image)),level);
+    assert.ok(calls.every(c=>['id','lock','power','route','focus','resolve','capture'].includes(c.kind)));
+    assert.equal(calls.filter(c=>c.kind==='capture').length,1);
+  }
+  for(const opts of [{resolve:other.pkg+'/.Main'},{capture:second},{remaining:()=>8000},
+    {focus:n=>n===3?focus:primary},{focus:primary.replace('GameActivity','AuthActivity')},
+    {power:power.replace('60000 ms','1000 ms')}]) {
+    const {adapter}=setup({...settings,...opts});
+    await assert.rejects(adapter.inspectBlankReturn(g,sha(image)),denied);
+  }
+  const a=setup(settings);
+  await assert.rejects(a.adapter.inspectBlankReturn(other,sha(image)),denied);
+  assert.equal(a.calls.length,0);
+});

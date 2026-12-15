@@ -1291,3 +1291,34 @@ test('a prior incomplete amount crop gives the next turn back to the ongoing tut
   assert.equal(nextTitle([row,tutorial],when).game,'tasty');
   assert.equal(nextTitle([row,tutorial],when+92*60000).game,'foodstars');
 });
+
+for (const variant of ['unchanged','different','missing','sensitive','untrusted','verified']){
+  test('inspect a repeated blank launcher only on the acknowledged return, remain read-only / '+variant,async t=>{
+    folder(t);enroll(cfg);
+    const white=[241,58,5,94,0,1,0,0,0];
+    writeFileSync('observer/pilot-gossip-terms.reserved','reserved',{mode:0o600});
+    const prior={game:'gossip',at:new Date(0).toISOString(),rounds:2,used:0,submitted:1,confirmed:0,
+      fact:'unknown',decision:'hold',outcome:'review',reason:'review',calls:1,ms:444,intro:'unverified',
+      proof:'b'.repeat(64),surfaceChecked:true,surface:{first:white,second:white,fixed:true}};
+    writeFileSync('observer/pilot-gossip.json',JSON.stringify(prior),{mode:0o600});
+    const checks=[];
+    const phone={visibleGame:async()=>variant==='unchanged'?'gossip':'tasty',launch:async()=>true,
+      launchState:async()=>'target',executeProposal:async()=>assert.fail(),
+      inspectBlankReturn:async(g,proof)=>{
+        checks.push(g.id);
+        assert.equal(proof,'f'.repeat(64));
+        if(variant==='missing')throw Error('PRIVATE');
+        return variant==='untrusted'?'PRIVATE':'launcher-blank';
+      }};
+    let n=0;
+    const read=async game=>({game,stage:'screen',proof:(++n===2 && variant==='different'?'d':'f').repeat(64),
+      summary:{kind:variant==='sensitive'?'blocked':'unknown',surface:white,
+        layouts:[{flags:[]},{flags:[]}]}});
+    const result=await runPilot({phone,read});
+    assert.deepEqual([result.outcome,result.confirmed,result.used,result.submitted],['review',0,0,1]);
+    assert.deepEqual(checks,['untrusted','verified','missing'].includes(variant)?['gossip']:[]);
+    assert.equal(result.surface?.inspected,variant==='verified'?'launcher-blank':undefined);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|ffffffff/);
+    assert.equal(onBudget({game:'gossip',fact:'terms'}),false);
+  });
+}

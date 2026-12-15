@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { games } from './history.mjs';
 import {accepts} from './ops/pulse-lock.mjs';
+import {decode} from './kitchen.mjs';
 import {matchTitle} from './ops/title-screen.mjs';
 import { phoneGames, selectedGames } from './phone-catalog.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -297,6 +298,38 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // Compare a third in-memory frame to the two acknowledged white
+    // readings. Never log activity names, image digests or window data.
+    async inspectBlankReturn(game,expected) {
+      return guarded(async()=>{
+        const pkg=target(game);
+        ensure(game.id==='gossip' && remaining()>8500 && typeof expected==='string' && /^[a-f0-9]{64}$/.test(expected));
+        const component=async()=>{
+          await idle();
+          const line=await adb(['shell',focus]);
+          const match=/^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
+          ensure(match && match[1]===pkg && !sensitive.test(match[2]));
+          return match[2].startsWith('.')?pkg+match[2]:match[2];
+        };
+        const before=await component();
+        const entry=await adb(['shell','cmd package resolve-activity --brief --user 0 '+launcher+' -p '+pkg]);
+        const match=/^([\w.]+)\/([\w.$]+)$/.exec(entry.split('\n').at(-1));
+        ensure(match && match[1]===pkg && !sensitive.test(match[2]) && await component()===before);
+        const main=(match[2].startsWith('.')?pkg+match[2]:match[2])===before;
+        const png=await adb(['exec-out','screencap','-p'],true);
+        let f;
+        try{
+          checkPng(png);
+          ensure(createHash('sha256').update(png).digest('hex')===expected && await component()===before);
+          f=decode(png,{opaque:true});
+          for(let y=84;y<1196;y++)for(let x=0;x<720;x++) {
+            const [r,g,b]=f.rgb(x,y);
+            if(r!==255 || g!==255 || b!==255)return 'details';
+          }
+          return main?'launcher-blank':'secondary-blank';
+        } finally {f?.clear();png.fill(0);}
+      });
+    },
     // A short anonymous, in-memory motion sample solely for the Tasty tutorial.
     // The command has no client-selected duration, file, app or action arguments.
     async tutorialMotion(game) {
