@@ -5,6 +5,7 @@ import subprocess
 import sys
 import cv2 as cv
 import numpy as np
+import confirm_shape
 
 LABELS = ('accept','agree','consent','confirm','continue','ok','start','next','cancel','skip','decline','login','allow','play','sign','tap','download')
 FLAGS = {
@@ -25,21 +26,25 @@ FLAGS = {
     'data':r'\b(?:data|collect\w*|personal|process\w*|sharing)\b',
     'settings':r'\b(?:settings|manage|options|choices|preferences|customize)\b',
 }
-def ocr(data, mode):
+def ocr(data, mode, scale=1, offset=(0,0)):
     out=subprocess.run(['/usr/bin/tesseract','stdin','stdout','-l','eng','--psm',str(mode),'tsv'],
         input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=7,check=True,
         env={'LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1','PATH':'/usr/bin:/bin'})
     if len(out.stdout)>256*1024:
         raise ValueError()
-    return parse(out.stdout.decode('utf8'))
+    return parse(out.stdout.decode('utf8'),scale,offset)
 
-def parse(tsv):
+def parse(tsv,scale=1,offset=(0,0)):
     words=[]
     for line in tsv.splitlines()[1:]:
         parts=line.split('\t',11)
         if len(parts)!=12 or parts[0]!='5':
             continue
-        x,y,w,h=map(int,parts[6:10])
+        x,y,w,h=(round(int(v)/scale) for v in parts[6:10])
+        x+=offset[0]
+        y+=offset[1]
+        if not (w and h):
+            continue
         txt=parts[11].lower().strip()
         if not txt:
             continue
@@ -55,7 +60,17 @@ def parse(tsv):
             continue
         others=[w for w in words if w[3]==ln]
         items.append([key,*box,confidence,len(others)])
-    return {'flags':flags,'words':min(len(words),500),'labels':items[:12]}
+    standard=bool(re.fullmatch(r'[\W_]*terms of use[\W_]+(?:and )?privacy notice[\W_]*(?:agree[\W_]*)?',content))
+    return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard}
+
+def region(frame,mode,x,y,w,h,white=False):
+    part=frame[y:y+h,x:x+w]
+    if white:
+        part=cv.bitwise_not(cv.inRange(part,(186,186,186),(255,255,255)))
+    else:
+        part=cv.cvtColor(part,cv.COLOR_BGR2GRAY)
+    part=cv.resize(part,None,fx=2,fy=2,interpolation=cv.INTER_CUBIC)
+    return ocr(cv.imencode('.png',part)[1].tobytes(),mode,2,(x,y))
 
 def examine(data):
     if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data)>10*1024**2:
@@ -63,7 +78,15 @@ def examine(data):
     frame=cv.imdecode(np.frombuffer(data,np.uint8),cv.IMREAD_COLOR)
     if frame is None or frame.shape!=(1280,720,3):
         raise ValueError()
-    return {'layouts':[ocr(data,i) for i in (11,6)]}
+    layouts=[ocr(data,i) for i in (11,6)]
+    boxes=confirm_shape.detect(data)['buttons']
+    detail=[]
+    for x,y,w,h,color in boxes:
+        if 480<y<1180 and 145<=w<=620 and h>=48 and len(detail)<3:
+            for white in (False,True):
+                r=region(frame,7,x+6,y+5,w-12,h-10,white)
+                detail.append([r['words'],r['labels'][:2]])
+    return {'layouts':layouts,'buttons':boxes,'detail':detail}
 
 if __name__=='__main__':
     try:
