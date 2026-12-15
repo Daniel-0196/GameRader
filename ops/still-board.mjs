@@ -49,6 +49,8 @@ function clean(data) {
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.isolated===true)out.isolated=true;
   if(data.layerHold!==undefined)out.layerHold=numbers([data.layerHold],[8])[0];
+  if(data.badgeHold!==undefined && out.layerHold===3)
+    out.badgeHold=numbers([data.badgeHold],[11])[0];
   if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
   if(data.blockedRead && [3,7].includes(out.edgeHold) && out.stage==='decoration')
     out.blockedRead=numbers(data.blockedRead,[31,4,100,120,150,120,150,18000,6]);

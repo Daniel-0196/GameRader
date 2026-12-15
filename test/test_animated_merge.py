@@ -477,6 +477,27 @@ class TutorialSpotlight(unittest.TestCase):
         self.moving[127,112]=True
         self.assertEqual(status(),4)
 
+    def test_matching_dim_glyph_with_two_segmentation_widths(self):
+        pin=[31,3,96,109,122,11,20,'+4)']
+        edge=[11,3,70,103,122,17,20,'(+4).']
+        records=[(0,pin),(10,pin),(17,edge)]
+        def status(hits):
+            report={}
+            anchors=[]
+            with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
+                stage=still.inactive_layer(self.frames,self.sharp,self.moving,hits,anchors,
+                        read=lambda *_,**kwargs:[],report=report)
+            return stage,anchors,report
+        self.assertEqual(status(records),([5,3,5,4,96,42],[[109,122,11,20],[103,122,17,20]],{}))
+        conflict=(0,pin[:-1]+['+9'])
+        self.assertEqual(status(records+[conflict]),(3,[],{'badgeHold':8}))
+        for token in ('+34.99','+2s','+4x','+1:30','@+2','+4%','+14 USD','-4','+12/20','+1 pay','+4gems'):
+            held=status(records+[(17,edge[:-1]+[token])])
+            self.assertEqual(held[0],3,token)
+            self.assertNotIn(token,str(held))
+        self.frames[4][219,192]=29
+        self.assertEqual(status(records)[0],4)
+
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:
             f=np.full_like(self.frames[0],42)

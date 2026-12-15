@@ -545,7 +545,19 @@ CONTROL = re.compile(
     r'\b(?:ads?|ok|yes|usd|hkd|cny|eur|gbp)\b|@',re.IGNORECASE)
 
 
-def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
+def clipped_positive(word):
+    # The +/- classification alone is insufficient. Distinguish brackets
+    # or punctuation at the end of a truncated OCR box from real units.
+    if (len(word)>14 or re.search(r'[-−–@%$€£¥₹₩￥:/=]|[a-z]{2,}|[0-9][smhdx]|[x][0-9]',word.lower())
+            or CONTROL.search(word.replace('+','')) or word.count('+')!=1):
+        return
+    match=re.search(r'\+([0-9]{1,2})(?![0-9])',word)
+    if not match or re.search('[0-9]',word[:match.start()]+word[match.end():]):
+        return
+    return match[1]
+
+
+def inactive_layer(frames,sharp,moving,original,anchors,read=readings,report=None):
     """Independent positive test for a spotlighted, free merge demonstration.
 
     The overlays and the teaching bubble are inspected separately, on the
@@ -564,20 +576,29 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
     # separate frames. Freeze it independently of the OCR transcription.
     static={}
     signed=[]
+    def reject(code):
+        if report is not None:
+            report['badgeHold']=code
+        return 3
     for k,hit in original:
         _,kind,conf,x,y,w,h,word=hit
         if kind==1:
-            return 3
+            return reject(1)
         if CONTROL.search(word):
-            # A +N progress badge can be cut at the edge of the diagnostic
-            # box. Do not reinterpret a cost, negative amount, decimal,
-            # currency, unit, timer, instruction or unrelated glyph.
-            plus=re.search(r'\+([0-9]{1,2})[)\]}]?$',word)
-            if not (plus and kind in (2,3) and x+w==120 and y>=100 and y+h<=150 and
-                    not CONTROL.search(word.replace('+','')) and
-                    not re.search(r'[-@%a-z:/.,$€£¥]',word.lower())):
-                return 3
-            signed.append((k,hit,plus[1]))
+            plus=clipped_positive(word)
+            if not plus:
+                if not re.search(r'\+[0-9]',word):
+                    return reject(2)
+                if CONTROL.search(word.replace('+','')):
+                    return reject(3)
+                if re.search(r'[-−–@%$€£¥₹₩￥:/=]',word):
+                    return reject(4)
+                if re.search(r'[a-z]',word.lower()):
+                    return reject(5)
+                return reject(6)
+            if not (kind in (2,3) and x+w==120 and y>=100 and y+h<=150):
+                return reject(7)
+            signed.append((k,hit,plus))
         if (kind in (2,3) and conf>=60 and 80<=x and x+w==120 and
                 y>=105 and 0<h<=35 and y+h<=150 and not moving[y:y+h,x:x+w].any()):
             static.setdefault((x,y,w,h),set()).add(k)
@@ -587,14 +608,27 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
     if signed:
         # A larger crop must prove that no price/charge is present. Demand
         # the same signed badge on two frames with immutable actual pixels.
-        if len({s for _,_,s in signed})!=1:
-            return 3
-        stable={k for k,hit,_ in signed if list(hit[3:7]) in pins}
+        # Different segmentation widths can attach border pixels to the
+        # same numeral. Require a repeated stationary core common to every
+        # reading. Lock the union of *all* stationary extents, not just one
+        # high confidence OCR rectangle. The value is not used to act.
+        seen={}
+        stable=set()
+        for k,(_,_,conf,x,y,w,h,_),value in signed:
+            key=(x,y,w,h)
+            if seen.setdefault(key,value)!=value:
+                return reject(8)
+            if not any(abs(py-y)<=2 and abs(py+ph-y-h)<=2 and min(w,pw)>=8 for px,py,pw,ph in pins):
+                return reject(9)
+            if x>=80 and y>=105 and h<=35 and not moving[y:y+h,x:x+w].any():
+                stable.add(k)
+                if list(key) not in pins:
+                    pins.append(list(key))
         if len(stable)<2:
-            return 3
-        for k,(_,_,conf,x,y,w,h,_),_ in signed:
-            if not any(py>=y-2 and py+ph<=y+h+2 and min(w,pw)>=8 for px,py,pw,ph in pins):
-                return 3
+            return reject(10)
+        if len(set(seen.values()))>1 and not (len(stable)==3 and
+            all(list(rect) in pins for rect in seen) and len({(y,h) for _,y,_,h in seen})==1):
+            return reject(11)
     for x,y,w,h in anchors+pins:
         area=np.s_[90+y:90+y+h,88+x:88+x+w]
         if any(not np.array_equal(frames[0][area],f[area]) for f in frames[1:]):
@@ -651,7 +685,7 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
                 # Measure the interactive area before interpreting incidental
                 # numbers in a magnified background. This measurement never
                 # replaces the full-frame guards or the real gesture.
-                layer=inactive_layer(frames,sharp,moving,original,anchors)
+                layer=inactive_layer(frames,sharp,moving,original,anchors,report=report)
                 if isinstance(layer,list):
                     report['spotlight']=layer
                     report['isolated']=True
