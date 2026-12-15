@@ -507,3 +507,21 @@ test('exact transparent Play screen requires both handlers and still stops at pa
   assert.equal(reserves,0);
   assert.ok(!f.calls.some(c=>c.kind==='tap'));
 });
+
+test('no terms input on an unselected target, changed image, foreground switch or lost reservation',async()=>{
+  const g=phoneGames.find(g=>g.id==='foodstars');
+  const pic=fixture(720,1280), proof=createHash('sha256').update(pic).digest('hex');
+  const appFocus=focus.replace(game.pkg,g.pkg);
+  for(const [target,second,patch,reject] of [[phoneGames[0],proof,{},false],
+      [g,'0'.repeat(64),{},false],[g,proof,{capture:fixture(720,1208)},false],
+      [g,proof,{focus:n=>n===1?appFocus:focus},false],[g,proof,{},true]]) {
+    const f=setup({...listingPage,focus:appFocus,capture:pic,...patch});
+    await assert.rejects(f.adapter.confirmEntry(target,proof,second,()=>{if(reject)throw Error();}));
+    assert.ok(!f.calls.some(c=>c.kind==='tap'));
+  }
+  const f=setup({...listingPage,focus:appFocus,capture:pic,tap:''});
+  let n=0;
+  assert.equal(await f.adapter.confirmEntry(g,proof,proof,()=>{n++;}),true);
+  assert.equal(n,1);
+  assert.equal(f.calls.filter(c=>c.kind==='tap').length,1);
+});

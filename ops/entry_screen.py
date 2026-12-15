@@ -61,7 +61,10 @@ def parse(tsv,scale=1,offset=(0,0)):
         others=[w for w in words if w[3]==ln]
         items.append([key,*box,confidence,len(others)])
     standard=bool(re.fullmatch(r'[\W_]*terms of use[\W_]+(?:and )?privacy notice[\W_]*(?:agree[\W_]*)?',content))
-    return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard}
+    docs=all(re.search(r'\b'+w+r'\b',content) for w in ['terms','use','privacy','notice'])
+    extra=bool(re.search('[a-z0-9]{2,}',re.sub(r'\bagree\b','',content)))
+    return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard,
+            'documents':docs,'extra':extra}
 
 def region(frame,mode,x,y,w,h,white=False):
     part=frame[y:y+h,x:x+w]
@@ -85,7 +88,7 @@ def examine(data):
         if 480<y<1180 and 145<=w<=620 and h>=48 and len(detail)<3:
             for white in (False,True):
                 r=region(frame,7,x+6,y+5,w-12,h-10,white)
-                detail.append([r['words'],r['labels'][:2]])
+                detail.append([r['words'],r['labels'][:2],r['extra']])
     return {'layouts':layouts,'buttons':boxes,'detail':detail}
 
 if __name__=='__main__':
