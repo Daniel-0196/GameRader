@@ -1,0 +1,73 @@
+"""Offline startup-screen evidence. Never emit OCR text, account identifiers or images."""
+import json
+import re
+import subprocess
+import sys
+import cv2 as cv
+import numpy as np
+
+LABELS = ('accept','agree','consent','confirm','continue','ok','start','next','cancel','skip','decline','login','allow','play','sign','tap','download')
+FLAGS = {
+    'terms':r'\bterms?\b', 'privacy':r'\bprivacy\b', 'service':r'\bservice[s]?\b',
+    'policy':r'\bpolic(?:y|ies)\b', 'agreement':r'\bagreements?\b',
+    'use':r'\buse\b', 'review':r'\b(?:review|read|acknowledge|understand)\b',
+    'age':r'\b(?:age|born|birth|adult|minor|parent\w*|years?|older|least|over [0-9]+)\b',
+    'tracking':r'\b(?:tracking|ads?|personalized|personalised|advertis\w*|marketing|offers?|promotional|partners?|optional|notifications?|permissions?|analytics)\b',
+    'connect':r'\b(?:connect|log ?in|sign ?in|link|register|google|facebook|profile|account|apple|cloud|bind|sync)\b',
+    'purchase':r'\b(?:pay|payment|buy|purchase\w*|price|premium|trial|subscribe|subscription|billing|checkout|shop|coins?|gem[s]?|cash)\b|[$€£¥]',
+    'verify':r'\b(?:password|verify|verification|code|captcha|security|restricted|suspended|banned|delete|overwrite|replace|restore|progress|save)\b',
+    'privacy-risk':r'@|\b(?:uid|id|user|e-?mail|phone|nickname)\b|\d{5}',
+    'loading':r'\b(?:loading|downloading|installing|connecting|retry|updating)\b',
+    'resource':r'\b(?:download|resources?|mb|gb|update|additional)\b',
+    'play':r'\b(?:play|start|tutorial|order|merge|drag|tap|touch|swipe|story|continue)\b',
+    'legal':r'\b(?:legal|eula|notice|conditions)\b', 'button':r'\b(?:click\w*|tapp\w*|button|press\w*)\b',
+    'accepted':r'\b(?:accept\w*|consent\w*|agree|agreed)\b',
+    'data':r'\b(?:data|collect\w*|personal|process\w*|sharing)\b',
+    'settings':r'\b(?:settings|manage|options|choices|preferences|customize)\b',
+}
+def ocr(data, mode):
+    out=subprocess.run(['/usr/bin/tesseract','stdin','stdout','-l','eng','--psm',str(mode),'tsv'],
+        input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=7,check=True,
+        env={'LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1','PATH':'/usr/bin:/bin'})
+    if len(out.stdout)>256*1024:
+        raise ValueError()
+    return parse(out.stdout.decode('utf8'))
+
+def parse(tsv):
+    words=[]
+    for line in tsv.splitlines()[1:]:
+        parts=line.split('\t',11)
+        if len(parts)!=12 or parts[0]!='5':
+            continue
+        x,y,w,h=map(int,parts[6:10])
+        txt=parts[11].lower().strip()
+        if not txt:
+            continue
+        if not 0<=x<x+w<=720 or not 0<=y<y+h<=1280:
+            raise ValueError()
+        words.append((txt,(x,y,w,h),int(float(parts[10])),tuple(parts[1:5])))
+    content=' '.join(w[0] for w in words)
+    flags=[key for key,pattern in FLAGS.items() if re.search(pattern,content)]
+    items=[]
+    for token,box,confidence,ln in words:
+        key=token.strip('.,!? :;~"\'“”()[]')
+        if key not in LABELS:
+            continue
+        others=[w for w in words if w[3]==ln]
+        items.append([key,*box,confidence,len(others)])
+    return {'flags':flags,'words':min(len(words),500),'labels':items[:12]}
+
+def examine(data):
+    if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data)>10*1024**2:
+        raise ValueError()
+    frame=cv.imdecode(np.frombuffer(data,np.uint8),cv.IMREAD_COLOR)
+    if frame is None or frame.shape!=(1280,720,3):
+        raise ValueError()
+    return {'layouts':[ocr(data,i) for i in (11,6)]}
+
+if __name__=='__main__':
+    try:
+        cv.setNumThreads(1)
+        print(json.dumps(examine(sys.stdin.buffer.read(10*1024**2+1)),separators=(',',':')))
+    except Exception:
+        print('{"error":"unavailable"}')

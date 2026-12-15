@@ -259,6 +259,31 @@ function reviewPage(id,bytes,explain=false) {
     maxBuffer:640,cwd:'/',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',PATH:'/usr/bin:/bin'}}));
 }
 
+export async function entryStudy({phone,device,active,inspect,wanted}) {
+  const visible=await phone.visibleGame();
+  const game=wanted||visible;
+  if (!['gossip','tasty','foodstars'].includes(game)) return {stage:'not-game'};
+  const target=games.find(g=>g.id===game);
+  const row=device.apps.find(r=>r.game===game);
+  need(row?.playInstalled===true && row.version && active());
+  if (visible!==game) return {game,stage:'not-visible'};
+  need(await phone.foreground(target)===true && active());
+  const frame=await phone.capture(target);
+  try {
+    need(frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280 && active());
+    const summary=inspect(frame);
+    need(active() && await phone.foreground(target)===true && active());
+    return {game,stage:'screen',summary};
+  } finally {frame.fill(0);}
+}
+
+function inspectEntry(input) {
+  const path=fileURLToPath(new URL('./entry_screen.py',import.meta.url));
+  return JSON.parse(execFileSync(python,['-B',path],{input,timeout:18000,maxBuffer:4096,
+    cwd:'/',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',HOME:'/nonexistent',PATH:'/usr/bin:/bin',
+      OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
+}
+
 async function watchFour(env) {
   const lock=directory+'/focus.lock';
   const end=performance.now()+108000;
@@ -277,6 +302,12 @@ async function watchFour(env) {
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
+    const grant=focusStatus();
+    if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {
+      const review=await entryStudy({device,phone,active:()=>active()&&focusStatus()?.since===grant.since,
+        inspect:inspectEntry});
+      return {review,executed:0,modelCalls:0};
+    }
     const result=await rotate({phone,device,rows:recent(),active,sleep:wait,
       refresh:()=>refreshInventory(phone,active),observe:async expected=>{
       const item=await sample({env:scope,phone,active,expected,sleep:wait,

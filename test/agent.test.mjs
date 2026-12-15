@@ -9,6 +9,7 @@ import {available,daily,enroll,sample,save,summary,queue} from '../ops/agent.mjs
 import {triage,fromPlay} from '../play.mjs';
 import {snapshot} from '../ops/daily-status.mjs';
 import {diagnosePrompts} from '../prompts.mjs';
+import {entryStudy} from '../ops/agent.mjs';
 
 const pin='a'.repeat(64);
 const cfg=['RADAR_PRIVATE_WINDOW=unattended','RADAR_PHONE_TRANSPORT=private-adb',
@@ -78,6 +79,19 @@ test('observations produce GameLab retest hints without recording a merge or exp
   assert.doesNotMatch(readFileSync(file,'utf8'),/private|aaaaaaaaaaaa/);
 });
 
+test('entry evidence is limited to verified visible games and cleared on focus loss',async()=>{
+  const f=fixture('foodstars');
+  const args={phone:f.phone,device:cohort(4),active:()=>true,inspect:()=>({stage:'review'})};
+  assert.equal((await entryStudy({...args,wanted:'tasty'})).stage,'not-visible');
+  await assert.rejects(entryStudy({...args,device:cohort(2)}));
+  assert.equal(f.images.length,0);
+  assert.equal((await entryStudy(args)).stage,'screen');
+  let count=0;
+  f.phone.foreground=async()=>++count===1;
+  await assert.rejects(entryStudy(args));
+  assert.equal(f.images.length,2);
+  assert.ok(f.images.every(frame=>frame.every(v=>v===0)));
+});
 test('unexpected selected foreground is never captured on behalf of another title',async()=>{
   const f=fixture('tasty');
   f.expected='gossip';
