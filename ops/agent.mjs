@@ -284,7 +284,8 @@ async function watchFour(env) {
     const output={focus:result,executed:0,modelCalls:0};
     if (result.stage==='verify-install' && active() && !process.env.INVOCATION_ID) {
       const info=await phone.explainListing(games.find(g=>g.id===result.game)).catch(()=>null);
-      if (info) output.transfer={stage:info.transfer??'unknown',guards:info.guards,matched:info.titles===1};
+      if (info) output.transfer={stage:info.transfer??'unknown',guards:info.guards,matched:info.titles===1,
+        protect:info.protect===true};
     }
     if (result.stage==='check-focus' && result.detail==='store-window' && active() && !process.env.INVOCATION_ID) {
       output.play=await phone.storeInfo(games.find(g=>g.id===result.game)).catch(()=>null);

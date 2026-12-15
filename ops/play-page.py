@@ -311,9 +311,16 @@ def explain(game, data):
                     n.get('password') == 'true' or any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words)):
                 blockers.add(blocked([n])['detail'])
         info['guards'] = sorted(blockers)
+        # Informational only. Do not use the classification of this line in
+        # the button safety check, which still rejects "verified".
+        accounts = {s for group in labels.values() for s in group if ACCOUNT.search(s)}
+        if ('account' in blockers and accounts and not any(n.get('password')=='true' for n in nodes)
+                and all(re.fullmatch(r'Verified by (?:Google )?Play Protect',s,re.I) for s in accounts)):
+            info['protect'] = True
         # Post-click hints are diagnostic only. They can never authorize
         # navigation, another input or a successful installation receipt.
-        if info['titles']==1 and info['installs']==0 and blockers <= {'other','disclosure'}:
+        if (info['titles']==1 and info['installs']==0 and
+                blockers <= ({'other','disclosure','account'} if info.get('protect') else {'other','disclosure'})):
             words = {s.casefold() for group in labels.values() for s in group}
             if any(re.fullmatch(r'installing[.\u2026 ]*',s) for s in words):
                 info['transfer']='installing'

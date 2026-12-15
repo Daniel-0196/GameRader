@@ -350,6 +350,20 @@ test('selected four require known source, enough space, a fresh device check and
   assert.equal(choose(cohort(1),[],['gossip'],true).game,'tasty');
   assert.equal(choose(cohort(3),[],[],true).game,'foodstars');
 });
+test('a completed install cannot advance past a Play account prompt',async t=>{
+  folder(t);enroll(cfg);activate();
+  let calls=0;
+  const phone={freeListing:async(g,reserve)=>{calls++;reserve();return 'submitted';},
+    visibleGame:async()=>null,explainListing:async()=>({titles:1,installs:0,transfer:'open',guards:['account']})};
+  const step=data=>rotate({active:()=>true,device:data,rows:[],phone});
+  assert.equal((await step(cohort())).stage,'submitted');
+  assert.equal((await step(cohort(1))).detail,'guard');
+  assert.equal((await step(cohort(1))).detail,'guard');
+  assert.equal(calls,1);
+  phone.explainListing=async()=>({titles:1,installs:0,transfer:'open',guards:['other']});
+  assert.equal((await step(cohort(1))).game,'tasty');
+  assert.equal(calls,2);
+});
 test('an unrecognized store page holds across sessions, without saving raw content',async t=>{
   folder(t);enroll(cfg);activate();
   let calls=0;

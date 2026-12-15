@@ -76,6 +76,12 @@ class PlayPage(unittest.TestCase):
             self.assertEqual(info.get('transfer'), outcome)
             self.assertNotIn(word, json.dumps(info))
             self.assertNotIn('transfer', explain('tasty', ET.tostring(root)))
+            node(root[0], 'Verified by Play Protect', '[13,720][618,756]')
+            flagged = explain('gossip', ET.tostring(root))
+            self.assertTrue(flagged['protect'])
+            self.assertIn('account', flagged['guards'])
+            self.assertEqual(flagged['transfer'], outcome)
+            self.rejected(root, 'blocked')
             node(root[0], 'Sign-in', '[45,801][687,896]')
             self.assertNotIn('transfer', explain('gossip', ET.tostring(root)))
 

@@ -87,6 +87,21 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
   };
   check();fresh();
   const previous=auth.state;
+  // A completed installation alone does not resolve an account or payment
+  // prompt over Play. Never navigate past an ambiguous handoff.
+  if (previous && ['submitted','verify-install','reserved'].includes(previous.stage) &&
+      auth.reserved.includes(previous.game) && typeof phone.explainListing==='function' &&
+      device.apps.some(a=>a.game===previous.game && a.playInstalled===true && a.version)) {
+    const target=selectedGames.find(g=>g.id===previous.game);
+    const game=await phone.visibleGame();
+    check();
+    if (!game) {
+      const page=await phone.explainListing(target).catch(()=>null);
+      check();
+      if (!page || page.titles!==1 || page.installs || page.guards.some(k=>k!=='other') ||
+          page.transfer!=='open') return put(previous.game,'verify-install','guard');
+    }
+  }
   let verified=false;
   // Older builds rejected the 720x1208 content rectangle before checking
   // its controls. Only a fully validated, still-visible page can qualify.
