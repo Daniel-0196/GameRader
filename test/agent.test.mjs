@@ -1292,7 +1292,7 @@ test('a prior incomplete amount crop gives the next turn back to the ongoing tut
   assert.equal(nextTitle([row,tutorial],when+92*60000).game,'foodstars');
 });
 
-for (const variant of ['unchanged','different','missing','sensitive','untrusted','verified']){
+for (const variant of ['unchanged','different','missing','sensitive','untrusted','verified','shade']){
   test('inspect a repeated blank launcher only on the acknowledged return, remain read-only / '+variant,async t=>{
     folder(t);enroll(cfg);
     const white=[241,58,5,94,0,1,0,0,0];
@@ -1308,6 +1308,7 @@ for (const variant of ['unchanged','different','missing','sensitive','untrusted'
         checks.push(g.id);
         assert.equal(proof,'f'.repeat(64));
         if(variant==='missing')throw Error('PRIVATE');
+        if(variant==='shade')return {tone:'plain',owner:'secondary',extra:'PRIVATE'};
         return variant==='untrusted'?'PRIVATE':'launcher-blank';
       }};
     let n=0;
@@ -1316,8 +1317,9 @@ for (const variant of ['unchanged','different','missing','sensitive','untrusted'
         layouts:[{flags:[]},{flags:[]}]}});
     const result=await runPilot({phone,read});
     assert.deepEqual([result.outcome,result.confirmed,result.used,result.submitted],['review',0,0,1]);
-    assert.deepEqual(checks,['untrusted','verified','missing'].includes(variant)?['gossip']:[]);
-    assert.equal(result.surface?.inspected,variant==='verified'?'launcher-blank':undefined);
+    assert.deepEqual(checks,['untrusted','verified','missing','shade'].includes(variant)?['gossip']:[]);
+    assert.equal(result.surface?.inspected,variant==='verified'?'launcher-blank':variant==='shade'?'details':undefined);
+    assert.equal(result.surface?.tone,variant==='shade'?'plain':undefined);
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|ffffffff/);
     assert.equal(onBudget({game:'gossip',fact:'terms'}),false);
   });

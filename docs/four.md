@@ -152,4 +152,4 @@ ssh -T -F ~/.ssh/gamerader-hk/config gamerader-hk status | node ops/four-panel.m
 
 仅在协议已有一次回执、初次复核近乎全白、从其他游戏切回后两次采样仍完全一致时，允许再做一次只读确认。必须是原本的游戏进程所属应用，手机处于空闲状态，且第三次采样与前两次的完整摘要一致。服务器在内存里检查画面中央是否全白，并将前台窗口与游戏默认启动入口比较。
 
-`surface.inspected` 只保留 `launcher-blank`、`secondary-blank` 或 `details`。窗口不同也可能是应用的启动别名。结果无法说明白屏原因。不会记录类名，不会关闭应用、清空数据、点击页面或重发协议。
+`surface.inspected` 只保留 `launcher-blank`、`secondary-blank` 或 `details`。当结果是 `details` 时，`owner` 仅区分与默认游戏启动入口相同或不同，`tone` 区分近白、浅色、仅边缘有深色、低对比、稀疏细节和明显内容。这些固定类别仅供说明。窗口不同也可能是应用的启动别名。结果无法说明白屏原因。不会记录类名，不会关闭应用、清空数据、点击页面或重发协议。

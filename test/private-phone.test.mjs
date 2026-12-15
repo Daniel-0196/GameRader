@@ -599,7 +599,10 @@ test('blank return check binds an exact third frame and never changes the game o
   const picture=(detail=false)=>{
     const bytes=Buffer.alloc(2161*1280,255);
     for(let i=0;i<bytes.length;i+=2161)bytes[i]=0;
-    if(detail)bytes[2161*470+3]=254;
+    if(detail===true)bytes[2161*470+3]=254;
+    if(detail==='edge')bytes[2161*470+3]=0;
+    if(detail==='mark')bytes[2161*470+222]=30;
+    if(detail==='gray')bytes[2161*470+222]=200;
     return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
       chunk('IDAT',deflateSync(bytes)),chunk('IEND',Buffer.alloc(0))]);
   };
@@ -607,9 +610,12 @@ test('blank return check binds an exact third frame and never changes the game o
   const primary=focus.replace(game.pkg,g.pkg);
   const settings={...listingPage,focus:primary,capture:image,resolve:g.pkg+'/com.unity3d.player.GameActivity'};
   for(const [opts,level] of [[{},'launcher-blank'],[{resolve:g.pkg+'/.Main'},'secondary-blank'],
-    [{capture:second},'details']]) {
+    [{capture:second},{owner:'launcher',tone:'plain'}],
+    [{capture:picture('edge')},{owner:'launcher',tone:'edges'}],
+    [{capture:picture('gray')},{owner:'launcher',tone:'muted'}],
+    [{capture:picture('mark'),resolve:g.pkg+'/.Main'},{owner:'secondary',tone:'sparse'}]]) {
     const {adapter,calls}=setup({...settings,...opts});
-    assert.equal(await adapter.inspectBlankReturn(g,sha(opts.capture||image)),level);
+    assert.deepEqual(await adapter.inspectBlankReturn(g,sha(opts.capture||image)),level);
     assert.ok(calls.every(c=>['id','lock','power','route','focus','resolve','capture'].includes(c.kind)));
     assert.equal(calls.filter(c=>c.kind==='capture').length,1);
   }

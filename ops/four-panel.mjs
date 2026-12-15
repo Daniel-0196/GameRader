@@ -396,7 +396,11 @@ function reading(g) {
       ['flat','两次采样均接近纯色'],['detail','画面有细节，尚未识别引导'],['unclear','画面仍待确认']]).get(s.kind);
     if(g.id==='gossip' && s.kind==='light' && s.fixed && s.returned &&
        ['launcher-blank','secondary-blank','details'].includes(s.inspected)){
-      const what=s.inspected==='details'?'画面中央仍有细节，尚未辨认内容。':
+      const kind=new Map([['plain','中央近乎纯白'],['faint','中央颜色很浅'],['edges','深色像素只在边缘'],
+        ['muted','中央对比度偏低'],['sparse','中央有少量深色像素'],['content','中央有明显内容']]).get(s.tone);
+      const detail=kind && ['launcher','secondary'].includes(s.owner)?
+        (s.owner==='launcher'?'游戏启动窗口':'与启动入口不同的窗口')+'，'+kind+'。':'画面并非全白，尚未辨认内容。';
+      const what=s.inspected==='details'?detail:
         s.inspected==='launcher-blank'?'当前是游戏启动窗口，画面中央全白。':'前台与游戏启动窗口不同，画面中央全白。';
       return ['切回后仍未识别到游戏',what+'三次采样一致，未重复点击协议。'];
     }

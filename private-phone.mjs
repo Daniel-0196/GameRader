@@ -322,11 +322,25 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           checkPng(png);
           ensure(createHash('sha256').update(png).digest('hex')===expected && await component()===before);
           f=decode(png,{opaque:true});
+          let min=255,max=0,dark=0,interior=0,contrast=0;
           for(let y=84;y<1196;y++)for(let x=0;x<720;x++) {
             const [r,g,b]=f.rgb(x,y);
-            if(r!==255 || g!==255 || b!==255)return 'details';
+            min=Math.min(min,r,g,b);max=Math.max(max,r,g,b);
+            if(Math.min(r,g,b)<240) {
+              dark++;
+              if(x>=40 && x<680 && y>=145 && y<1135){
+                interior++;
+                if(Math.min(r,g,b)<165)contrast++;
+              }
+            }
           }
-          return main?'launcher-blank':'secondary-blank';
+          if(min===255)return main?'launcher-blank':'secondary-blank';
+          // A single antialiased edge or an off-white canvas is enough
+          // to fail the pure-white test. Distinguish these from actual
+          // contrast in the interior. No image statistics are returned.
+          const tone=!dark?(max-min<=3?'plain':'faint'):!interior?'edges':
+            !contrast?'muted':interior<=1500?'sparse':'content';
+          return {owner:main?'launcher':'secondary',tone};
         } finally {f?.clear();png.fill(0);}
       });
     },

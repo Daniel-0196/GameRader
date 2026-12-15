@@ -125,8 +125,10 @@ function displayProbe(raw) {
     [a,b].every(v=>v[1]>15 && v[5]>5)?'detail':'unclear';
   const inspect=kind==='light' && raw.fixed && raw.returned===true &&
     ['details','launcher-blank','secondary-blank'].includes(raw.inspected);
+  const detail=inspect && raw.inspected==='details' && ['launcher','secondary'].includes(raw.owner) &&
+    ['plain','faint','edges','muted','sparse','content'].includes(raw.tone);
   return {first:a,second:b,fixed:raw.fixed,kind,...(raw.returned===true?{returned:true}:{}),
-    ...(inspect?{inspected:raw.inspected}:{})};
+    ...(inspect?{inspected:raw.inspected}:{}),...(detail?{owner:raw.owner,tone:raw.tone}:{})};
 }
 function clean(r) {
   const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
@@ -630,7 +632,8 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
             try {
               const inspected=await phone.inspectBlankReturn(target,a.proof);
               check();
-              r.surface=displayProbe({...r.surface,inspected});
+              r.surface=displayProbe({...r.surface,...(typeof inspected==='string'?{inspected}:
+                {inspected:'details',owner:inspected?.owner,tone:inspected?.tone})});
             } catch { /* Diagnostics never clear the review state. */ }
           }
         }
