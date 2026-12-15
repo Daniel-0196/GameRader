@@ -457,3 +457,26 @@ test('a nonstandard public store class is diagnostic data only, never a grant to
   assert.equal(await f.adapter.inspectListing(phoneGames[0]),'store-window');
   assert.equal(f.calls.some(c=>c.kind==='tap'),false);
 });
+
+test('exact transparent Play screen requires both handlers and still stops at parental or payment checks',async()=>{
+  const top=listingPage.focus(2).replace('activities.MainActivity','transparentmainactivity.TransparentMainActivityPrivate');
+  const resolve=(_,env,cmd)=>cmd.includes('market://')?
+    'com.android.vending/com.google.android.finsky.activities.MarketDeepLinkHandlerActivity':
+    'com.android.vending/.AssetBrowserActivity';
+  for (const [patch,expected] of [
+    [{},'page-ready'],[{focus:top.replace('TransparentMain','ParentalCheck')},'store-window'],
+    [{resolve:'com.android.vending/.AssetBrowserActivity'},'store-window'],
+    [{resolve:'com.android.vending/com.google.android.finsky.activities.MarketDeepLinkHandlerActivity'},'store-window'],
+    [{reviewPage:()=>({status:'blocked',detail:'payment'})},'blocked-payment'],
+    [{reviewPage:()=>({status:'blocked',detail:'safety'})},'blocked-safety']]) {
+    const f=setup({...listingPage,focus:top,resolve,...patch});
+    assert.equal(await f.adapter.inspectListing(phoneGames[0]),expected);
+    assert.ok(!f.calls.some(c=>['tap','listing','start'].includes(c.kind)));
+    if (expected==='page-ready') assert.equal(f.calls.filter(c=>c.kind==='resolve').length,5);
+  }
+  const f=setup({...listingPage,focus:top,resolve,reviewPage:()=>({status:'blocked',detail:'account'})});
+  let reserves=0;
+  assert.equal(await f.adapter.freeListing(phoneGames[0],()=>reserves++,async()=>{}),'blocked-account');
+  assert.equal(reserves,0);
+  assert.ok(!f.calls.some(c=>c.kind==='tap'));
+});

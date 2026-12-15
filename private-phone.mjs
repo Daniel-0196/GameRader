@@ -14,6 +14,8 @@ const originals = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].in
   .map(g => [g.id, g.pkg]));
 // Inventory membership alone never grants foreground access.
 const play='com.android.vending';
+const transparentStore='com.google.android.finsky.transparentmainactivity.TransparentMainActivityPrivate';
+const detailsHandler='com.google.android.finsky.activities.MarketDeepLinkHandlerActivity';
 const sensitive = /login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview/i;
 const launcher = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
 const existingActivity = new Set([
@@ -198,6 +200,20 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     if (result[1]===play && selected) {
       const name=expand(result[2]);
       if (/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(name)) return play;
+      // In this build the link resolver forwards to a separate store activity.
+      // "Transparent" contains "parent". Match only this exact component and
+      // verify the two installed handlers before the usual XML checks.
+      if (name===transparentStore) {
+        if (resolved.has(name)) return play;
+        try {
+          if (await playComponent(launcher)!==play+'.AssetBrowserActivity') return 'store-window';
+          for (const g of selectedGames) {
+            if (await playComponent(detailsIntent(g.pkg))!==detailsHandler) return 'store-window';
+          }
+        } catch {return 'store-window';}
+        resolved.add(name);
+        return play;
+      }
       // Accept a different build's activity only if Package Manager resolves
       // it as the explicit market details handler for every selected URI.
       if (!/^[a-zA-Z][\w.$]{0,180}$/.test(name) ||
@@ -226,6 +242,12 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
   }
   const resolved=new Set();
   const expand=name=>name.startsWith('.')?play+name:name;
+  const detailsIntent=pkg=>'-a android.intent.action.VIEW -d market://details?id='+pkg;
+  async function playComponent(intent) {
+    const out=await adb(['shell','cmd package resolve-activity --brief --user 0 '+intent+' -p '+play]);
+    const m=out.trim().split('\n').at(-1)?.trim().match(/^com\.android\.vending\/([\w.$]+)$/);
+    return m?expand(m[1]):null;
+  }
   async function focused() {
     const result=await focusClass();
     ensure(!['focus-invalid','sensitive','store-window'].includes(result));
@@ -280,12 +302,11 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
       const publicClass=s=>/^(?:com\.android\.vending|com\.google\.android\.(?:finsky|play))\.(?:[A-Za-z_][\w$]*\.){0,12}[a-zA-Z_][\w$]*$/.test(s) &&
         s.length<=144 && !/\d{3}/.test(s) && !sensitive.test(s) ? s : null;
       const info={activity:publicClass(name),link:null,launcher:null,screen:'unavailable'};
-      for (const [key,intent] of [['link','-a android.intent.action.VIEW -d market://details?id='+pkg],
+      for (const [key,intent] of [['link',detailsIntent(pkg)],
           ['launcher',launcher]]) {
         try {
-          const out=await adb(['shell','cmd package resolve-activity --brief --user 0 '+intent+' -p '+play]);
-          const component=out.trim().split('\n').at(-1)?.trim().match(/^com\.android\.vending\/([\w.$]+)$/);
-          if (component) info[key]=publicClass(expand(component[1]));
+          const component=await playComponent(intent);
+          if (component) info[key]=publicClass(component);
         } catch {}
       }
       if (!info.activity) {
