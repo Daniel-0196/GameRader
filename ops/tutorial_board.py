@@ -6,7 +6,7 @@ import cv2 as cv
 import numpy as np
 
 
-def fit_grid(cols, rows):
+def fit_grid(cols, rows, *, reject_conflict=False):
     """Fit the 7-column board from independent edge votes, not icon centroids."""
     def hits(points, positions):
         return sum(max([v for x, v in points if abs(x-y) <= 4 and v >= 12] or [0]) > 0 for y in positions)
@@ -32,6 +32,8 @@ def fit_grid(cols, rows):
     lead = fits[0]
     for f in fits[1:]:
         if f[0] != lead[0] or f[2] != lead[2] or abs(f[1]-lead[1]-lead[2]/10) > 4:
+            if reject_conflict:
+                raise ValueError('Conflicting board phases')
             return []
     return lead
 

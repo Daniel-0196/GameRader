@@ -40,7 +40,7 @@ def unguarded(data):
 
 def geometry(frame):
     roi=frame[256:1040]
-    return fit_grid(seams(roi,True),seams(roi,False))
+    return fit_grid(seams(roi,True),seams(roi,False),reject_conflict=True)
 
 
 def equivalent(one,two):
@@ -162,17 +162,21 @@ def inspect(frames,video,read=bubble,decode_video=read_movie):
     grid=geometry(frames[0])
     end=geometry(frames[-1])
     if not equivalent(grid,end):
-        if len(frames)<12 or (grid and end):
+        if grid and end:
+            out['lattice']=[1,1,1]
             return out
-        # An occluded frame may lose a seam vote. Require a lattice from
-        # both ends of this batch and reject any contradictory fit.
+        if len(frames)<6:
+            return out
+        # A pointer can obscure one edge. Inspect three distinct samples
+        # from each end, never substitute an earlier batch or fill pixels.
         start_fits=[g for g in [grid,geometry(frames[1]),geometry(frames[2])] if g]
         end_fits=[g for g in [end,geometry(frames[-2]),geometry(frames[-3])] if g]
-        if not start_fits or not end_fits:
+        fits=start_fits+end_fits
+        conflict=any(not equivalent(g,h) for g in fits for h in fits)
+        out['lattice']=[len(start_fits),len(end_fits),int(conflict)]
+        if not start_fits or not end_fits or len(fits)<3 or conflict:
             return out
         grid=start_fits[0]
-        if not all(equivalent(grid,g) for g in start_fits+end_fits):
-            return out
     out['grid']=grid
     out['stage']='prompt'
     rect=bubble_rect(frames[0])

@@ -92,6 +92,12 @@ function save(traceAt,data) {
   return view;
 }
 
+// The last two counters record support, not spatial coordinates. Demand
+// the original geometry exactly and validate both sets of votes separately.
+function sameLattice(a,b) {
+  return [a,b].every(g=>Array.isArray(g) && g.length===5 && g.every(Number.isSafeInteger) &&
+    g[3]>=6 && g[3]<=8 && g[4]>=5 && g[4]<=6) && a.slice(0,3).every((v,i)=>b[i]===v);
+}
 function centre(grid,row,col) {
   const [x,y,step]=grid;
   const round=n=>Math.floor(n+.5);
@@ -118,7 +124,7 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
       !['tracked','animation'].includes(trace.stage) || trace.candidates!==1 ||
       !(Date.parse(study.at)>=Date.parse(study.sourceAt) && Date.parse(trace.at)>=Date.parse(study.at) &&
         now>=Date.parse(trace.at) && now-Date.parse(trace.at)<30*60000) ||
-      !same(study.detail?.grid,trace.grid) || !directed(trace.grid,trace.pair,trace.motion))return false;
+      !sameLattice(study.detail?.grid,trace.grid) || !directed(trace.grid,trace.pair,trace.motion))return false;
   const pairs=study.detail.pairs.filter(p=>p[4]>=92 && p[5]<=12 && p[6]<=13);
   return pairs.length===1 && same(pairs[0].slice(0,4),trace.pair) &&
     study.detail.tokens.length===3 && study.detail.tokens.every(p=>p.tags.includes('merge') &&
@@ -139,7 +145,7 @@ function checked(frame,left,diagnose) {
 function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=false) {
   const {grid,pair,rect,motion,score,clear,identical,near,zones,pulse}=clean(data);
   need(data.stage==='ready' && score.length===clear &&
-    score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && same(trace.grid,grid) && same(trace.pair,pair) &&
+    score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && sameLattice(trace.grid,grid) && same(trace.pair,pair) &&
     same(rect,study.detail.bubble) && motion.direction===trace.motion.direction);
   const expected=directed(grid,pair,motion);
   need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
@@ -150,7 +156,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
   let first,second,lock;
   if(pulse) {
     const measured=prior && localized(prior.zones) && same(prior.pair,pair) &&
-      same(prior.rect,rect) && same(prior.grid,grid) && prior.motion.direction===motion.direction;
+      same(prior.rect,rect) && sameLattice(prior.grid,grid) && prior.motion.direction===motion.direction;
     const observed=live && consensus && trace.candidates===1 && !!directed(trace.grid,trace.pair,trace.motion) &&
       trace.motion.outside<=45 && trace.motion.clear>=5 && study.sourceAt && trace.studyAt===study.at &&
       zones?.samples>=3;
@@ -174,7 +180,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   const spatial=!live && old?.traceAt===trace?.at && old?.stage==='animation' &&
     old.clear>=2 && old.identical===1 && !old.zones && !old.surveyed;
   const pulse=!live && old?.traceAt===trace?.at && old?.stage==='animation' && localized(old.zones) &&
-    !old.calibrated && old.identical===1 && same(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    !old.calibrated && old.identical===1 && sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     old.motion?.direction===trace.motion?.direction && directed(old.grid,old.pair,old.motion) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
   const probe=!live && old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed && !old.consensus &&

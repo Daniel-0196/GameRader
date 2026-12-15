@@ -44,7 +44,11 @@ class SurveyTest(unittest.TestCase):
         v = [[46,80],[672,70],[136,35],[226,32],[315,31],[270,30],[360,30],[449,22],[404,19],[539,18]]
         h = [[338,87],[325,79],[882,70],[302,66],[785,64],[696,64],[427,43],[517,43],[606,43]]
         self.assertEqual(fit_grid(v,h),[46,338,894,6,6])
-        self.assertEqual(fit_grid(v[:4],h),[])
+        self.assertEqual(fit_grid(v[:4],h,reject_conflict=True),[])
+        extra=[[360+round(89.4*i),70] for i in range(6)]
+        self.assertEqual(fit_grid(v,h+extra),[])
+        with self.assertRaises(ValueError):
+            fit_grid(v,h+extra,reject_conflict=True)
         frames = patterned()
         for f in frames:
             f[494:574, 230:310] = f[494:574, 140:220]

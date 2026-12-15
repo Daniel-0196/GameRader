@@ -256,6 +256,20 @@ class ClearBatch(unittest.TestCase):
             with patch.object(m,'geometry',side_effect=answer):
                 self.assertEqual(m.inspect(frames,None,lambda *_:words())['stage'],'grid')
 
+    def test_short_video_lattice_requires_three_fits_and_agreement_across_both_ends(self):
+        frames=[scene()]*6
+        def trial(replies):
+            with patch.object(m,'geometry',side_effect=replies):
+                return m.inspect(frames,None,lambda *_:words())
+        r=trial([[],[],GRID,[],GRID,GRID])
+        self.assertEqual(r['stage'],'video')
+        self.assertEqual(r['lattice'],[1,2,0])
+        self.assertEqual(trial([[],[],GRID,[],[],GRID])['stage'],'grid')
+        self.assertEqual(trial([GRID,[],GRID,GRID,[],[]])['stage'],'grid')
+        conflict=trial([[],GRID,GRID,[45,400,900,7,5],GRID,GRID])
+        self.assertEqual(conflict['lattice'],[2,3,1])
+        self.assertEqual(conflict['stage'],'grid')
+
     def test_explanation_provides_categories_not_words(self):
         def read(f,extra,include):
             if not extra:

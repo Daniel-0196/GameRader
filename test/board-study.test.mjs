@@ -348,3 +348,38 @@ test('run successive independent checks within a tick, with no token replay on l
   const lost=await boardSeries(ctx,{study:()=>study,track:()=>({stage:'foreground'}),match:()=>assert.fail()});
   assert.equal(lost.stage,'foreground');
 });
+
+test('one fresh geometry sample after a missed edge cannot replay a prior proposal',async t=>{
+  const {ctx,study,images}=batch(t);
+  let seen=0;
+  const measure=()=>traceBoard(ctx,{study,diagnose,analyze:()=>{
+    seen++;
+    return {stage:'grid',lattice:[0,2,0]};
+  }});
+  const prior=await measure();
+  assert.equal(prior.stage,'grid');
+  assert.ok(canTrace(ctx,study,prior));
+  assert.ok(!canTrace(ctx,study,{...prior,lattice:[2,2,1]}));
+  assert.ok(!canTrace(ctx,study,{...prior,stage:'guard'}));
+  assert.ok(!canTrace(ctx,study,prior,Date.now()+21*60000));
+  ctx.pilot.games[0].tutorial={proposal:'hold'};
+  assert.ok(!canTrace(ctx,study,prior));
+  delete ctx.pilot.games[0].tutorial;
+  const next=await measure();
+  assert.equal(next.resampled,true);
+  assert.deepEqual(traceStatus(),next);
+  assert.equal(await measure(),undefined);
+  assert.equal(seen,2);
+  assert.equal(images.length,12);
+  assert.ok(images.every(f=>f.every(n=>n===0)));
+  assert.throws(()=>cleanTrace({stage:'grid',lattice:[4,0,1]}));
+});
+test('line counts may vary, but both fits and every coordinate remain mandatory',async t=>{
+  const {ctx,study,trace,data,gate}=batch(t);
+  const fits=grid=>canMatch(ctx,study,{...trace,grid});
+  assert.ok(fits([46,338,894,7,5]));
+  for(const g of [[46,338,894,5,6],[46,338,894,7,4],[47,338,894,7,5],[46,338,895,7,5],[46,339,894,7,5]])
+    assert.ok(!fits(g));
+  const batchResult=await gate({analyze:()=>({...data,grid:[46,338,894,8,5]})});
+  assert.ok(batchResult.proof);
+});

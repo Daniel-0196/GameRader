@@ -16,6 +16,8 @@ const count=(n,max)=>{need(Number.isSafeInteger(n)&&n>=0&&n<=max);return n;};
 export function cleanTrace(data) {
   need(stages.includes(data.stage));
   const out={stage:data.stage};
+  if(data.resampled===true)out.resampled=true;
+  if(data.lattice)out.lattice=numbers(data.lattice,[3,3,1]);
   if (data.grid)out.grid=numbers(data.grid,[85,410,990,8,6]);
   if (data.candidates!==undefined)out.candidates=count(data.candidates,84);
   if (data.pair)out.pair=numbers(data.pair,[6,7,6,7]);
@@ -58,8 +60,15 @@ function save(studyAt,data) {
 
 export function canTrace(ctx,study,previous,now=Date.now()) {
   const detail=study?.detail;
+  // One new read-only clip if the previous one could not establish
+  // geometry. Never retry after a conflict, a guard or any proposed input.
+  const resample=previous?.game===title.id && previous.stage==='grid' && !previous.resampled &&
+    !previous.grid && !previous.motion && !previous.lattice?.[2] &&
+    Date.parse(previous.at)>=Date.parse(study?.at) && now>=Date.parse(previous.at) &&
+    now-Date.parse(previous.at)<20*60000 &&
+    ctx.pilot?.games?.some(r=>r.game===title.id && r.used===0 && r.submitted===0 && !r.tutorial);
   return qualifiedBoard({...ctx,now}) && study?.game===title.id && study.stage==='measured' &&
-    study.sourceAt===ctx.advisor.last.at && previous?.studyAt!==study.at &&
+    study.sourceAt===ctx.advisor.last.at && (previous?.studyAt!==study.at || resample) &&
     now>=Date.parse(study.at) && now-Date.parse(study.at)<=30*60000 &&
     detail?.tokens.length===3 && detail.tokens.every(p=>p.tags.includes('merge') &&
       p.tags.every(v=>['merge','item','pair','move','make'].includes(v))) &&
@@ -77,7 +86,9 @@ function inspect(stream,python) {
 
 export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus()}={}) {
   const {active,left,phone,wait,python}=ctx;
-  if (!active() || left()<62000 || !canTrace(ctx,study,traceStatus()))return;
+  const prior=traceStatus();
+  if (!active() || left()<62000 || !canTrace(ctx,study,prior))return;
+  const finish=data=>save(study.at,{...data,resampled:prior?.studyAt===study.at});
   let stage='foreground', stream, clip;
   const chunks=[];
   try {
@@ -112,9 +123,9 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     const data=cleanTrace(analyze(stream,python));
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
-    return save(study.at,data);
+    return finish(data);
   } catch {
-    if (active())return save(study.at,{stage});
+    if (active())return finish({stage});
   } finally {
     for (const c of chunks)c.fill(0);
     stream?.fill(0);clip?.fill(0);
