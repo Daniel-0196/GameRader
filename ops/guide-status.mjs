@@ -6,7 +6,8 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {games} from '../history.mjs';
 import {privatePhone} from '../private-phone.mjs';
-import {localDiagnosis,cleanGuard} from '../prompts.mjs';
+import {localDiagnosis,cleanGuard,cleanCues} from '../prompts.mjs';
+import {selectedIds} from '../phone-catalog.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 
 const game = games.find(g=>g.id==='yumtopia');
@@ -73,14 +74,17 @@ export async function observe({phone,active,inspect,prompts=localDiagnosis,sleep
           // No cross-game templates. Generic OCR signals never claim a free action.
           const cues=['event','order','merge','continue'].filter(t=>tags.includes(t));
           if (!cues.length && tags.includes('instruction')) cues.push('instruction');
+          const features=selectedIds.includes(target.id)?cleanCues(evidence.features??[]):[];
+          if (!cues.length && features.length) cues.push('feature');
           if (cues.length!==1) return stop('unclassified');
-          frames.push({phase:'hint-'+cues[0],cost:'unknown'});
+          frames.push({phase:'hint-'+cues[0],cost:'unknown',...(features.length?{features}:{})});
         }
       } finally { image.fill(0); }
       stage='foreground';
       need(active() && await phone.foreground(target)===true && active());
     }
-    return frames[0].phase===frames[1].phase && frames[0].cost===frames[1].cost
+    return frames[0].phase===frames[1].phase && frames[0].cost===frames[1].cost &&
+      JSON.stringify(frames[0].features)===JSON.stringify(frames[1].features)
       ? {observed:true,...frames[0]} : stop('disagreement');
   } catch { return stop(stage); }
 }

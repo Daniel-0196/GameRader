@@ -353,3 +353,30 @@ test('rotate verified Play installs in order, leaving guarded games untouched',a
   }
   assert.equal(choose(device,rows,[],true).stage,'manual-review');
 });
+
+test('only four matching readings from a selected game can contribute semantic features',async t=>{
+  folder(t);enroll(cfg);
+  for(const [game,words,features] of [
+    ['gossip','Orders - Ends in 3d',['orders','timer']],
+    ['tasty','Winter album workshop',['album','workshop']],
+    ['travel','Generator ready in 32s',['generator','cooldown']],
+    ['foodstars','Season pass daily goals',['season','milestone']],
+  ]) {
+    const f=fixture(game);
+    f.env.RADAR_SCREEN_GAMES=game;
+    f.prompts=()=>diagnosePrompts([words+' PRIVATE',words]);
+    const row=await sample(f);
+    assert.equal(row.current.observed,true);
+    assert.deepEqual(row.current.features,features);
+    save(row);
+    assert.throws(()=>save({...row,current:{...row.current,features:['PRIVATE']}}));
+    assert.deepEqual(summary().coverage.find(r=>r.game===game).features,features);
+    f.prompts=()=>diagnosePrompts([words+' consent',words]);
+    assert.equal((await sample(f)).current.reason,'screen-guard');
+    f.prompts=()=>diagnosePrompts([words,'']);
+    assert.equal((await sample(f)).current.reason,'unclassified');
+    f.prompts=()=>{const s=f.images.length%2?'Workshop':'Generator';return diagnosePrompts([s,s]);};
+    assert.equal((await sample(f)).current.reason,'disagreement');
+  }
+  assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
+});

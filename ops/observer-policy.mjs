@@ -6,7 +6,7 @@ const previousStates=['absent','recorded','reserved-unknown','advanced-unknown',
 const stops=['idle','paused','foreground','capture','screen','loading','cost-or-guard',
   'screen-guard','energy-hint','detector','unclassified','disagreement'];
 const tutorials=['order','other-merge','generator','adjacent-boxes'];
-const hints=['hint-event','hint-order','hint-merge','hint-continue','hint-instruction'];
+const hints=['hint-event','hint-order','hint-merge','hint-continue','hint-instruction','hint-feature'];
 
 function read(row) {
   const {at,game,previous,source,executed,modelCalls,current:c}=row;

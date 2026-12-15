@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {clock} from '../history.mjs';
 import {phoneGames as games,phoneIds as ids,selectedIds} from '../phone-catalog.mjs';
 import {privatePhone,selectedPhone} from '../private-phone.mjs';
-import {cleanGuard} from '../prompts.mjs';
+import {cleanGuard,cleanCues} from '../prompts.mjs';
 import {inspector, observe, settings} from './guide-status.mjs';
 import {plan} from './observer-policy.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
@@ -106,9 +106,14 @@ function redact({game,current:c,executed,modelCalls,source}) {
     need(game && (game==='yumtopia'
       ? ['order','other-merge','generator','adjacent-boxes'].includes(c.phase) &&
         ['free','unknown'].includes(c.cost)
-      : ['hint-event','hint-order','hint-merge','hint-continue','hint-instruction'].includes(c.phase) &&
+      : ['hint-event','hint-order','hint-merge','hint-continue','hint-instruction','hint-feature'].includes(c.phase) &&
         c.cost==='unknown'));
     current={observed:true,phase:c.phase,cost:c.cost};
+    if (c.features!==undefined || c.phase==='hint-feature') {
+      need(selectedIds.includes(game));
+      current.features=cleanCues(c.features);
+      need(current.features.length>0);
+    }
   } else {
     need(['idle','paused','foreground','capture','screen','loading','cost-or-guard','screen-guard','energy-hint',
       'detector','unclassified','disagreement'].includes(c.reason));
@@ -150,7 +155,8 @@ export function queue() {
     samples++;
     if (!game || current.reason==='paused') { skipped++; last=''; continue; }
     const cue=[game,current.phase||current.reason,current.cost,
-      current.guard?.psm11,current.guard?.psm6,current.guard?.risk11,current.guard?.risk6].join('/');
+      current.guard?.psm11,current.guard?.psm6,current.guard?.risk11,current.guard?.risk6,
+      current.features?.join(',')].join('/');
     if (cue===last) { repeated++; continue; }
     last=cue;
     const key=game+'/'+retest;
@@ -180,7 +186,8 @@ export function summary() {
   if (rows.length) {
     const {at,game,current:c}=rows.at(-1);
     const status=c.observed?c.phase:c.reason;
-    data.last={game,at,status,...decision(c),...(c.guard?{guard:c.guard}:{})};
+    data.last={game,at,status,...decision(c),...(c.guard?{guard:c.guard}:{}),
+      ...(c.features?{features:c.features}:{})};
   }
   return data;
 }
@@ -223,7 +230,8 @@ export function coverage(rows) {
     const {at,current}=seen.at(-1);
     const frames=seen.filter(({current:c})=>c.observed || ['screen-guard','cost-or-guard','loading',
       'energy-hint','unclassified','disagreement','detector'].includes(c.reason));
-    out.push({game,at,checks:seen.length,withFrame:frames.length,
+    const features=[...new Set(seen.flatMap(row=>row.current.features??[]))];
+    out.push({game,at,checks:seen.length,withFrame:frames.length,...(features.length?{features}:{}),
       stable:seen.filter(row=>row.current.observed).length,
       last:current.observed?current.phase:current.reason,...(current.guard?{guard:current.guard}:{})});
   }

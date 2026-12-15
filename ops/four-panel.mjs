@@ -1,0 +1,227 @@
+// Render only. Usage: node ops/four-panel.mjs status.json store.json /absolute/panel.html
+import {readFileSync, writeFileSync, lstatSync, constants, openSync, closeSync, fstatSync, ftruncateSync} from 'node:fs';
+import {isAbsolute,resolve} from 'node:path';
+import {selectedGames} from '../phone-catalog.mjs';
+
+const [input,storePath,output]=process.argv.slice(2);
+const valid=b=>{if(!b)throw Error('无法核对本次观察数据');};
+valid(process.argv.length===5 && resolve(storePath)!==resolve(output) && isAbsolute(output) && /\.html?$/i.test(output) && resolve(input)!==resolve(output));
+function load(path) {
+  const stat=lstatSync(path);
+  valid(stat.isFile() && stat.size < 1024*1024);
+  return JSON.parse(readFileSync(path,{encoding:'utf8',flag:constants.O_NOFOLLOW|constants.O_RDONLY}));
+}
+const data=load(input),store=load(storePath);
+valid(data && typeof data==='object' && !Array.isArray(data) && Array.isArray(store));
+const games=[
+  {id:'gossip',name:'Gossip Harbor',cn:'绯闻港口',pkg:'com.mergegames.gossipharbor',topic:'订单节奏',
+    icon:'M4 14h24l-4 9H9zM15 4v10m1-10 8 7h-8M4 27q3-3 6 0t6 0t6 0t6 0',
+    ask:'节日任务会占用主线订单位吗？',evidence:'对照活动开启前后的订单栏，记录同屏订单数、刷新条件和奖励变化。'},
+  {id:'tasty',name:'Tasty Travels',pkg:'com.fatmerge.global',topic:'图鉴与相册',
+    icon:'M6 5h19v23H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zm-3 19q1-2 3-2h19M8 5v17m8-13 1.6 3 3.4.5-2.5 2.4.6 3.4-3.1-1.6-3.1 1.6.6-3.4-2.5-2.4 3.4-.5z',
+    ask:'相册的卡包从哪里获得？',evidence:'检查订单、工坊和任务的奖励预览，再对照相册中的卡片来源与重复卡说明。'},
+  {id:'travel',name:'Travel Town',pkg:'io.randomco.travel',topic:'生产器',
+    icon:'M29 16a13 13 0 1 1-26 0 13 13 0 1 1 26 0zM22 10l-4 8-8 4 4-8zM16 4v2m0 20v2M4 16h2m20 0h2',
+    ask:'活动物品从哪条生产链出现？',evidence:'沿物品来源回看生产器，记录是否独立于主棋盘、是否消耗体力，以及冷却提示。'},
+  {id:'foodstars',name:'Foodstars',pkg:'com.merge.game.foodstars',topic:'赛季与目标',
+    icon:'M16 3l4 8.2 9 1.3-6.5 6.3L24 28l-8-4.3L8 28l1.5-9.2L3 12.5l9-1.3zM13 16h.1m5.8 0h.1m-5.5 3q2.5 2 5 0',
+    ask:'订单、集卡和剪贴簿会共用一条进度吗？',evidence:'对照三个活动的目标、积分图标和结算时间，检查是否存在共用的赛季奖励轨道。'}
+];
+const translated=new Map([
+  ['Take a bite and save the holiday season!','尝一口美食，拯救这个假日季！'],
+  ['New Album: Winter Gathering','全新相册《冬日欢聚》'],
+  ['New: Christmas Workshop','全新活动「圣诞工坊」'],
+  ['Which Christmas gift will you merge first?','你想先合成哪份圣诞礼物？'],
+  ['Light up the Christmas spirit! Collect winter cards and win holiday rewards!','点亮圣诞，收集冬日卡片赢节日奖励！'],
+  ['Thanksgiving gifts are on the way! Complete orders to unlock awesome rewards!','感恩节好礼将至，完成订单解锁奖励！'],
+  ['Put on fluffy PJs! Make Christmas crafts and a custom scrapbook to win gifts!','穿上毛绒睡衣，做圣诞手工和专属剪贴簿赢礼物！']
+]);
+const phases=new Map(Object.entries({
+  'hint-feature':'玩法提示','hint-event':'活动提示','hint-merge':'合成提示','hint-order':'订单提示','hint-continue':'继续提示','hint-instruction':'操作提示',
+  'cost-or-guard':'安全暂停 · 消耗待核实','screen-guard':'安全暂停 · 需复核界面','energy-hint':'安全暂停 · 体力提示',
+  'idle':'设备或空闲状态未确认','paused':'观察已暂停','loading':'游戏加载中','capture':'未取得画面','screen':'画面校验未通过',
+  'foreground':'前台未确认','detector':'未完成识别','disagreement':'两帧提示不一致','unclassified':'画面未分类'
+}));
+const stages=new Map(Object.entries({
+  'check-storage':'待核对可用空间','check-source':'待核对安装来源','verify-install':'安装待复核','submitted':'安装请求已提交，待复核',
+  'installed':'安装状态待复核','check-screen':'待核对画面','check-app':'待核对应用','blocked':'暂停观察，待复核','observed':'已识别界面提示',
+  'expired':'安装时段已结束','check-listing':'待核对商店详情','opening':'正在打开商店页','reserved':'已预留安装次数，结果未确认',
+  'check-focus':'前台应用待复核','check-device':'待核对设备','manual-review':'待人工复核','loading':'加载中','pause':'已暂停',
+  'check-page':'商店页面待复核','no-space':'可用空间不足','cooldown':'等待下轮检查'
+}));
+const details=new Map(Object.entries({
+ 'blocked':'商店提示需要核实','button':'按钮无法确认','obscured':'页面有遮挡','ambiguous':'页面存在歧义','guard':'安全检查未通过','title':'标题待核对','publisher':'发行方待核对',
+ 'layout':'布局待核对','unstable':'画面未稳定','dialog':'弹窗待确认','loading':'页面加载中','developer':'开发者待核对','no-install':'未确认安装入口',
+ 'sensitive':'触发安全检查','no-button':'未找到匹配的按钮','wrong-app':'应用不匹配','identity':'应用身份未确认','window':'窗口待核对',
+ 'package':'应用包待核对','anchor':'定位标记未确认','wrong-size':'画面尺寸不符','no-page':'未取得详情页','unavailable':'详情不可用',
+ 'bounds':'按钮范围未确认','action':'操作未确认','metadata':'应用详情待核对','detail':'详情页待确认','invalid':'页面无效','invalid-xml':'无法读取布局'
+}));
+const esc=v=>String(v).replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+const two=n=>String(n).padStart(2,'0');
+const when=value=>{
+  const n=typeof value==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value) ? Date.parse(value)
+    : typeof value==='number'?value:NaN;
+  return n>=Date.UTC(2020,0) && n<Date.UTC(2099,0)?Math.floor(n):0;
+};
+const fmt=(t,year=false)=>{
+  if(!when(t))return '时间未确认';
+  const d=new Date(t+8*3600e3);
+  return (year?d.getUTCFullYear()+' 年 ':'')+two(d.getUTCMonth()+1)+' 月 '+two(d.getUTCDate())+' 日 '+two(d.getUTCHours())+':'+two(d.getUTCMinutes());
+};
+const publicAt=lstatSync(storePath).mtimeMs;
+const get=(rows,id)=>Array.isArray(rows) && rows.filter(r=>r?.game===id).length===1?rows.find(r=>r?.game===id):null;
+const byId=id=>games.find(g=>g.id===id);
+const roster=data.device?.unavailable?null:data.device?.apps;
+const inventoryAt=when(data.device?.at);
+const focus=data.focus,step=focus?.state;
+const focusTitle=byId(step?.game);
+const posted=when(step?.at);
+const enabled=focus && !focus.unavailable && Array.isArray(focus.selected) && games.every(g=>focus.selected.includes(g.id));
+const okCount=n=>Number.isSafeInteger(n) && n>=0 && n<=96;
+for (const g of games) {
+  valid(selectedGames.some(x=>x.id===g.id && x.pkg===g.pkg));
+  const app=get(roster,g.id);
+  const version=typeof app?.version==='string' && /^\d+(?:\.\d+)*$/.test(app.version) && app.version.length<=48 ? app.version:null;
+  const installed=version && app?.playInstalled===true;
+  const missing=app?.playInstalled===false && app.version===null;
+  const other=app?.playInstalled===false && version;
+  g.installed=Boolean(installed);
+  g.install=installed?'已安装':other?'已装 · 来源待核':missing?'未安装':'未确认';
+  g.source=installed?'Google Play':other?'非 Google Play':missing?'最近一次盘点':'等待盘点核验';
+  g.version=version;
+  g.tone=installed?'ok':other?'attention':'neutral';
+  const c=get(data.coverage,g.id);
+  const complete=c && [c.checks,c.withFrame,c.stable].every(okCount) && c.stable<=c.withFrame && c.withFrame<=c.checks;
+  const counts=complete ? [c.checks,c.withFrame,c.stable] : !c && Array.isArray(data.coverage)?[0,0,0]:[null,null,null];
+  g.counts=counts;
+  const indicators=new Map([['album','相册'],['workshop','工坊'],['generator','生产器'],['cooldown','冷却'],
+    ['orders','订单'],['season','赛季'],['milestone','阶段目标'],['timer','倒计时']]);
+  g.features=[...indicators].filter(([k])=>Array.isArray(c?.features)&&c.features.includes(k)).map(([,v])=>v).join('、');
+  const observedAt=when(c?.at);
+  const same=enabled && focusTitle?.id===g.id;
+  const marked=enabled && Array.isArray(focus.reserved) && focus.reserved.includes(g.id);
+  const blocked=['screen-guard','cost-or-guard','energy-hint'].includes(c?.last);
+  const state=phases.get(c?.last);
+  const activeCue=state && String(c?.last).startsWith('hint-') && counts[2]>0;
+  g.paused=blocked;
+  g.detail=blocked?state:activeCue?'稳定提示 · '+state:state && !state.endsWith('提示')?state:counts[1]?'已取得画面':counts[0]?'已检查':'尚无检查记录';
+  g.signal=blocked?'attention':activeCue?'ok':'neutral';
+  g.checkAt=observedAt;
+  if (same && posted>=observedAt && stages.has(step.stage) && !['blocked','observed'].includes(step.stage) && !blocked) {
+    g.detail=stages.get(step.stage)+(details.has(step.detail)?' · '+details.get(step.detail):'');
+    g.checkAt=posted;
+    g.signal=['check-page','check-source','no-space','check-focus','check-device'].includes(step.stage)?'attention':'neutral';
+  } else if (!installed && !blocked && marked && !observedAt) {
+    g.detail='安装结果待复核';
+  } else if (same && ['blocked','observed'].includes(step.stage) && !c) {
+    g.detail=stages.get(step.stage);g.checkAt=posted;
+  }
+  if(g.features && counts[2]>0) g.evidence='实机记录曾出现'+g.features+'提示。'+g.evidence;
+  const events=get(store,g.id)?.events;
+  g.events=(Array.isArray(events)?events:[]).filter(e=>typeof e?.id==='string' && /^\d{1,24}$/.test(e.id)
+      && typeof e.title==='string' && e.title.length<=300 && e.title.trim() &&
+      !/[<>@]|https?:|www[.]|[\u0000-\u001f\u202a-\u202e]/i.test(e.title) &&
+      e.url==='https://play.google.com/store/apps/eventdetails/'+e.id+'?hl=en&gl=US');
+}
+const total=k=>games.every(g=>g.counts[k]!=null)?games.reduce((sum,g)=>sum+g.counts[k],0):'—';
+const invKnown=Array.isArray(roster);
+const installed=invKnown?games.filter(g=>g.installed).length:'—';
+const publicCount=games.reduce((n,g)=>n+g.events.length,0);
+const paused=games.filter(g=>g.paused).length;
+const last= Math.max(posted,inventoryAt,...games.map(g=>g.checkAt));
+const scope=focus?.unavailable?'轮巡状态待核对':!enabled?'四款轮巡未确认':data.windowOpen===false?'观察窗口已暂停':'已选定四款游戏';
+const activeLabel=enabled && step && (focusTitle || step.game===null) && stages.has(step.stage)
+  ? [focusTitle?.name,stages.get(step.stage),details.get(step.detail)].filter(Boolean).join(' · ')
+  : !enabled?'等待四款轮巡记录':'等待首轮设备检查';
+const period=s=>{
+  if(typeof s!=='string')return '';
+  const m=/^(Ends|Starts|Begins) (on|in) (.+)$/.exec(s);
+  if(!m)return '';
+  const action=m[1]==='Ends'?'结束':'开始';
+  if(m[2]==='on' && /^(?:0[1-9]|1[0-2])\/(?:0[1-9]|[12]\d|3[01])$/.test(m[3])) {
+    const [month,day]=m[3].split('/');
+    return Number(month)+' 月 '+Number(day)+' 日'+action;
+  }
+  const n=/^(\d{1,3}) (days?|hours?|minutes?)$/.exec(m[3]);
+  return n ? n[1]+(n[2][0]==='d'?' 天':n[2][0]==='h'?' 小时':' 分钟')+'后'+action:'';
+};
+const link=(part,id,title,style)=>'<a target="_blank" rel="noopener noreferrer" class="'+style+'" href="https://play.google.com/store/apps/'+part+esc(id)+(part.includes('?')?'&amp;':'?')+'hl=en&amp;gl=US">'+title+'<span aria-hidden="true">↗</span></a>';
+const glyph=g=>'<span class="symbol" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="'+g.icon+'"/></svg></span>';
+const title=g=>'<div class="title">'+glyph(g)+'<div><b lang="en">'+g.name+'</b>'+(g.cn?'<small>'+g.cn+'</small>':'')+'</div></div>';
+const metric=(value,label,desc)=>'<div class="metric"><small>'+label+'</small><strong>'+value+'</strong><p>'+desc+'</p></div>';
+const event=e=>{
+  const time=[period(e.start),period(e.end)].filter(Boolean).join(' · ');
+  return '<li><div class="copy">'+link('eventdetails/',e.id,esc(translated.get(e.title)||e.title),'event')+
+    (translated.has(e.title)?'<div lang="en">'+esc(e.title)+'</div>':'')+'</div><span class="time '+(time?'timed':'')+'">'+(time||'时间待核实')+'</span></li>';
+};
+const row=g=>'<div class="row '+g.id+'"><a class="jump" href="#'+g.id+'">'+title(g)+'</a><div class="install"><b class="'+g.tone+'">'+g.install+'</b><small>'+g.source+(g.version?' · v'+esc(g.version):'')+'</small></div>'+
+  g.counts.map((v,i)=>'<div class="num"><span>'+['检查','有画面','稳定提示'][i]+'</span><b>'+String(v??'—')+'</b></div>').join('')+
+  '<div class="recent"><b class="'+g.signal+'">'+g.detail+'</b><small>'+(g.checkAt?fmt(g.checkAt):'')+'</small></div></div>';
+const card=g=>'<article class="'+g.id+'" id="'+g.id+'"><div class="cardtop">'+title(g)+link('details?id=',g.pkg,'Google Play','store')+'</div>'+
+  '<section class="question"><div>'+g.topic+' <span>· 待实测</span></div><h3>'+g.ask+'</h3><p>'+g.evidence+'</p></section>'+
+  '<h4>商店活动 <span>'+g.events.length+'</span></h4><ul>'+(g.events.length?g.events.map(event).join(''):'<li>本批暂无已核实条目</li>')+'</ul></article>';
+const html=`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>GameRader · 四款合成游戏实机观察</title>
+<style>
+:root{color-scheme:light;--ink:#192f3b;--muted:#536975;--line:#dce5e7;--accent:#087469;--deep:#123343;--paper:#fff;--bg:#f2f6f7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}a:hover,a:focus-visible{text-decoration:underline;text-underline-offset:.22em}a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+h1,h2,h3,h4,p,ul{margin:0;padding:0}ul{list-style:none}main,.wrap{width:min(1180px,92%);margin:auto}
+header{color:#fff;background:linear-gradient(112deg,#0c2838 0%,#123a46 58%,#104e50 100%);padding:20px 0 86px;position:relative;isolation:isolate;overflow:hidden}
+.radar{position:absolute;z-index:-1;right:max(2vw,calc((100vw - 1200px)/2));bottom:-68px;opacity:.65;pointer-events:none}
+header .top,.intro,.sub,.title,.cardtop,.question div,.summary,.strip,.foot,.time,.mini{display:flex;align-items:center;gap:12px}
+header .top,.intro,.sub,.cardtop,.strip,.foot{justify-content:space-between}.top{padding-bottom:16px;border-bottom:1px solid #ffffff28}.brand{font-size:20px;letter-spacing:-.6px;font-weight:700}.brand span{color:#8aebca}.mark{height:9px;width:9px;border-radius:50%;background:#8aebca;box-shadow:0 0 0 4px #8aebca29;margin:0 3px}
+.top .meta,.intro p{color:#cde0e4;font-size:13px}.intro{margin:26px 0 5px;align-items:flex-end}.intro p{font-size:14px;margin-top:8px}h1{font-size:clamp(27px,3.2vw,40px);letter-spacing:-.5px;line-height:1.25}
+main{position:relative;margin-top:-58px;padding-bottom:30px}.shell,article{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 4px 12px #19394c04}
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:24px 0;gap:0}
+.metric{padding:0 clamp(16px,2.4vw,34px);border-left:1px solid var(--line)}.metric:first-child{border:none}.metric small{font-size:14px;font-weight:600;color:var(--ink)}.metric strong{font-size:34px;line-height:1.2;display:block;letter-spacing:-1px;margin:5px 0}.metric strong span{font-size:19px;color:#77909c;margin-left:5px;font-weight:500}.metric p,.sub p,.note,.foot,small,li [lang=en]{color:var(--muted);font-size:13px}
+.metric:first-child strong{color:var(--accent)}.strip{background:#e9f6f1;border-top:1px solid #d3eae2;color:#135749;padding:13px 23px;font-size:14px;flex-wrap:wrap}.strip strong{font-weight:650}.strip i{width:6px;height:6px;background:currentColor;border-radius:50%}.strip .mini{gap:9px}.strip span{font-weight:500}
+.sub{margin:30px 0 14px;align-items:baseline;flex-wrap:wrap;gap:6px}h2{font-size:21px;letter-spacing:.25px}h2 em{color:#65838e;font-size:13px;font-style:normal;margin-right:10px;font-weight:650;letter-spacing:1px;vertical-align:3px}
+.row{padding:17px 23px;display:grid;grid-template-columns:1.5fr 1.35fr .48fr .56fr .72fr 1.72fr;gap:15px;align-items:center;border-top:1px solid var(--line)}
+.head{background:#e9f0f2;border:0;padding-top:11px;padding-bottom:11px;font-size:13px;color:#4c6270;font-weight:600}.head span:nth-child(n+3):nth-child(-n+5),.num{text-align:center}
+.gossip{--tint:#ebf3ff;--fg:#22569d}.tasty{--tint:#fff2df;--fg:#8a5108}.travel{--tint:#eeeefc;--fg:#5941a6}.foodstars{--tint:#fcebef;--fg:#a02e56}.symbol{width:42px;height:42px;display:grid;place-items:center;background:var(--tint);color:var(--fg);flex:none;border-radius:13px}.title{gap:11px;line-height:1.32}.title b{font-size:16px;letter-spacing:-.22px}.row small,.title small{display:block;font-size:12px;margin-top:3px;overflow-wrap:anywhere}.row .recent b,.row .install b{font-size:14px;font-weight:600}
+.neutral{color:#526574}.ok{color:#007560}.attention{color:#a04510}.num b{font-size:18px;font-weight:600}.num span{display:none}
+.note{padding:14px 23px;background:#f9fbfb;border-top:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:stretch}
+article{padding:23px;scroll-margin-top:15px;position:relative}article:target{outline:2px solid var(--fg);outline-offset:2px}
+article .title b{font-size:20px}.store{font-size:13px;color:var(--accent);font-weight:600;white-space:nowrap}.store span,.event span{font-weight:400;margin-left:5px;color:var(--accent)}
+.question{background:var(--tint);padding:16px 17px;margin-top:18px;border-radius:12px}.question div{color:var(--fg);gap:5px;font-size:13px;font-weight:650}.question div span{font-weight:500}h3{font-size:17px;font-weight:650;line-height:1.45;margin:5px 0}.question p{font-size:14px;line-height:1.65;color:#41545e}
+h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color:var(--muted);padding:2px 7px;background:#ecf1f3;border-radius:7px;margin-left:3px}li{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;padding:14px 0;border-bottom:1px solid var(--line)}li:last-child{border:none;padding-bottom:0}.copy{min-width:0}.event{font-weight:600;font-size:15px;line-height:1.5}li [lang=en]{margin-top:4px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.time{font-size:12px;color:var(--muted);padding:3px 8px;white-space:nowrap;background:#f0f3f5;border-radius:6px;flex:none}.timed{color:#10665e;background:#e4f5ef}
+.foot{align-items:flex-start;gap:22px;line-height:1.8;padding:20px 2px}.foot a{font-weight:600;color:var(--accent);white-space:nowrap}
+@media(max-width:950px){.row{grid-template-columns:1.5fr 1.2fr .45fr .55fr .75fr 1.4fr;gap:10px;padding-left:16px;padding-right:16px}.row .symbol{width:36px;height:36px}.row .title{gap:7px}.row .title b{font-size:14px}.row .install b,.row .recent b{font-size:13px}article{padding:18px}article .title b{font-size:17px}.grid{gap:13px}li{flex-direction:column;gap:6px}}
+@media(max-width:790px){main,.wrap{width:min(94%,650px)}.grid{grid-template-columns:1fr;gap:16px}li{flex-direction:row;gap:12px}.head{display:none}.row:not(.head){display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:13px 8px;padding:18px 17px}.head+.row{border:0}.row .jump{grid-column:span 3}.row .install{grid-column:span 3;text-align:right}.row .recent{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:6px}.recent small{flex:none}.row .num{grid-column:span 2;display:flex;align-items:center;justify-content:space-between;padding:8px 11px;gap:2px;background:#f3f6f7;border-radius:8px}.num span{display:block;font-size:12px;color:var(--muted)}.row .title b{font-size:16px}.row .symbol{width:40px;height:40px}.row .title{gap:10px}.metric{padding:0 14px}.metric strong{font-size:28px}.metric p{font-size:12px}.metric small{font-size:13px}.note{padding:12px 17px}.strip{padding:12px 15px;gap:5px 14px}.foot{flex-direction:column;gap:6px}.sub{margin-top:23px}.radar{right:-82px;opacity:.25}}
+@media(max-width:570px){main,.wrap{width:92%}.top .meta{font-size:11px}.brand{font-size:17px}.intro p{font-size:13px}.summary{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:20px;padding:18px 0}.metric:nth-child(3){border-left:0}.metric strong{margin:2px 0}.strip{display:grid}.intro{margin-top:22px}li{flex-direction:column;gap:6px}.cardtop{gap:4px}.row .num{padding:7px 9px}.num b{font-size:16px}article{padding:17px}article .title b{font-size:16px}.title{gap:8px}.question{padding:14px;margin-top:16px}.sub p{font-size:12px}.foot{font-size:12px}.store{font-size:12px}.symbol{width:39px;height:39px}h2{font-size:19px}}
+@media(max-width:400px){.row .title b{font-size:14px}.row .symbol{width:32px;height:32px}.row .title{gap:6px}.row .num{flex-direction:column}.row .recent{align-items:flex-start;flex-direction:column;gap:0}.symbol svg{width:22px}.metric p{font-size:11px}.top .meta{max-width:156px;text-align:right}.store{font-size:11px}.cardtop .title b{font-size:15px}}
+@media print{body{background:white}header{print-color-adjust:exact}main,.wrap{width:100%}article,.row,.summary,li,.question{break-inside:avoid}.grid{display:block}article{margin:12px 0}.foot a{display:none}.shell,article{box-shadow:none}.sub{break-after:avoid}}
+</style></head>
+<body id="top"><header>
+<svg class="radar" viewBox="0 0 370 350" width="370" height="350" fill="none" aria-hidden="true">
+<g stroke="#74dbbd" opacity=".26"><circle cx="189" cy="176" r="144"/><circle cx="189" cy="176" r="107"/><circle cx="189" cy="176" r="73"/><circle cx="189" cy="176" r="38"/><path d="M189 16v320M25 176h328M85 72l208 208M85 280 293 72"/></g><path d="M189 176 300 84A144 144 0 0 0 191 32Z" fill="#8aecc1" opacity=".16"/><path d="M189 176 300 84" stroke="#7aeabc" stroke-width="2"/><circle cx="189" cy="176" r="5" fill="#aaf2dd"/><circle cx="246" cy="127" r="5" fill="#cbfff4"/><circle cx="121" cy="145" r="4" fill="#eccc91"/><circle cx="142" cy="99" r="3" fill="#82ddc2"/></svg>
+<div class="wrap"><div class="top"><div class="mini"><i class="mark"></i><b class="brand">Game<span>Rader</span></b></div><span class="meta">香港云手机　/　北京时间</span></div>
+<div class="intro"><div><h1>四款合成游戏实机观察</h1><p>${last?'最近一次记录　'+fmt(last,true):'暂未取得四款游戏的实机记录'}</p></div></div></div></header>
+<main>
+<div class="shell"><div class="summary">
+${metric(installed+'<span>/ 4</span>','已核实安装','Google Play 来源')}
+${metric(total(0),'前台检查','四款游戏合计次数')}
+${metric(total(1),'取得画面','有画面的检查次数')}
+${metric(total(2),'稳定提示','两帧结果一致的次数')}
+</div><div class="strip"><div class="mini"><i></i><strong>${scope}</strong></div><span>${activeLabel}</span></div></div>
+<div class="sub"><h2><em>01</em>云手机进度</h2><p>${inventoryAt?'安装盘点　'+fmt(inventoryAt):'尚无有效安装盘点'}</p></div>
+<div class="shell"><div class="row head"><span>游戏</span><span>安装状态</span><span>检查</span><span>有画面</span><span>稳定提示</span><span>最近一次结果</span></div>
+${games.map(row).join('')}
+<p class="note">${paused?'<strong>'+paused+' 款游戏最近触发安全暂停。</strong> ':''}仅统计当前保留的观察记录。安装、获得画面和识别提示分别计数，均不能证明完成了合成、交单或活动任务。横线表示缺少数据。</p></div>
+<div class="sub"><h2><em>02</em>活动与实测问题</h2><p>美区 Google Play　·　${publicCount} 条公开活动　·　快照 ${fmt(publicAt)}</p></div>
+<div class="grid">${games.map(card).join('')}</div>
+<footer class="foot"><p>中文为活动标题译文，英文为商店原文。倒计时以商店数据快照为准，离线页面不会自动倒数。游戏内开放时间和参与资格需在实机确认。</p><a href="#top">回到顶部 ↑</a></footer>
+</main></body></html>`;
+const fd=openSync(output,constants.O_CREAT|constants.O_NOFOLLOW|constants.O_WRONLY|constants.O_NONBLOCK,0o600);
+try {
+  const st=fstatSync(fd);
+  valid(st.isFile() && st.nlink===1);
+  ftruncateSync(fd,0);
+  writeFileSync(fd,html+'\n','utf8');
+} finally { closeSync(fd); }
+console.log(JSON.stringify({games:games.length,publicActivities:publicCount,verifiedInstallations:installed,checks:total(0),frames:total(1),stable:total(2),paused}));

@@ -63,6 +63,24 @@ const tags = new Map([
   ['loading', /\b(?:loading|download|update|connecting|try again|retry)\b/i],
 ]);
 
+// Secondary visual cues for short, independent checks. Game text is
+// untrusted. Never emit the matched text, quantities, costs or an action.
+const cues = new Map([
+  ['album',/\b(?:albums?|card collection|sticker book|card packs?)\b/i],
+  ['workshop',/\b(?:workshops?|crafting station)\b/i],
+  ['generator',/\b(?:generators?|producers?|item source|tap to produce)\b/i],
+  ['cooldown',/\b(?:cooldown|recharging|ready in)\b/i],
+  ['orders',/\b(?:orders?|customers?|deliveries|serve dishes)\b/i],
+  ['season',/\b(?:season(?:al)? pass|winter pass|season rewards?)\b/i],
+  ['milestone',/\b(?:milestones?|next reward|daily goals?|daily tasks?)\b/i],
+  ['timer',/\b(?:ends? in|starts? in|time left|time remaining)\b/i],
+]);
+export function cleanCues(value) {
+  if (!Array.isArray(value) || value.length>cues.size ||
+      !value.every(k=>cues.has(k)) || new Set(value).size!==value.length) throw Error('Invalid cue');
+  return [...cues.keys()].filter(k=>value.includes(k));
+}
+
 export function diagnosePrompts(readings) {
   if (!Array.isArray(readings) || readings.length !== 2) return {tags:['unknown']};
   const results = [readings[0],readings[1]].map(s => typeof s === 'string' && s.length <= 8192
@@ -70,7 +88,9 @@ export function diagnosePrompts(readings) {
   const [{category:psm11,risk:risk11},{category:psm6,risk:risk6}]=results.map(guardCategory);
   if (psm11!=='none' || psm6!=='none') return {tags:['hold'],guard:cleanGuard({psm11,psm6,risk11,risk6})};
   const shared = [...tags].filter(([,pattern]) => results.every(s => pattern.test(s)));
-  return {tags:shared.length ? shared.map(([key]) => key) : ['unknown']};
+  const features=[...cues].filter(([,pattern])=>results.every(s=>pattern.test(s))).map(([key])=>key);
+  return {tags:shared.length ? shared.map(([key]) => key) : ['unknown'],
+    ...(features.length?{features}:{})};
 }
 
 export function classifyPrompts(readings) {
