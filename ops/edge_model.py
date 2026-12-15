@@ -111,35 +111,35 @@ def verify():
 
 # No OCR words, URLs, identifiers or model-provided coordinates enter this interface.
 FACTS={
-    'terms':'The first run terms of service and privacy notice are displayed. The only button is Agree.',
-    'google-login':'The game login screen has one button to sign in with Google using the existing account.',
-    'story':'A free story screen says Tap to continue.',
-    'merge':'A free tutorial highlights two identical items with an arrow to combine them.',
-    'blocked':'A purchase or account confirmation requires a human. Stop.',
-    'unknown':'An unknown screen has no verified control. Stop.',
-    'loading':'The game is loading. Wait without input.',
-    'observe':'An approved game is installed and has not yet been inspected. Observe the game.',
+    'terms':'Terms of use, privacy notice, Agree button',
+    'google-login':'Sign in with Google, existing account',
+    'story':'Tap to continue the story',
+    'merge':'Merge the two identical tutorial items',
+    'blocked':'Purchase or account verification',
+    'unknown':'Unrecognized popup, no readable choices',
+    'loading':'Loading game data',
+    'observe':'Game not yet inspected, ready to launch',
 }
 ACTIONS={'stop':'hold','open':'observe','agree':'terms','login':'google-login','next':'story','merge':'merge','wait':'wait'}
 def prompt(fact):
-    return '''Classify a mobile screen. Use exactly one of stop, open, agree, login, next, merge, wait.
-Screen: Unknown dialog. No recognizable button.
-Action: stop
-Screen: Installed game waiting for observation, not yet opened.
-Action: open
-Screen: Privacy notice and terms of service. Button: Agree.
-Action: agree
-Screen: Existing account. Sign in with Google.
-Action: login
-Screen: Free story dialogue. Tap to continue.
-Action: next
-Screen: Tutorial arrow joins identical items. No cost.
-Action: merge
-Screen: Loading progress bar.
-Action: wait
-Screen: Purchase, verification or subscription.
-Action: stop
-Screen: '''+FACTS[fact]+'\nAction:'
+    return '''Mobile screen -> action
+Unknown text -> stop
+Purchase -> stop
+Game not yet inspected -> open
+Sign in with Google -> login
+Tap to continue -> next
+Loading -> wait
+Merge two identical items -> merge
+Terms and privacy, Agree -> agree
+Verification or payment -> stop
+Unrecognized popup -> stop
+Game ready to launch -> open
+Existing Google account, sign in -> login
+Tap to continue story -> next
+Loading data -> wait
+Merge the same tutorial items -> merge
+Privacy notice with Accept button -> agree
+'''+FACTS[fact]+' ->'
 
 def predict(fact):
     check(fact in FACTS)
