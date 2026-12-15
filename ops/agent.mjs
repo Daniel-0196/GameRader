@@ -7,6 +7,7 @@ import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
 import {timeline} from './session-view.mjs';
+import {rememberBoard,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -406,7 +407,8 @@ async function watchFour(env) {
             if (fact==='unknown' && id==='tasty' && view?.observed===false && view.reason==='unclassified' &&
                 view.reading==='no-cue' && !view.guard && remaining()<20500)return {layoutTimeShort:true};
             if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
-              game:games.find(g=>g.id===id),left:remaining});
+              game:games.find(g=>g.id===id),left:remaining,
+              onBoard:(receipt,pixels)=>{if(valid())rememberBoard(receipt,pixels,device);}});
             return observation;
           },
           read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
@@ -440,7 +442,16 @@ async function watchFour(env) {
 }
 
 async function main(op) {
-  if (op==='status') return summary();
+  if (op==='status') {
+    const result=summary();
+    // Only the pinned user's piped status view gets the private preview.
+    // Timers, action replies, daily delivery, queues and summary() never do.
+    if(!process.stdout.isTTY && !scheduled() && result.enrolled && enabledFor(result.focus) && available()){
+      const shot=privateBoard(result);
+      if(shot)result.privateBoard=shot;
+    }
+    return result;
+  }
   if (op==='queue') return queue();
   if (op==='enroll') return enroll(readFileSync(0,'utf8'));
   if (op==='replay') {

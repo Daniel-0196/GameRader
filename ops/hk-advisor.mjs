@@ -96,17 +96,24 @@ export function info(d=dir) {
   } catch {return paused(failure);}
 }
 export function advisorStatus() {return info();}
-function prepare(frame,python,remaining) {
+function prepare(frame,python,remaining,panel) {
   const evidence=localDiagnosis(frame,remaining,{explain:true});
   need(!evidence.guard && evidence.reading==='no-cue' && evidence.tags.length===1 && evidence.tags[0]==='unknown');
   enough(remaining()>16000);
-  return execFileSync(python,['-I','-B',fileURLToPath(new URL('./hk_redact.py',import.meta.url))],
-    {input:frame,maxBuffer:300000,timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],
+  const result=execFileSync(python,['-I','-B',fileURLToPath(new URL('./hk_redact.py',import.meta.url)),...(panel?['--panel']:[])],
+    {input:frame,maxBuffer:panel?900000:300000,timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],
       env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1'}});
+  if (!panel)return result;
+  try {
+    const n=result.readUInt32BE();
+    need(n>24 && n<=300000 && result.length===n+4+432*456*3);
+    // Independent copies so the transport can never access the larger view.
+    return {small:Buffer.from(result.subarray(4,4+n)),pixels:Buffer.from(result.subarray(4+n))};
+  } finally {result.fill(0);}
 }
-export async function reviewUnknown({game,observation,active,left,phone,python},
+export async function reviewUnknown({game,observation,active,left,phone,python,onBoard},
     {vault=dir,redact=prepare,request=classifyLayout}={}) {
-  let thumbnail,id,stage;
+  let thumbnail,pixels,id,stage;
   const okay=()=>active() && info(vault).stage==='ready';
   try {
     if(!titles.includes(game?.id) || observation?.game!==game.id ||
@@ -120,7 +127,9 @@ export async function reviewUnknown({game,observation,active,left,phone,python},
     try {
       need(okay() && Buffer.isBuffer(frame) && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
       stage='redaction';
-      thumbnail=redact(frame,python,left);
+      const view=redact(frame,python,left,typeof onBoard==='function');
+      if(Buffer.isBuffer(view))thumbnail=view;
+      else ({small:thumbnail,pixels}=view);
     } finally {frame.fill(0);}
     need(Buffer.isBuffer(thumbnail)&&thumbnail.length>24&&thumbnail.length<=300000);
     stage='foreground';
@@ -142,10 +151,14 @@ export async function reviewUnknown({game,observation,active,left,phone,python},
     settleBudget(vault,hold,usage);
     stage='save';
     const tmp=join(vault,randomUUID());
-    writeFileSync(tmp,JSON.stringify({at:new Date().toISOString(),game:game.id,scene}),
+    const receipt={at:new Date().toISOString(),game:game.id,scene};
+    writeFileSync(tmp,JSON.stringify(receipt),
       {flag:'wx',mode:0o600,flush:true});
     renameSync(tmp,join(vault,note));
     stage='success';
+    if (scene==='board' && typeof onBoard==='function' && pixels?.length===432*456*3 && active()) {
+      try {onBoard(receipt,pixels);} catch { /* A panel failure cannot influence billing or gameplay. */ }
+    }
   } catch (error) {
     if(error===deadline)stage='deadline';
     if(stage==='request' && remoteStages.includes(error?.stage))stage=error.stage;
@@ -153,6 +166,7 @@ export async function reviewUnknown({game,observation,active,left,phone,python},
     // including after restarts. Never propagate transport diagnostics.
   } finally {
     thumbnail?.fill(0);
+    pixels?.fill(0);
     if(stage)saveReview(vault,id,stage);
   }
 }

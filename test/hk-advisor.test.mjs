@@ -141,3 +141,29 @@ test('only fixed HTTP error classes reach HK status, never exception text',async
     assert.ok(!JSON.stringify(info(vault)).includes('PRIVATE'));
   }
 });
+
+test('only an approved board receipt makes the separate, already masked crop available locally',async t=>{
+  for(const scene of ['board','story','sensitive','event','loading','unknown','error']){
+    const {input,options,preview,vault}=fixture(t);
+    const pixels=Buffer.alloc(432*456*3,8);
+    let count=0;
+    input.onBoard=(receipt,data)=>{
+      count++;
+      assert.equal(data,pixels);
+      assert.deepEqual(receipt,info(vault).last);
+      assert.equal(data[0],8);
+      throw Error('local panel failure');
+    };
+    options.redact=(f,p,l,enabled)=>{assert.equal(enabled,true);return {small:preview,pixels};};
+    options.request=async ({png})=>{
+      assert.equal(png,preview);
+      if(scene==='error')throw Error();
+      return {scene,usage:{prompt_tokens:500,completion_tokens:16,total_tokens:516}};
+    };
+    await reviewUnknown(input,options);
+    assert.equal(count,Number(scene==='board'));
+    assert.ok(pixels.every(x=>x===0) && preview.every(x=>x===0));
+    checkReview(vault,scene==='error'?'request':'success');
+    assert.equal(budgetStatus(vault).requests,1);
+  }
+});

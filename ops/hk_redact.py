@@ -1,5 +1,6 @@
-"""Build a text-masked layout preview in memory. No network, no files."""
+"""Prepare a masked classifier input and an optional, separate private crop in memory."""
 import os
+import struct
 from pathlib import Path
 import sys
 
@@ -29,7 +30,20 @@ def masked(frame, pages, regions):
     return cv.resize(frame,(216,384),interpolation=cv.INTER_AREA)
 
 
-def preview(data):
+def panel_pixels(masked_frame):
+    # This is the same already-scrubbed buffer used by masked(). Omit the
+    # entire HUD/footer, plus a margin. No encoder metadata, never a file.
+    if (masked_frame.shape!=(1280,720,3) or masked_frame.dtype.name!='uint8' or
+            masked_frame[:256].any() or masked_frame[1040:].any()):
+        raise ValueError()
+    cropped=cv.resize(masked_frame[268:1028],(432,456),interpolation=cv.INTER_AREA)
+    try:
+        return cv.cvtColor(cropped,cv.COLOR_BGR2RGB)
+    finally:
+        cropped.fill(0)
+
+
+def preview(data,*,panel=False):
     frame=screen.confirm_shape.decode(data)
     if frame is None:
         return None
@@ -41,7 +55,9 @@ def preview(data):
             return None
         try:
             ok,b=cv.imencode('.png',small)
-            return b if ok else None
+            if not ok:
+                return None
+            return (b,panel_pixels(frame)) if panel else b
         finally:
             small.fill(0)
     finally:
@@ -51,15 +67,21 @@ def preview(data):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
-        if len(sys.argv)!=1 or sys.stdout.isatty() or os.geteuid()==0:
+        if sys.argv[1:] not in ([],['--panel']) or sys.stdout.isatty() or os.geteuid()==0:
             sys.exit(1)
-        output=preview(sys.stdin.buffer.read(6*1024*1024+1))
+        panel=len(sys.argv)==2
+        output=preview(sys.stdin.buffer.read(6*1024*1024+1),panel=panel)
         if output is None:
             sys.exit(1)
+        buffers=output if panel else (output,)
         try:
-            sys.stdout.buffer.write(output)
+            if panel:
+                sys.stdout.buffer.write(struct.pack('>I',buffers[0].nbytes))
+            for part in buffers:
+                sys.stdout.buffer.write(part)
             sys.stdout.buffer.flush()
         finally:
-            output.fill(0)
+            for part in buffers:
+                part.fill(0)
     except Exception:
         sys.exit(1)

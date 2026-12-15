@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops'))
-from hk_redact import masked
+from hk_redact import masked, panel_pixels
 
 
 class Redaction(unittest.TestCase):
@@ -17,6 +17,19 @@ class Redaction(unittest.TestCase):
         self.assertEqual(out[100,100,0],153)
         for x,y in [(10,10),(210,355),(39,126),(156,215)]:
             self.assertFalse(out[y,x,:].any())
+    def test_local_view_only_uses_the_same_masked_pixels(self):
+        with self.assertRaises(ValueError):
+            panel_pixels(self.frame)
+        self.frame[:]=(75,128,251)
+        self.assertIsNotNone(masked(self.frame,self.pages,self.regions))
+        pixels=panel_pixels(self.frame)
+        self.assertEqual(pixels.shape,(456,432,3))
+        self.assertEqual(tuple(pixels[34,45]),(251,128,75))
+        for x,y in [(120,430),(519,715)]:
+            self.assertFalse(pixels[int((y-268)*.6),int(x*.6)].any())
+        self.frame[1279,0]=1
+        with self.assertRaises(ValueError):
+            panel_pixels(self.frame)
     def test_sensitive_or_missing_signals_refuse_export(self):
         for i in range(2):
             for patch in [dict(flags=['login']),dict(flags=['data']),dict(flags=['play']),
