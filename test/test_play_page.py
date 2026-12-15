@@ -189,6 +189,16 @@ class PlayPage(unittest.TestCase):
             tree(root).set('package', 'example.fake.store')
             self.rejected(root, 'package')
 
+    def test_insets_are_diagnostic_only(self):
+        root = sample()
+        root[0].set('bounds', '[0,44][720,1184]')
+        node(root[0], 'Account PRIVATE')
+        audit = runpy.run_path(str(SCRIPT))['explain']
+        summary = audit('gossip', ET.tostring(root))
+        self.assertEqual(summary, dict(verdict='window', window=(0,44,720,1184), titles=1,
+                                      publishers=1, installs=1, hasDetails=True, guards=['account']))
+        self.assertNotIn('PRIVATE', str(summary))
+
     def test_bad_input(self):
         for data in (b'', b'not xml', b'<!DOCTYPE hierarchy><hierarchy/>', b'\x00', b'\xff', b'x' * 1048577):
             self.assertEqual(check('travel', data), {'status': 'invalid-xml'})

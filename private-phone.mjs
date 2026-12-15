@@ -277,20 +277,33 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     ensure(await focused()===play);
     return readLayout(game);
   }
-  async function readLayout(game) {
+  async function readLayout(game,explain=false) {
     await checkRoute();
     const bytes=await run('/usr/bin/adb',['-s',serial,'shell','-tt','uiautomator dump /dev/tty'],1024*1024,13000);
     try {
       const start=bytes.indexOf('<?xml'), end=bytes.lastIndexOf('</hierarchy>');
       if (start!==0 || end<=0 || !/^(?:UI (?:hierarchy|hierchary) dumped to: \/dev\/tty)?$/.test(bytes.toString('utf8',end+12).trim()))
         return {status:'invalid-xml'};
-      const result=reviewPage(game.id,bytes.subarray(start,end+12));
+      const result=reviewPage(game.id,bytes.subarray(start,end+12),explain);
       if (result?.status==='blocked' && ['account','subscription','payment','safety','overlay','disclosure','other'].includes(result.detail))
         return {status:'blocked-'+result.detail};
       return result;
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    async explainListing(game) {
+      target(game);
+      ensure(await focused()===play);
+      const result=await readLayout(game,true);
+      ensure(await focused()===play);
+      const {verdict,window,titles,publishers,installs,hasDetails,guards}=result;
+      const levels=['payment','subscription','account','safety','overlay','disclosure','other'];
+      ensure(['window','layout','title','developer','install','detail','blocked','button','obscured','ready'].includes(verdict)
+        && Array.isArray(window) && window.length===4 && window.every(n=>Number.isInteger(n) && n>=0 && n<=1280)
+        && [titles,publishers,installs].every(n=>Number.isInteger(n) && n>=0 && n<=3000)
+        && typeof hasDetails==='boolean' && Array.isArray(guards) && guards.every(g=>levels.includes(g)));
+      return {verdict,window,titles,publishers,installs,hasDetails,guards};
+    },
     // Diagnostic APK component metadata only. Never return a window title,
     // activity arguments, deep link, or any other app's identity.
     async storeInfo(game) {

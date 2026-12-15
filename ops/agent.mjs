@@ -238,10 +238,10 @@ export function coverage(rows) {
   return out;
 }
 
-function reviewPage(id,bytes) {
+function reviewPage(id,bytes,explain=false) {
   const path=fileURLToPath(new URL('./play-page.py',import.meta.url));
-  return JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',path,id],{input:bytes,timeout:2000,
-    maxBuffer:256,cwd:'/',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',PATH:'/usr/bin:/bin'}}));
+  return JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',path,id,...(explain?['--explain']:[])],{input:bytes,timeout:2000,
+    maxBuffer:640,cwd:'/',stdio:['pipe','pipe','ignore'],env:{LANG:'C.UTF-8',PATH:'/usr/bin:/bin'}}));
 }
 
 async function watchFour(env) {
@@ -265,6 +265,10 @@ async function watchFour(env) {
     const output={focus:result,executed:0,modelCalls:0};
     if (result.stage==='check-focus' && result.detail==='store-window' && active() && !process.env.INVOCATION_ID) {
       output.play=await phone.storeInfo(games.find(g=>g.id===result.game)).catch(()=>null);
+    }
+    if (result.stage==='check-page' && ['window','layout','button','detail','title','developer','install'].includes(result.detail)
+        && !process.env.INVOCATION_ID && active()) {
+      output.shape=await phone.explainListing(games.find(g=>g.id===result.game)).catch(()=>null);
     }
     return output;
   } catch {return {stage:'check-device'};}

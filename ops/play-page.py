@@ -173,6 +173,41 @@ def check(game, data):
         return fail('invalid-xml')
 
 
+def explain(game, data):
+    """Read-only shape summary. Never include markup, labels, account fields or a tap point."""
+    try:
+        decoded = check(game, data)
+        info = {'verdict': decoded['status']}
+        if info['verdict'] in ('invalid-xml', 'unknown-game', 'package'):
+            return info
+        root = ET.fromstring(data.decode('utf-8'))
+        if root.tag != 'hierarchy' or root.get('rotation') != '0' or len(root) != 1:
+            return {'verdict': 'unsupported-window'}
+        nodes = list(root[0].iter())
+        if len(nodes) > 3000 or any(n.tag != 'node' or n.get('package') != 'com.android.vending' for n in nodes):
+            return {'verdict': 'package'}
+        info['window'] = rect(root[0])
+        titles, publisher = APPS[game]
+        labels = {n: {' '.join(n.get(k, '').split()) for k in ('text', 'content-desc', 'hint')} - {''} for n in nodes}
+        info['titles'] = sum(any(s in titles for s in words) for words in labels.values())
+        info['publishers'] = sum(publisher in words for words in labels.values())
+        info['installs'] = sum('Install' in words for words in labels.values())
+        info['hasDetails'] = any(s.lower() in ('about this game', 'data safety', 'ratings and reviews', "what's new") for words in labels.values() for s in words)
+        blockers = set()
+        for n, words in labels.items():
+            if (OVERLAY.search(n.get('class', '') + ' ' + n.get('resource-id', '')) or
+                    n.get('password') == 'true' or any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words)):
+                blockers.add(blocked([n])['detail'])
+        info['guards'] = sorted(blockers)
+        return info
+    except Exception:
+        return {'verdict': 'invalid-xml'}
+
+
 if __name__ == '__main__':
-    result = check(sys.argv[1], sys.stdin.buffer.read(LIMIT + 1)) if len(sys.argv) == 2 else fail('unknown-game')
+    data = sys.stdin.buffer.read(LIMIT + 1)
+    if len(sys.argv) == 3 and sys.argv[2] == '--explain':
+        result = explain(sys.argv[1], data)
+    else:
+        result = check(sys.argv[1], data) if len(sys.argv) == 2 else fail('unknown-game')
     print(json.dumps(result, separators=(',', ':')))
