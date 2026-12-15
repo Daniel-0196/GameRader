@@ -307,6 +307,11 @@ function visualBudget() {
   return '<p>百炼 · 共 '+b.requests+' 次调用　累计记账 '+yuan(b.spentMicros)+' 元'+
     (b.reservedMicros?'　已预留 '+yuan(b.reservedMicros)+' 元':'')+'　预算余额 '+yuan(b.availableMicros)+' 元</p>';
 }
+function preflightNote(p){
+  if(!p)return '';
+  if(!p.fixed)return '发送前核对了 '+p.reads+' 帧，未找到固定区域一致的画面。没有拖动。';
+  return '发送前核对了 '+p.reads+' 帧，其中 '+p.fixed+' 帧的固定区域一致，暗色动画仍有差异。没有拖动。';
+}
 function episode(s) {
   if(!s)return '';
   const label=r=>r?stageName.get(r.stage)??'待核实':'暂无记录';
@@ -322,7 +327,7 @@ function episode(s) {
     Number.isInteger(video.frames) && video.frames>=40 && video.frames<=360 &&
     [-1,1].includes(video.direction) && Array.isArray(video.votes) && video.votes.length>=2 &&
     video.votes.length<=5 && video.votes.every(row=>Array.isArray(row) && row[0]===video.direction);
-  const submitted=s.submittedAt?'已提交':s.reservedAt?'仅有预留记录':'无提交回执';
+  const submitted=s.submittedAt?'已提交':s.reservedAt?'仅有预留记录':s.preflight?'复核未通过':'无提交回执';
   const title=s.effect?.stage==='source-clear-target-changed'?'已核实两格变化':s.effect?'效果待核实':
     s.submittedAt?'已提交，等待复核':s.reservedAt?'提交结果未确认':s.model?'已作决定，未提交':'已识别棋盘';
   return '<section class="shell session"><div class="modelbar"><div><h3>Tasty Travels · '+title+'</h3></div><small>本次教学记录</small></div><ol>'+
@@ -331,9 +336,9 @@ function episode(s) {
     step('引导手势',motion?video.frames+' 帧 · '+video.votes.length+' 次向'+(video.direction===1?'右':'左'):label(s.hand),s.hand?.at,motion)+
     step('独立复核',label(s.batch),s.batch?.at,s.batch?.stage==='ready')+
     step('模型选择',s.model?.decision==='merge'?'提议合成':s.model?'暂不操作':'暂无决定',s.model?.at,s.model?.decision==='merge')+
-    step('设备回执',submitted,s.submittedAt||s.reservedAt,!!s.submittedAt)+
+    step('设备回执',submitted,s.submittedAt||s.reservedAt||s.preflight?.at,!!s.submittedAt)+
     step('操作后复核',label(s.effect),s.effect?.at,s.effect?.stage==='source-clear-target-changed')+'</ol>'+
-    '<p class="note">仅展示能逐步追溯至同一条分类回执的记录。手势方向来自游戏引导。物品等级和资源变化需另行核实。'+
+    '<p class="note">'+(preflightNote(s.preflight)||'仅展示能逐步追溯至同一条分类回执的记录。')+'手势方向来自游戏引导。物品等级和资源变化需另行核实。'+
     (session.previous?'上一轮的测量未计入本轮。':'')+'</p></section>';
 }
 const noticeTime=g=>{
@@ -415,6 +420,7 @@ function reading(g) {
   if(g.id==='tasty' && latest && (!raw || Math.abs(utc(latest.sourceAt)-a.at)<=10000 || evidenceAt>=a.at)){
     if(latest.submittedAt)return ['已发送合成动作',latest.effect?'合成结果还需核实。':'等待下一轮核对两个格子的变化。'];
     if(latest.reservedAt)return ['等待设备回执','服务器已预留一次操作，尚未确认是否发送成功。'];
+    if(latest.preflight)return ['未执行合成',preflightNote(latest.preflight)];
     if(latest.model)return ['已识别引导','服务器没有发出合成动作。'];
     const desc=handSummary();
     return [desc?'出现合成引导':'已进入棋盘',desc+(latest.batch?.stage==='decoration'?
@@ -445,6 +451,7 @@ const kinds=new Map(Object.entries({
   'board-measured':'已核对棋盘布局','motion-right':'引导手势重复向右拖动','motion-left':'引导手势重复向左拖动',
   'no-action':'本轮未识别到可执行操作','paid-guard':'疑似付费提示，未操作','terms-guard':'隐私或协议提示，未操作',
   'entry-guard':'入口待核实，未操作','study-held':'独立复核未通过，未执行合成','proposal-merge':'模型建议合成，尚需核对发送结果',
+  'preflight-miss':'发送前核对未通过，未拖动',
   'display-light':'两次采样均近乎白屏','display-dark':'两次采样均近乎黑屏',
   'return-light':'切回游戏后两帧均近乎白屏','return-dark':'切回游戏后两帧均近乎黑屏',
   'post-cells':'原格腾空，目标格变化','post-changed':'操作后画面变化','post-unknown':'后续画面无法核实',

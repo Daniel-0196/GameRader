@@ -1,4 +1,6 @@
 import {scoreVision} from './ops/visual-score.mjs';
+import {cleaned as deviceRows,deviceEvidence} from './ops/device-history.mjs';
+import {timeline} from './ops/session-view.mjs';
 import {validCellChecks} from './ops/cell-effect.mjs';
 import {isatty} from 'node:tty';
 import { DatabaseSync } from 'node:sqlite';
@@ -531,7 +533,42 @@ export function visionReview(lab,status){
     verdict:checkLab.labVerdict,scope:'separate-environment'}};
 }
 
+// Bounded, read-only comparison. Retention is by event, not by session.
+// Never compute a conversion rate by joining unlinked historical events.
+export function feedbackReview(lab,status) {
+  check(record(status) && status.pilot?.enabled===true && status.pilot.mode==='autonomous' &&
+    status.pilot.limit===20 && !status.pilot.unavailable && !status.device?.unavailable &&
+    JSON.stringify(status.focus?.selected)===JSON.stringify(selectedIds) &&
+    Array.isArray(status.device?.apps) && Array.isArray(status.pilot.games) &&
+    Array.isArray(status.experience) && status.experience.length<=96);
+  const game='tasty';
+  const installed=status.device.apps.filter(a=>a?.game===game);
+  check(installed.length===1 && installed[0].playInstalled===true &&
+    installed[0].version==='70.0.0' && status.pilot.games.filter(a=>a?.game===game).length===1 &&
+    !status.focus.unavailable && !status.focus.unsupported?.includes(game));
+  const retained=deviceRows([...status.experience,...deviceEvidence(status)]).filter(e=>e.game===game);
+  const count=(...names)=>retained.filter(e=>names.includes(e.kind)).length;
+  const events={boards:count('scene-board'),measurements:count('board-measured'),
+    gestures:count('motion-left','motion-right'),held:count('study-held'),proposals:count('proposal-merge'),
+    expired:count('preflight-miss'),sent:count('sent-merge'),cells:count('post-cells')};
+  const s=timeline(status)?.latest;
+  const p=s?.preflight;
+  const latest=!s?'no-linked-scene':s.effect?.stage==='source-clear-target-changed'?'cells-changed':
+    s.effect?'effect-unconfirmed':s.submittedAt?'sent':s.reservedAt?'reserved':
+    p?'frame-mismatch':s.model?.decision==='merge'?'proposed':s.model?'declined':
+    s.batch?.stage==='ready'?'batch-ready':s.batch?'batch-held':s.hand?'hand-study':
+    s.board?'board-study':'scene';
+  const retest=s?.model?.decision==='merge'?'mergeBestPair':'uiSnapshot';
+  const labCheck=triage(lab,{schema:'observer-review/v1',samples:1,repeated:0,skipped:0,
+    entries:[{game,retest,segments:1,blocked:0}]});
+  return {schema:'tutorial-feedback/v1',game,events,latest,
+    ...(p?{preflight:{reads:p.reads,fixed:p.fixed,...(p.outside===undefined?{}:
+      {itemFrames:p.pair,pointerFrames:p.pointer,counterFrames:p.counter,otherFrames:p.outside})}}:{}),
+    lab:{scope:'separate-environment',intent:retest,evidence:labCheck.review[0].labEvidence,verdict:labCheck.labVerdict}};
+}
+
 function main([op, ...args]) {
+  if (op === 'feedback' && args.length === 2 && args[1] === '-') return feedbackReview(readTrace(args[0]),pipedStatus());
   if (op === 'vision' && args.length === 2 && args[1] === '-') return visionReview(readTrace(args[0]),pipedStatus());
   if (op === 'focus' && args.length === 2) return focusReview(...args.map(readTrace));
   if (op === 'triage' && args.length === 2) return triage(...args.map(readTrace));

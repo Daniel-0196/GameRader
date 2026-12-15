@@ -69,3 +69,18 @@ test('blank title observations are distinct from input and from background retur
   row.submitted=0;
   assert.deepEqual(marks(),[]);
 });
+
+test('a dropped motion plan remains a single preflight miss after subsequent rounds',t=>{
+  folder(t);
+  const s=structuredClone(data);
+  s.stillBoard={game,traceAt:date(31),stage:'ready',matchedAt:date(40),at:date(55),
+    readback:[12,0,54000,255],audit:[0,0,0,0,0]};
+  s.pilot.games.push({game,at:date(55),used:0,confirmed:0,submitted:0,rounds:5,
+    outcome:'technical',reason:'foreground',fact:'merge',decision:'merge',
+    tutorial:{proposal:'merge',traceAt:date(31),matchedAt:date(40),decidedAt:date(43)}});
+  updateExperience(s);
+  updateExperience(s);
+  const rows=experience(data).filter(e=>e.game===game);
+  assert.deepEqual(rows.slice(-2).map(r=>r.kind),['proposal-merge','preflight-miss']);
+  assert.ok(!rows.some(r=>r.kind.startsWith('sent-')));
+});

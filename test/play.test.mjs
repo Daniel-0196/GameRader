@@ -478,3 +478,32 @@ test('a changed pair remains an open lab question even when the next hint has no
   t.effect=effect;t.reason='purchase';
   assert.equal(last().labCheck,'verifyOverlayBlocksInput');
 });
+
+import {feedbackReview} from '../play.mjs';
+test('tutorial feedback compares lab evidence without turning a suggestion or timestamp into a confirmed device move',()=>{
+  const game='tasty',at=i=>new Date(Date.UTC(2026,11,16,1,0,i)).toISOString();
+  const hold={game,at:at(42),used:0,submitted:0,confirmed:0,decision:'merge',fact:'merge',
+    reason:'foreground',rounds:1,outcome:'technical',
+    tutorial:{traceAt:at(19),matchedAt:at(26),decidedAt:at(32),proposal:'merge'}};
+  const s={focus:{selected:selectedIds},device:{apps:[{game,playInstalled:true,version:'70.0.0'}]},
+    pilot:{enabled:true,mode:'autonomous',limit:20,games:[hold]},
+    advisor:{stage:'ready',last:{game,at:at(2),scene:'board'},review:{at:at(2),game,stage:'success'}},
+    boardStudy:{game,sourceAt:at(2),stage:'measured',at:at(8)},
+    handTrace:{game,studyAt:at(8),stage:'tracked',at:at(19),motion:{frames:67,direction:1,votes:[[1],[1]]}},
+    stillBoard:{game,at:at(42),traceAt:at(19),matchedAt:at(26),stage:'ready',
+      readback:[12,3,50,1],audit:[0,0,3,0,0],changes:[...Array(9).fill([25,560,0,0,0]),...Array(3).fill([0,0,0,0,0])]},
+    privateBoard:{raw:privateText},session:{latest:{effect:{stage:'source-clear-target-changed'}}},
+    experience:[{game,at:at(32),kind:'proposal-merge'},{game:'gossip',at:at(5),kind:'sent-terms'}]};
+  const trace=fromPlay(lab([observed]));
+  const v=feedbackReview(trace,s);
+  assert.equal(v.latest,'frame-mismatch');
+  assert.deepEqual(v.events,{boards:1,measurements:1,gestures:1,held:0,proposals:1,expired:1,sent:0,cells:0});
+  assert.deepEqual(v.preflight,{reads:12,fixed:3,itemFrames:9,pointerFrames:9,counterFrames:0,otherFrames:0});
+  assert.equal(v.lab.intent,'mergeBestPair');
+  assert.doesNotMatch(JSON.stringify(v),/DO_NOT_EXPORT|2026|traceAt|privateBoard|votes|coordinates/);
+  s.advisor.last.at=s.advisor.review.at=at(50);
+  assert.equal(feedbackReview(trace,s).latest,'scene');
+  assert.equal(feedbackReview(trace,s).preflight,undefined);
+  s.pilot.games.push(hold);
+  assert.throws(()=>feedbackReview(trace,s));
+});

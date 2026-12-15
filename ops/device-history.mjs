@@ -15,7 +15,7 @@ const topics=['album','season','workshop','milestone','orders','generator','time
 const scenes=['board','story','event'];
 const decisions=['merge','story','terms','google-login','play'];
 const types=new Set(['scene-board','scene-story','scene-event','board-measured','motion-right','motion-left',
-  'no-action','paid-guard','terms-guard','entry-guard','study-held','proposal-merge','post-cells',
+  'no-action','paid-guard','terms-guard','entry-guard','study-held','proposal-merge','preflight-miss','post-cells',
   'display-light','display-dark','return-light','return-dark','post-changed','post-unknown','post-same','pending',...hints.map(v=>'hint-'+v),...decisions.map(v=>'sent-'+v)]);
 function item(v) {
   if(!v||!games.includes(v.game)||!iso(v.at)||!types.has(v.kind))return;
@@ -53,6 +53,7 @@ function stages(g,s,trace,history) {
     emit(s.hand.at,m.direction===1?'motion-right':'motion-left');
   if(s.batch && s.batch.stage!=='ready')emit(s.batch.at,'study-held');
   if (s.model?.decision==='merge')emit(s.model.at,'proposal-merge');
+  if (s.preflight)emit(s.preflight.at,'preflight-miss');
   if (s.submittedAt)emit(s.submittedAt,'sent-merge');
   if (s.effect)emit(s.effect.at,s.effect.stage==='source-clear-target-changed'?'post-cells':
     s.effect.stage==='same-pair'?'post-same':'post-unknown');

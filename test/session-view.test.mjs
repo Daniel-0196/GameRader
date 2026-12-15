@@ -87,3 +87,29 @@ test('an asserted effect without two independently consistent cell measurements 
     assert.equal(timeline(s).latest.effect,undefined);
   }
 });
+
+test('twelve rejected preflight frames are linked to one abandoned plan, never credited as a gesture',()=>{
+  const s=sample();
+  const row=s.pilot.games[0];
+  Object.assign(row,{used:0,submitted:0,confirmed:0,outcome:'technical',fact:'merge',decision:'merge',
+    reason:'foreground',at:at(38),effect:undefined,tutorial:{proposal:'merge',matchedAt:at(32),
+      traceAt:at(10),decidedAt:at(33)}});
+  const b=s.stillBoard;
+  Object.assign(b,{readback:[12,3,50,1],audit:[0,0,3,0,0],
+    changes:[...[...Array(9)].map((_,i)=>[110,204,i%2,0,i%2]),...Array(3).fill([0,0,0,0,0])]});
+  const view=()=>timeline(s).latest;
+  assert.deepEqual(view().preflight,{at:at(38),reads:12,fixed:3,pair:9,pointer:9,counter:4,outside:0});
+  assert.equal(view().submittedAt,undefined);
+  for(const patch of [{readback:[11,3,50,1]},{audit:[0,0,1,0,0]},{changes:b.changes.slice(1)},
+    {changes:Array(12).fill([0,0,0,0,0])},{changes:['PRIVATE']},{matchedAt:at(31)}]){
+    const copy={...s,stillBoard:{...b,...patch}};
+    assert.equal(timeline(copy).latest.preflight,undefined);
+  }
+  row.tutorial.reservedAt=at(36);
+  assert.equal(view().preflight,undefined);
+  delete row.tutorial.reservedAt;
+  row.used=1;
+  assert.equal(view().preflight,undefined);
+  row.used=0;row.at=at(30);
+  assert.equal(view().preflight,undefined);
+});

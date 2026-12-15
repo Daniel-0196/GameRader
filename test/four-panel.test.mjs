@@ -74,6 +74,14 @@ test('reports only linked measurements and balances from the trusted projection'
   assert.match(first,/无提交回执/);
   assert.match(first,/预算余额 29.98 元/);
   assert.doesNotMatch(first,/PRIVATE|已提交，等待复核/);
+  Object.assign(snapshot.stillBoard,{stage:'ready',matchedAt:at(41),
+    readback:[12,3,50,1],audit:[0,0,3,0,0]});
+  snapshot.pilot.games=[{game,used:0,confirmed:0,submitted:0,rounds:5,
+    outcome:'technical',reason:'foreground',fact:'merge',decision:'merge',at:at(57),
+    tutorial:{proposal:'merge',traceAt:at(25),matchedAt:at(41),decidedAt:at(45)}}];
+  const held=render();
+  assert.match(held,/发送前核对了 12 帧，其中 3 帧的固定区域一致/);
+  assert.doesNotMatch(held,/已提交，等待复核/);
   snapshot.advisor.budget.availableMicros=20000000;
   snapshot.advisor.last.at=snapshot.advisor.review.at=at(60);
   snapshot.handTrace.motion.frames='<script>PRIVATE';
