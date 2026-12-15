@@ -675,3 +675,33 @@ test('insufficient clear frames permit only a fresh bounded study '+variant,asyn
     assert.equal(await gate({live:true}),undefined);
   } else assert.equal(next,undefined);
 });
+
+for(const variant of ['fresh','payment','sign','wide','submitted','after model','repeated','old'])
+test('a moving graphic touching a fixed clipped number permits a fresh measurement only: '+variant,async t=>{
+  const {gate,data,trace,ctx}=batch(t);
+  const b=[91,94,111,143,9165];
+  const zones={samples:5,regions:[9165,0,0,0,0,0],parts:[[...b,44]],bounds:Array(5).fill(b)};
+  const signals=[[3,11,3,70,103,122,17,20,0],[3,31,3,43,103,122,17,20,0],
+    [3,31,3,96,109,122,11,20,0],[6,26,3,52,77,111,43,31,133],[6,6,3,53,77,111,43,30,132],
+    [3,31,3,96,109,122,11,20,0]];
+  const old={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,clear:6,frames:18,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    batches:1,zones,pulse:[5,11022,47,64,1,0],contextCode:7,layerHold:3,badgeHold:9,
+    warnings:[[5,1,0,3,96],[5,1,1,1,54]],signs:[1,0]};
+  if(variant==='payment')signals.push([1,11,1,46,104,111,16,8,112]);
+  if(variant==='sign')old.signs[1]=1;
+  if(variant==='wide')old.warnings[1][3]=2;
+  if(variant==='submitted')ctx.pilot.games[0].submitted=1;
+  if(variant==='after model')ctx.pilot.games[0].tutorial={proposal:'hold'};
+  if(variant==='repeated')old.batches=2;
+  if(variant==='old')old.at=new Date(Date.now()-1400000).toISOString();
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(old),{mode:0o600});
+  const next=await gate({live:true,analyze:()=>({stage:'decoration',settle:[5,144,25,1]})});
+  if(variant==='fresh'){
+    assert.equal(next.view.stage,'decoration');
+    assert.deepEqual(next.view.settle,[5,144,25,1]);
+    assert.equal(next.view.batches,2);
+    assert.equal(next.proof,undefined);
+    assert.equal(await gate({live:true}),undefined);
+  } else assert.equal(next,undefined);
+});

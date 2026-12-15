@@ -719,6 +719,33 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings,report=Non
     return [*first,*second,*measured]
 
 
+def settled_views(frames, sharp):
+    """Sample by local motion, before looking at any OCR results.
+
+    Keep the first and last clear views. The middle probe covers the central
+    half of the clear sequence. A three-frame window can prefer a settled
+    pose to a transition. The entire batch is still used for movement,
+    mask, aperture, control and immutable-pixel checks.
+    """
+    mid=len(sharp)//2
+    default=sharp[mid]
+    def change(k):
+        if not 0<k<len(frames)-1:
+            return 25500
+        crop=np.s_[90:240,88:208]
+        # The busier of the two neighbours limits stability. Use all three
+        # channels so equal-luma colour changes cannot vanish.
+        return round(max(float(cv.absdiff(frames[k][crop],frames[j][crop]).mean())
+                         for j in (k-1,k+1))*100)
+    lower=max(1,len(sharp)//4)
+    pool=sharp[lower:len(sharp)-lower]
+    scores={k:change(k) for k in pool}
+    choice=min(pool,key=lambda k:(scores[k],abs(k-default),-k))
+    if scores[default]-scores[choice]<max(10,round(.15*scores[default])):
+        choice=default
+    return [sharp[0],choice,sharp[-1]], [len(sharp),scores[default],scores[choice],int(choice!=default)]
+
+
 def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False, report=None):
     stack = np.stack([f[90:240,88:208] for f in frames])
     hi,lo=stack.max(axis=0),stack.min(axis=0)
@@ -733,7 +760,18 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
         return False, tests
     if consensus:
         reasons,anchors,original=[],[],[]
-        indices=[sharp[0],sharp[len(sharp)//2],sharp[-1]]
+        indices,settle=settled_views(frames,sharp)
+        if report is not None:
+            report['settle']=settle
+        # Moving a probe is never permission to skip a safety alert. Still
+        # inspect the old middle frame for units, amounts and controls.
+        if settle[3]:
+            middle=frames[sharp[len(sharp)//2]]
+            if any(hit[1]==1 or (CONTROL.search(hit[-1]) and not clipped_positive(hit[-1]))
+                   for extra in (False,True) for hit in readings(middle,extra,True)) or any(
+                    hit[1]==1 or CONTROL.search(hit[-1]) for hit in readings(middle,False,True,margin=60,scale=2)):
+                tests[4]=1
+                return False,tests
         def recorded(f,extra,raw):
             index=next(k for k in indices if frames[k] is f)
             for hit in readings(f,extra,raw):

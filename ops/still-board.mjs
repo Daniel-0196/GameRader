@@ -52,6 +52,11 @@ function clean(data) {
   if(data.badgeHold!==undefined && out.layerHold===3)
     out.badgeHold=numbers([data.badgeHold],[11])[0];
   if(data.rings)out.rings=numbers(data.rings,[96,24,255,1]);
+  if(data.settle) {
+    out.settle=numbers(data.settle,[30,25500,25500,1]);
+    const [n,base,observed,moved]=out.settle;
+    need(n>=3 && observed<=base && (moved?observed<base:observed===base));
+  }
   if(data.rim)out.rim=numbers(data.rim,[1280,720,pixels,255]);
   if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
   if(data.blockedRead && [3,7].includes(out.edgeHold) && out.stage==='decoration')
@@ -280,14 +285,27 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   // the joint detector. Cap all diagnostic paths together, across restarts.
   const fixed=old?.protectedCounters===1 && !old.batches && signals?.length>=2 &&
     signals.every(v=>v[0]===3 && v[2]===3 && !v[8] && same(v.slice(4,8),signals[0].slice(4,8)));
+  // Multiple appearances of a fixed edge badge and a single transient
+  // reading where a moving graphic meets it warrant a NEW observation.
+  // This nomination has no action shape, ticket or effect on input rules.
+  const transition=old?.layerHold===3 && old.badgeHold===9 && old.contextCode===7 &&
+    priorBatches===1 && old.pulse?.[3]<=66 && old.zones?.samples>=4 && same(old.signs,[1,0]) &&
+    old.warnings?.length===2 && same(old.warnings[0].slice(0,4),[5,1,0,3]) &&
+    same(old.warnings[1].slice(0,4),[5,1,1,1]) && old.warnings[1][4]<65 &&
+    signals?.length>=3 && signals.every(([why,,kind,conf,x,y,w,h,n])=>kind===3 &&
+      x+w===120 && y>=105 && y+h<=150 && h<=35 &&
+      ((why===3 && !n && x>=80) || (why===6 && x>=72 && conf<65 && n>0 && n*5<w*h))) &&
+    signals.filter(v=>v[0]===3 && v[3]>=65).length>=2 &&
+    signals.some(v=>v[0]===6);
   const recheck=live && old?.traceAt===trace?.at && old?.stage==='decoration' &&
     old.consensus && (!old.rechecked || fixed) && !old.readback && old.occlusion?.stage==='measured' &&
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     old.pulse?.[4]===1 && old.pulse[5]===0 && localized(old.zones) &&
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     signals?.length>0 && signals.length<12 &&
-    signals.every(([why,,kind,,x,y,w,h,n])=>[2,3,6].includes(why) && [2,3].includes(kind) &&
-      x>=72 && x+w===120 && y>=105 && h<=35 && n<w*h*.1) &&
+    (transition || (old.layerHold!==3 || old.badgeHold!==9) &&
+      signals.every(([why,,kind,,x,y,w,h,n])=>[2,3,6].includes(why) && [2,3].includes(kind) &&
+      x>=72 && x+w===120 && y>=105 && h<=35 && n<w*h*.1)) &&
     signals.some(r=>r[8]===0) && Date.parse(old.at)>=Date.parse(trace.at) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
   // One independent batch can separate an intermittent, low-contrast

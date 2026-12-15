@@ -652,3 +652,29 @@ class ReadCategories(unittest.TestCase):
         self.assertEqual(still.risk_type('energy'),8)
         self.assertEqual(still.risk_type('buy'),9)
         self.assertNotIn('private',str(still.warning_summary(samples,moving)))
+
+class SettledViews(unittest.TestCase):
+    def test_motion_before_ocr_ties_and_endpoints(self):
+        items=[np.zeros((260,240,3),np.uint8) for _ in range(18)]
+        sharp=[1,4,7,10,15]
+        self.assertEqual(still.settled_views(items,sharp),([1,7,15],[5,0,0,0]))
+        items[7][90:240,88:208]=40
+        indices,stats=still.settled_views(items,sharp)
+        self.assertEqual(indices,[1,10,15])
+        self.assertEqual(stats,[5,4000,0,1])
+        self.assertEqual(still.settled_views(items,[1,7,15])[0],[1,7,15])
+        # The hand and the items are outside this narrow background test.
+        items[7][:]=0
+        items[7][240:,:]=255
+        self.assertEqual(still.settled_views(items,sharp)[0],[1,7,15])
+
+    def test_original_middle_payment_or_other_control_still_vetoes_a_new_view(self):
+        frames=[np.zeros((260,240,3),np.uint8) for _ in range(18)]
+        frames[7][96:227,95:200]=38
+        for word,kind in [('shop',4),('$3',1),('+4 USD',2),('energy',4),('2:30',2),('login',4)]:
+            def see(f,*args,**kwargs):
+                return [[6,kind,83,90,120,24,20,word]] if f is frames[7] else []
+            with patch.object(still,'readings',see):
+                passed,reason=still.pulse_test(frames,[1,4,7,10,15],consensus=True,report={})
+            self.assertFalse(passed)
+            self.assertEqual(reason[4],1)
