@@ -65,7 +65,7 @@ test('one changed board pixel in the source batch or a non-local motion area pre
   assert.throws(()=>lockFrames(batch,[0,0,1],box,zones));
 });
 
-import {nearPose} from '../ops/pulse-lock.mjs';
+import {nearPose,holdout} from '../ops/pulse-lock.mjs';
 
 test('compare one actual dim pose, never a new button or a collage of different phases',()=>{
   const size=120*150*3;
@@ -163,5 +163,34 @@ test('region feedback reports only differential counts, never clears a mismatch'
   const summary=clearLock(token);
   assert.deepEqual(summary.changes,[[1,0,0,0,0],[0,1,0,0,0],[0,0,1,0,2],[0,0,0,1,0],[0,0,0,0,0]]);
   assert.equal(summary.stable,1);
+  assert.equal(summary.distances.length,1);
+  assert.deepEqual(summary.distances[0].slice(0,12),Array(12).fill(0));
+  assert.equal(summary.holdout[0],18);
   assert.equal(clearLock(token),undefined);
+});
+
+test('leave one pose out without using it as evidence for itself or clearing a mismatch',()=>{
+  const pics=Array.from({length:18},()=>Buffer.alloc(54000,32));
+  assert.deepEqual(holdout(pics),[18,18,18,0,18,0,0]);
+  for(let i=0;i<50;i++) {
+    const k=(20*120+10+i)*3;
+    pics[0][k]=34;
+    pics[1][k]=33;
+  }
+  assert.deepEqual(holdout(pics),[18,17,18,1,18,1,1]);
+  assert.equal(pics[0][(20*120+10)*3],34);
+  pics[0][(50*120+56)*3]=33;
+  assert.deepEqual(holdout(pics),[18,17,17,1,18,0,0]);
+  assert.throws(()=>holdout(pics.slice(1)));
+  assert.throws(()=>holdout([...pics,Buffer.alloc(44)]));
+});
+
+test('measure a dim one-level miss without treating it as an accepted readback',()=>{
+  const b=[91,92,113,145,10400];
+  const z={...zones,samples:4,parts:[[...b,34]],bounds:Array(5).fill(b),regions:[10400,0,0,0,0,0]};
+  const pictures=[png(30,null,true),png(52,null,true),png(62,null,true),...Array(15).fill(png(48,null,true))];
+  const {token,first}=lockFrames(pictures,[0,1,2,3],box,z,true,[[103,122,17,20]],true);
+  assert.equal(accepts(token,png(30,[100,100,0,29],true),first,box),false);
+  const {distances}=clearLock(token);
+  assert.deepEqual(distances,[[1,1,0,0,0,0,0,1,0,0,1,1,1]]);
 });

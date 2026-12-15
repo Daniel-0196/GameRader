@@ -804,3 +804,22 @@ for(const variant of ['clear','covered','mixed','missing-grid','guard','unchange
     assert.ok(!Object.hasOwn(result,'pointerOnly'));
   });
 }
+
+test('retain bounded cross-validation counts only for the exact number of matched digests',t=>{
+  const {data,trace}=batch(t);
+  const path='observer/tutorial-still.json';
+  const row={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,
+    readback:[2,1,50,1],holdout:[18,2,3,3,4,1,1],distances:[[50,1,1,0,0,0,0,2010,46,2,8000,23,1]],
+    changes:[[4500,300,2,0,1],[0,0,0,0,0]],untrusted:'SECRET'};
+  const store=patch=>{
+    writeFileSync(path,JSON.stringify({...row,...patch}),{mode:0o600});
+    return stillStatus();
+  };
+  const good=store({});
+  assert.deepEqual(good.distances,row.distances);
+  assert.deepEqual(good.holdout,row.holdout);
+  assert.doesNotMatch(JSON.stringify(good),/SECRET/);
+  for(const invalid of [{holdout:[17,2,3,3,4,1,1]},{distances:[]},{holdout:[18,2,3,3,4,1,2]},
+    {changes:[]},{distances:[[1,1,0,0,0,0,0,4400,250,9,12000,33,'X']]}])
+    assert.equal(store(invalid),null);
+});

@@ -114,9 +114,78 @@ export function nearPose(sample,observed,lo,hi,audit=[]) {
       peak=Math.max(peak,d);
       if(peak>33 || diff>5200 || significant>200 || strong>32 || err>14000)break;
     }
-    if(peak<=33 && diff<=5200 && significant<=200 && strong<=32 && err<=14000)return true;
+    if(closePose(diff,significant,strong,err,peak))return true;
   }
   return miss(4);
+}
+
+// Diagnostics for the moving part of the dim patch. Each frame is held
+// out in turn. The reference therefore cannot explain a colour by seeing
+// that very colour in the sample under test. No coordinates leave here.
+function residual(sample,observed,lo,hi) {
+  let count=0,peak=0,flatChannel=0,flatPixel=0,unsupported=0,edge=0,bright=0;
+  for(let k=0;k<capacity;k++){
+    const v=sample[k],extra=Math.max(0,lo[k]-v,v-hi[k]);
+    if(!extra)continue;
+    count++;peak=Math.max(peak,extra);
+    if(lo[k]===hi[k])flatChannel++;
+    const base=k-k%3;
+    if([0,1,2].every(c=>lo[base+c]===hi[base+c]))flatPixel++;
+    if(v>66 || hi[k]>66)bright++;
+    const x=Math.floor(k/3)%width,y=Math.floor(k/(3*width));
+    if(x<2 || x>=width-2 || y<1 || y>=height-2){edge++;continue;}
+    let moving=false;
+    for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+      const p=k+(j*width+i)*3;
+      if(hi[p]!==lo[p])moving=true;
+    }
+    if(!moving)unsupported++;
+  }
+  let nearest,compatible=0;
+  for(const other of observed) {
+    let diff=0,significant=0,strong=0,err=0,max=0;
+    for(let k=0;k<capacity;k+=3){
+      const d=Math.max(Math.abs(sample[k]-other[k]),Math.abs(sample[k+1]-other[k+1]),Math.abs(sample[k+2]-other[k+2]));
+      if(d>0)diff++;
+      if(d>8)significant++;
+      if(d>20)strong++;
+      err+=d;max=Math.max(max,d);
+    }
+    if(!nearest || err<nearest[3])nearest=[diff,significant,strong,err,max];
+    if(closePose(diff,significant,strong,err,max))compatible++;
+  }
+  return [count,peak,flatChannel,flatPixel,unsupported,edge,bright,...nearest,compatible];
+}
+
+function closePose(diff,significant,strong,err,peak){
+  return peak<=33 && diff<=5200 && significant<=200 && strong<=32 && err<=14000;
+}
+
+export function holdout(observed) {
+  need(Array.isArray(observed) && observed.length>=18 && observed.length<=30 &&
+    observed.every(b=>Buffer.isBuffer(b) && b.length===capacity));
+  const lo=Buffer.alloc(capacity),hi=Buffer.alloc(capacity);
+  const totals=[observed.length,0,0,0,0,0,0];
+  try {
+    for(let i=0;i<observed.length;i++){
+      const other=observed.filter((_,j)=>i!==j);
+      lo.fill(255);hi.fill(0);
+      for(const frame of other)for(let k=0;k<capacity;k++){
+        if(frame[k]<lo[k])lo[k]=frame[k];
+        if(frame[k]>hi[k])hi[k]=frame[k];
+      }
+      const a=residual(observed[i],other,lo,hi);
+      if(nearPose(observed[i],other,lo,hi))totals[1]++;
+      if(!a[3])totals[2]++;
+      if(a[0]>=20 && a[0]<=256 && a[1]===1)totals[3]++;
+      if(a[12])totals[4]++;
+      if(a[0]>=20 && a[0]<=256 && a[1]===1 && !a[3] && !a[5] && !a[6] && a[12]){
+        totals[5]++;
+        if(!a[4])totals[6]++;
+      }
+    }
+    return totals;
+  } finally {lo.fill(0);hi.fill(0);}
 }
 
 // This quick sample can only ask for more frames. The tap/drag proof is
@@ -204,8 +273,9 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
       } finally {f.clear();}
     }
     const token=Object.freeze({});
+    const evaluation=spotlight?{holdout:holdout(observed),distances:[]}:{};
     locks.set(token,{lo,hi,observed,sealed,reference,first,box:[...box],expires:performance.now()+37000,
-      stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0],changes:[]}});
+      stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0],changes:[],...evaluation}});
     retained=true;
     return {token,first,second:first};
   } finally {
@@ -231,6 +301,7 @@ export function accepts(token,png,expected,box) {
       r.stats.best=result.miss;
       r.stats.peak=result.peak;
     }
+    if(r.stats.distances)r.stats.distances.push(residual(sample,r.observed,r.lo,r.hi));
     return sample?nearPose(sample,r.observed,r.lo,r.hi,r.stats.audit):result.miss===0;
   } finally {f.clear();sample?.fill(0);}
 }

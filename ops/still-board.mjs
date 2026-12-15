@@ -88,6 +88,15 @@ function clean(data) {
   if(data.pulse)out.pulse=numbers(data.pulse,[size,18000,255,255,2,2]);
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.audit)out.audit=numbers(data.audit,[12,12,12,12,12]);
+  if(data.holdout || data.distances) {
+    out.holdout=numbers(data.holdout,Array(7).fill(size));
+    out.distances=table(data.distances,[54000,255,54000,54000,54000,54000,54000,18000,18000,18000,4590000,255,size],12);
+    need(out.holdout[0]===size && out.readback?.[1]===out.distances.length &&
+        out.holdout[6]<=out.holdout[5] && out.holdout[5]<=Math.min(out.holdout[2],out.holdout[3],out.holdout[4]) &&
+        out.distances.every(([n,max,flat,locked,isolated,edge,bright,changed,big,strong])=>
+          flat<=n && locked<=flat && isolated+edge<=n && bright<=n && (n>0)===(max>0) &&
+          changed>=big && big>=strong));
+  }
   if(data.changes) {
     out.changes=table(data.changes,[pixels,pixels,18000,pixels,255],12);
     need(out.readback?.[0]===out.changes.length && out.changes.every(
@@ -115,7 +124,7 @@ function clean(data) {
 export function stillStatus() {
   try {
     const s=lstatSync(file);
-    need(s.isFile() && s.size<=3072 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
+    need(s.isFile() && s.size<=4096 && s.nlink===1 && !(s.mode&0o077) && s.uid===process.getuid());
     const raw=JSON.parse(readFileSync(file,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
     const {at,traceAt,game}=raw;
     need(game===title.id && new Date(at).toISOString()===at && new Date(traceAt).toISOString()===traceAt);
@@ -603,7 +612,8 @@ export function finishStill(still) {
   cleanup.delete(key);
   issued.delete(key);
   if(stats && stillStatus()?.at===still.view.at) {
-    save(still.view.traceAt,{...still.view,audit:stats.audit,changes:stats.changes,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
+    save(still.view.traceAt,{...still.view,audit:stats.audit,changes:stats.changes,
+      holdout:stats.holdout,distances:stats.distances,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
   }
 }
 
