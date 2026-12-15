@@ -49,6 +49,22 @@ export function rememberHand(study,trace,pixels,device,capturedAt) {
   need(supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt);
   save({game,at,capturedAt,source:'hand'},pixels);
 }
+function batchPhoto(ref,view,shot) {
+  const at=view?.matchedAt??view?.at;
+  return shot.game===ref.game && view?.game===ref.game && view.traceAt===ref.traceAt &&
+    within(shot.capturedAt,at) && shot.at===at && shot.capturedAt>=ref.traceAt &&
+    ['ready','animation','decoration'].includes(view.stage) && view.motion?.direction!==0 &&
+    view.motion?.votes?.length>=2 && view.pair?.length===4 &&
+    view.pair.slice(0,2).join()===ref.expected[view.motion.direction===1?0:1].join() &&
+    view.pair.slice(2).join()===ref.expected[view.motion.direction===1?1:0].join() &&
+    view.grid?.slice(0,3).join()===ref.grid.join();
+}
+export function rememberBatch(study,trace,view,pixels,device,capturedAt) {
+  const ref=referenceFor(study,trace);
+  const meta={game:trace.game,at:view?.matchedAt??view?.at,capturedAt,source:'batch'};
+  need(supported(device,trace.game) && batchPhoto(ref,view,meta));
+  save(meta,pixels);
+}
 function glimpseReceipt(row,at){
   const {examined,clear,sweeps}=row?.sampling??{};
   return row?.stage==='obscured' && row.traceAt===at && within(at,row.at) &&
@@ -112,6 +128,12 @@ function matches(data,shot) {
   if(shot.source==='effect'){
     const matches=data.pilot.games?.filter(r=>r?.game===shot.game);
     return matches?.length===1 && afterGesture(matches[0],shot.at,shot.capturedAt);
+  }
+  if(shot.source==='batch'){
+    const ref=referenceFor(data.boardStudy,data.handTrace);
+    return batchPhoto(ref,data.stillBoard,shot) && stage==='ready' && last?.scene==='board' &&
+      last.game===shot.game && last.at===ref.sourceAt && review?.stage==='success' &&
+      review.game===shot.game && iso(review.at) && review.at>=last.at && Date.parse(review.at)-Date.parse(last.at)<2500;
   }
   if(shot.source==='hand'){
     const ref=referenceFor(data.boardStudy,data.handTrace);
@@ -192,7 +214,7 @@ export function privateBoard(data) {
     const packed=verify(item.sub,item.game==='tasty' && item.source!=='clock');
     try {return {game:item.game,at:item.at,sub:packed.toString('base64'),
       ...(item.capturedAt?{capturedAt:item.capturedAt}:{}),
-      ...(['motion','glimpse','effect','hand'].includes(item.source)?{source:item.source}:{}),
+      ...(['motion','glimpse','effect','hand','batch'].includes(item.source)?{source:item.source}:{}),
       ...(item.source==='clock'?{source:'clock',countdown:cleanCountdown(item.countdown)}:{})};}
     finally {packed.fill(0);}
   } catch {return undefined;}

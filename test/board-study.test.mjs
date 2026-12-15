@@ -88,7 +88,10 @@ const traced={stage:'tracked',candidates:1,pair:[5,3,5,4],grid:[46,338,894,6,6],
 test('motion sample is local, one per measurement, scrubbed in memory and on disk',async t=>{
   const {ctx,images}=fixture(t);
   const study=eligible(ctx),clip=Buffer.alloc(20000,30);
-  let submitted,called=0;
+  let submitted,previewed,called=0;
+  ctx.previewHand=(measured,trace,frames)=>{
+    previewed=frames.map(r=>[r.image,r.image[0],r.image.readUInt32BE(16)]);
+  };
   ctx.phone.tutorialMotion=async()=>{called++;return clip;};
   const analyze=b=>{submitted=b;return {...traced,secret:'PRIVATE',motion:{...traced.motion,raw:'PRIVATE'}};};
   const r=await traceBoard(ctx,{study,analyze,diagnose});
@@ -96,6 +99,8 @@ test('motion sample is local, one per measurement, scrubbed in memory and on dis
   assert.equal(images.length,6);
   assert.equal(called,1);
   assert.ok([...images,clip,submitted].every(b=>b.every(n=>n===0)));
+  assert.equal(previewed.length,6);
+  assert.ok(previewed.every(([image,n,w])=>n===42 && w===720 && !image.some(Boolean)));
   assert.deepEqual(traceStatus(),r);
   assert.deepEqual(r.motion,traced.motion);
   assert.deepEqual(readdirSync('observer'),['tutorial-trace.json']);

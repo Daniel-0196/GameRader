@@ -132,7 +132,16 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     }
     if(['tracked','animation'].includes(saved.stage) && ctx.previewHand && left()>69500 && active()){
       try{
-        const imageList=times.map((at,i)=>({at,image:chunks[2*i+1]}));
+        // Individual chunks have already been wiped. Borrow the original
+        // bytes in the bounded measurement stream until the finally block.
+        let cursor=0;
+        const imageList=times.map(at=>{
+          const length=stream.readUInt32BE(cursor);cursor+=4;
+          need(length>=24 && length<=6*1024**2 && cursor+length<=stream.length-clip.length);
+          const image=stream.subarray(cursor,cursor+length);cursor+=length;
+          return {at,image};
+        });
+        need(cursor===stream.length-clip.length);
         ctx.previewHand(study,saved,imageList);
       }catch { /* optional, private, and independent of the gesture proof */ }
     }

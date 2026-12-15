@@ -274,7 +274,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   const previous=recheck || edge || aperture || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
-  const frames=[],pieces=[];
+  const frames=[],pieces=[],times=[],uncovered=[];
   try {
     need(await phone.checkIdle()===true && active());
     if (await phone.visibleGame()!==title.id)return;
@@ -287,6 +287,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       need(active());
       const frame=await phone.capture(title);
       frames.push(frame);
+      times.push(new Date().toISOString());
       need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
       const n=Buffer.alloc(4);
       n.writeUInt32BE(frame.length);
@@ -301,7 +302,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         need(active() && await phone.foreground(title));
       }
       if(target && likely<6) {
-        try {likely+=Number(sample(frame,target)===true);}
+        try {if(sample(frame,target)===true){likely++;uncovered.push(i);}}
         catch {stage='inspect';throw Error();}
       }
       // Keep all captures. Even a frame with a pointer must pass the
@@ -339,6 +340,14 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       } catch { /* Unavailable diagnostics never affect the measured outcome. */ }
     }
     const view=save(trace.at,safe);
+    if(live && ctx.previewBatch && ['ready','animation','decoration'].includes(view.stage) &&
+        same(view.pair,trace.pair) && view.motion?.direction===trace.motion.direction &&
+        left()>(proof?35000:20000) && active()){
+      try {
+        const images=times.map((at,i)=>({at,image:frames[i]}));
+        ctx.previewBatch(study,trace,view,images,uncovered);
+      } catch { /* optional preview never creates evidence */ }
+    }
     if(proof)Object.assign(proof,{traceAt:trace.at,matchedAt:view.at});
     return {view,proof:issue(proof)};
   } catch {

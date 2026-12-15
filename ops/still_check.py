@@ -440,6 +440,13 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
             return True
         if kind not in (2,3):
             return False
+        # A stationary two-digit counter already proven on this same
+        # batch is a protected region, even if a narrower pass reads
+        # only its last digit. No new numeric label may nominate itself.
+        if (kind==2 and numeric_form(word)==1 and [x,y,w,h] in anchors and
+                80<=x and x+w==120 and 105<=y and y+h<=150 and 0<h<=35 and
+                not moving[y:y+h,x:x+w].any()):
+            return False
         return not (kind==3 and x>=80 and x+w==120 and y>=105 and h<=35 and
             y+h<=150 and not moving[y:y+h,x:x+w].any() and len(word)<=7 and
             len(re.findall('[0-9]',word))<=2 and not re.search('[a-z]{3,}',word.lower()))
@@ -457,7 +464,7 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
         if hit not in specks and text_risk(hit):
             diagnose_hit(hit)
             return 3
-    for x,y,w,h in rects:
+    for x,y,w,h in rects+anchors:
         patch=frames[0][90+y:90+y+h,88+x:88+x+w]
         if (moving[y:y+h,x:x+w].any() or int(patch.max())>68 or
                 any(not np.array_equal(patch,f[90+y:90+y+h,88+x:88+x+w]) for f in frames[1:])):

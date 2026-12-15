@@ -11,7 +11,7 @@ import {auditVisibility,reviewGesture,visualStatus,visiblePair} from './visual-r
 import {referenceFor} from './visual-decision.mjs';
 import {experience,updateExperience} from './device-history.mjs';
 import {cleanCountdown} from '../event-clock.mjs';
-import {rememberBoard,rememberEvent,rememberEffect,rememberHand,privateBoard} from './panel-crop.mjs';
+import {rememberBoard,rememberEvent,rememberEffect,rememberHand,rememberBatch,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -364,21 +364,26 @@ export async function boardSeries(context,{study=studyBoard,track=traceBoard,mat
 
 // Test the already scrubbed view. If the mask covers a cell, try another
 // observation without restoring any pixels or invoking a remote model.
-export function previewTeaching(ctx,study,trace,images,mask=maskedForVision,save=rememberHand) {
+export function previewTeaching(ctx,study,trace,images,mask=maskedForVision,save=rememberHand,batch) {
   const ref=referenceFor(study,trace);
-  if(images.length!==6 || !Array.isArray(trace.steady))return;
+  const clearSlots=batch?.uncovered??trace.steady;
+  if((batch?images.length<18 || images.length>30:images.length!==6) || !Array.isArray(clearSlots))return;
   const candidates=images.map((_,i)=>i).reverse();
-  const clear=candidates.filter(i=>trace.steady.includes(i));
-  const animated=candidates.filter(i=>!trace.steady.includes(i));
+  const clear=candidates.filter(i=>clearSlots.includes(i));
+  const animated=candidates.filter(i=>!clearSlots.includes(i));
   const order=[clear[0],animated[0],animated[1],...candidates].filter(Number.isSafeInteger);
-  for(const i of [...new Set(order)].slice(0,4)){
-    if(!ctx.active() || ctx.left()<=69500)return;
+  const ready=batch?.view?.stage==='ready';
+  const start=performance.now();
+  for(const i of [...new Set(order)].slice(0,ready?2:4)){
+    if(!ctx.active() || ctx.left()<=(batch?(ready?35000:20000):69500) ||
+       (ready && performance.now()-start>2200))return;
     const {image,at}=images[i];
     let small,pixels;
     try {
       ({small,pixels}=mask(image,ctx.python,ctx.left));
       if(ctx.active() && visiblePair(pixels,ref)){
-        save(study,trace,pixels,ctx.device,at);
+        if(batch)save(study,trace,batch.view,pixels,ctx.device,at);
+        else save(study,trace,pixels,ctx.device,at);
         return true;
       }
     } catch(error) {
@@ -435,7 +440,10 @@ async function watchFour(env) {
       if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
       let reviewed=false;
       const series=await boardSeries({...context,visibility:auditVisibility,
-        previewHand:(...args)=>previewTeaching(context,...args),reviewMotion:async input=>{
+        previewHand:(...args)=>previewTeaching(context,...args),
+        previewBatch:(study,trace,view,images,uncovered)=>
+          previewTeaching(context,study,trace,images,maskedForVision,rememberBatch,{view,uncovered}),
+        reviewMotion:async input=>{
         reviewed=true;
         await reviewGesture(context,input);
       }});

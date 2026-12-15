@@ -324,3 +324,25 @@ test('private previews use fresh unmasked cells in scrubbed captures, independen
   previewTeaching({...ctx,left:()=>61000},study,trace,images,()=>{count++;});
   assert.equal(count,1);
 });
+
+import {rememberBatch} from '../ops/panel-crop.mjs';
+test('private batch image uses the same grid and remains linked after readback',t=>{
+  const {ctx,job,opts,calls,previews}=setup(t);
+  const {study,trace}=job;
+  const view={...trace,traceAt:trace.at,at:new Date().toISOString(),stage:'ready'};
+  view.matchedAt=view.at;
+  const images=Array.from({length:18},(_,i)=>({at:new Date(Date.parse(trace.at)+i*10).toISOString(),image:Buffer.from([i])}));
+  const batch={view,uncovered:[3,7,15]};
+  assert.equal(previewTeaching(ctx,study,trace,images,opts.mask,rememberBatch,batch),true);
+  const data={...ctx,boardStudy:study,handTrace:trace,stillBoard:view};
+  const shot=privateBoard(data);
+  assert.equal(shot.source,'batch');
+  assert.equal(shot.capturedAt,images[15].at);
+  view.at=new Date(Date.parse(view.at)+5000).toISOString();
+  assert.equal(privateBoard(data).at,view.matchedAt);
+  assert.equal(calls.length,0);
+  assert.ok(previews.every(b=>!b.some(Boolean)));
+  view.pair=[3,1,3,2];
+  assert.equal(privateBoard(data),undefined);
+  assert.throws(()=>rememberBatch(study,trace,view,Buffer.alloc(432*456*3,60),ctx.device,images[15].at));
+});

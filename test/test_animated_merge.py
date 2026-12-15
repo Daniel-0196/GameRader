@@ -418,6 +418,23 @@ class TutorialSpotlight(unittest.TestCase):
         self.assertEqual(r,3)
         self.assertEqual(report,{'blockedRead':[11,1,66,26,25,21,18,0,1]})
 
+    def test_exact_protected_counter_survives_a_second_clipped_read(self):
+        anchor=[90,122,30,20]
+        def trial(token,anchors):
+            hit=[11,2,0,*anchor,token]
+            with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
+                return still.protected_background(self.frames,self.sharp,self.moving,self.reasons,self.hits+[(4,hit)],
+                    list(anchors),read=lambda *_,**kw:[hit])
+        self.assertEqual(trial('14',[anchor]),[5,3,5,4,96,42])
+        self.assertEqual(trial('14',[]),3)
+        self.assertEqual(trial('14',[[92,122,28,20]]),3)
+        for word in ['+14','14%','14:00','1.4','$14','14s','14x','214']:
+            self.assertEqual(trial(word,[anchor]),3)
+        self.frames[6][218,182]=38
+        self.assertEqual(trial('14',[anchor]),4)
+        self.moving[125,93]=True
+        self.assertEqual(trial('14',[anchor]),3)
+
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:
             f=np.full_like(self.frames[0],42)
