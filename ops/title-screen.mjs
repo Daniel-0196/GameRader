@@ -10,6 +10,8 @@ const tickets=new WeakMap();
 const need=ok=>{if(!ok)throw Error('Unverified title screen');};
 export const titleStages=Object.freeze(['choice','geometry','label','layout','button','price','moved',
   'unavailable','time','foreground','scene','matched','declined','reserved','sent','departed','same','unverified']);
+export const titleNotes=Object.freeze(['price-text','extra-text','other-action','near-number','repeat-agree',
+  'mark-context','optional-text','image','reader','pipe','worker','timeout','invalid','decode','target']);
 const versions={foodstars:'1.60.0',gossip:'4.14.0'};
 
 function examine(input,python,id) {
@@ -60,7 +62,7 @@ export async function inspectTitle({device,phone,active,wait,left,python,id='foo
   const app=device?.apps?.find(a=>a.game===game.id);
   if(app?.playInstalled!==true || app.version!==versions[id])return {stage:'unavailable'};
   if(left()<26000)return {stage:'time'};
-  let stage='foreground',stream,retained=false;
+  let stage='foreground',note,stream,retained=false;
   const chunks=[],samples=[];
   try {
     need(active() && await phone.checkIdle()===true && await phone.visibleGame()===game.id &&
@@ -78,16 +80,20 @@ export async function inspectTitle({device,phone,active,wait,left,python,id='foo
     need(active() && await phone.foreground(game)===true && active());
     if(left()<21000)return {stage:'time'};
     stage='unavailable';
+    note='worker';
     stream=Buffer.concat(chunks);
     const result=inspect(stream,python,id);
     if(['choice','geometry','label','layout','button','price','moved','unavailable'].includes(result.stage))
-      return {stage:result.stage};
+      return {stage:result.stage,...(titleNotes.includes(result.note)?{note:result.note}:{})};
+    note='invalid';
     need(result.stage==='matched' && Array.isArray(result.box) && result.box.length===4 &&
       result.box.every(Number.isSafeInteger));
+    note='target';
     const [x,y,w,h]=result.box;
     need(x>=6 && x+w<=714 && y>=480 && y+h<=1220);
     if(id==='foodstars')need(w>=80 && w<=288 && h>=36 && h<=119 && Math.abs(x+w/2-360)<=100);
     else need(w>=145 && w<=620 && h>=48 && h<=184 && Math.abs(x+w/2-360)<=62);
+    note='decode';
     for(const i of [1,3])samples.push(sample(chunks[i],result.box));
     if(samples[0].digest!==samples[1].digest)return {stage:'moved'};
     if(!stable(samples[0].scene,samples[1].scene))return {stage:'scene'};
@@ -100,8 +106,10 @@ export async function inspectTitle({device,phone,active,wait,left,python,id='foo
     tickets.set(ticket,{id,at,samples,box,first});
     retained=true;
     return {stage:'matched',ticket,box,first,second:first};
-  } catch {return {stage};}
-  finally {
+  } catch(error) {
+    if(stage!=='unavailable')return {stage};
+    return {stage,note:error?.code==='EPIPE'?'pipe':error?.code==='ETIMEDOUT'?'timeout':note};
+  } finally {
     stream?.fill(0);
     for(const b of chunks)b.fill(0);
     if(!retained)for(const {scene} of samples)scene.fill(0);

@@ -121,3 +121,23 @@ class InitialNotice(unittest.TestCase):
             p, b, layouts, glyphs = self.sample()
             p[field] = n
             self.assertEqual(intro.agreement(p, b, layouts, glyphs), 'choice')
+
+class TitleInput(unittest.TestCase):
+    def test_rejected_first_image_consumes_the_whole_request(self):
+        data = struct.pack('>I', 3) + b'png' + struct.pack('>I', 2**20) + b'x' * 2**20
+        stream = io.BytesIO(data)
+        f = np.ones((1280, 720, 3), dtype=np.uint8)
+        with patch.object(intro, 'decode', return_value=f):
+            self.assertEqual(intro.inspect(stream, lambda *_: ('price', None)), {'stage': 'price'})
+        self.assertEqual(stream.tell(), len(data))
+        self.assertFalse(f.any())
+
+    def test_only_a_category_is_retained_when_a_number_is_near_a_button(self):
+        p, b, layouts = prompt()
+        reasons = []
+        layouts[0][1].append(('19', 18, [267, 829, 11, 22]))
+        self.assertEqual(intro.qualify(p, b, layouts, reasons), 'price')
+        self.assertEqual(reasons, ['near-number'])
+        layouts[1][1].append(layouts[0][1].pop())
+        self.assertEqual(intro.qualify(p, b, layouts, reasons), 'price')
+        self.assertEqual(reasons[-1], 'price-text')

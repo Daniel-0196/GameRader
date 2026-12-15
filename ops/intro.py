@@ -31,7 +31,11 @@ def overlaps(a, b, dx=0, dy=0):
     return x < u+m+dx and u < x+w+dx and y < v+n+dy and v < y+h+dy
 
 
-def qualify(p, box, layouts):
+def qualify(p, box, layouts, reasons=None):
+    def hold(stage, why):
+        if reasons is not None:
+            reasons.append(why)
+        return stage
     if p['basis'] != 'word' or p['controls'] or p['squares'] or not box:
         return 'choice'
     x, y, w, h = box
@@ -48,10 +52,10 @@ def qualify(p, box, layouts):
     for details, tokens in layouts:
         content = ' '.join(w[0] for w in tokens)
         if any(re.search(pattern, content) for pattern in MONEY):
-            return 'price'
+            return hold('price', 'price-text')
         if (set(details['tags']) - {'play', 'symbol', 'agree'} or re.search(r'\btrack\w*\b', content)
                 or any(re.search(pattern, content) for pattern in EXCLUDE)):
-            return 'choice'
+            return hold('choice', 'extra-text')
         label = [(c, b) for t, c, b in tokens if t.strip('.,!') == 'play']
         if len(label) != 1 or label[0][0] < 90 or not overlaps(label[0][1], box):
             return 'label'
@@ -60,14 +64,14 @@ def qualify(p, box, layouts):
                 # No competing label. A weak background fragment needs to
                 # disappear in the other layout and stay off the target.
                 if conf >= 45 or overlaps(rect, box) or not re.search(notice.TOPICS['agree'], token):
-                    return 'choice'
+                    return hold('choice', 'other-action')
                 weak.append(rect)
             if re.search(notice.TOPICS['symbol'], token):
                 symbols.append((conf, rect))
             if re.search('[0-9]', token) and overlaps(rect, box, 50, 16):
-                return 'price'
+                return hold('price', 'near-number')
     if len(weak) > 1:
-        return 'choice'
+        return hold('choice', 'repeat-agree')
     if symbols:
         marks = p.get('marks') or {}
         probes = marks.get('probes', [])
@@ -75,11 +79,11 @@ def qualify(p, box, layouts):
                 marks.get('relation') not in ('near', 'apart') or marks.get('digits') is not False or
                 len(probes) != 4 or any(v['tags'] or v['confidence'] for v in probes) or
                 sum(v['digits'] for v in probes) > 1):
-            return 'price'
+            return hold('price', 'mark-context')
     return 'matched'
 
 
-def identify(frame, raw, read=notice.run):
+def identify(frame, raw, read=notice.run, reasons=None):
     layouts = []
 
     def collect(data, mode):
@@ -89,7 +93,7 @@ def identify(frame, raw, read=notice.run):
         return answer
 
     p, box = notice.page(frame, raw, collect)
-    result = qualify(p, box, layouts)
+    result = qualify(p, box, layouts, reasons)
     return result, box if result == 'matched' else None
 
 
@@ -105,7 +109,7 @@ EXTRA = (r'\b(?:third|partners?|share\w*|sharing|vendors?|thirdparty|cookies?|an
          r'allow|ads?|campaign\w*|tailor\w*|targeted|revoke|reject)\b')
 
 
-def agreement(p, box, layouts, glyphs):
+def agreement(p, box, layouts, glyphs, reasons=None):
     if not box or p['basis'] != 'surface' or p['controls'] != 1 or p['squares'] or len(layouts) != 2:
         return 'choice'
     x, y, w, h, color = box
@@ -117,6 +121,8 @@ def agreement(p, box, layouts, glyphs):
         if (set(details['tags']) != {'notice', 'rule', 'agree', 'data'} or
                 any(re.search(FLAGS[k], text) for k in NOT_ALLOWED) or
                 any(re.search(pattern, text) for pattern in MONEY) or re.search(EXTRA, text)):
+            if reasons is not None:
+                reasons.append('optional-text' if re.search(EXTRA, text) else 'extra-text')
             return 'choice'
         # Require both layouts to actually read the legal documents and
         # the collection statement. Do not infer consent from one word.
@@ -143,7 +149,7 @@ def agreement(p, box, layouts, glyphs):
     return 'matched'
 
 
-def document(frame, raw, read=notice.run):
+def document(frame, raw, read=notice.run, reasons=None):
     layouts = []
 
     def collect(data, mode):
@@ -156,13 +162,21 @@ def document(frame, raw, read=notice.run):
     if not box or len(box) != 5:
         return 'choice', None
     glyphs = refine(frame, [{'labels': []}, {'labels': []}], [box], reader=read)
-    stage = agreement(p, box, layouts, glyphs)
+    stage = agreement(p, box, layouts, glyphs, reasons)
     return stage, box[:4] if stage == 'matched' else None
 
 
 def inspect(stream, check=identify):
     frames = []
     targets = []
+    # Drain the entire two-image request before any OCR can reject the first
+    # image. Otherwise a successful early exit can produce EPIPE in Node and
+    # hide the actual safety decision. Never echo the bytes or OCR text.
+    bounded = stream.read(12 * 1024**2 + 9)
+    if len(bounded) > 12 * 1024**2 + 8:
+        raise ValueError()
+    from io import BytesIO
+    stream = BytesIO(bounded)
     try:
         for _ in range(2):
             n, = struct.unpack('>I', stream.read(4))
@@ -196,6 +210,11 @@ if __name__ == '__main__':
         if sys.stdin.isatty() or sys.stdout.isatty() or sys.argv[1:] not in (['foodstars'], ['gossip']):
             raise ValueError()
         check = document if sys.argv[1] == 'gossip' else identify
-        print(json.dumps(inspect(sys.stdin.buffer, check), separators=(',', ':')))
-    except Exception:
-        print('{"stage":"unavailable"}')
+        reasons = []
+        result = inspect(sys.stdin.buffer, lambda f, raw: check(f, raw, reasons=reasons))
+        if reasons and result['stage'] != 'matched':
+            result['note'] = reasons[0]
+        print(json.dumps(result, separators=(',', ':')))
+    except Exception as error:
+        issue = 'image' if isinstance(error, (ValueError, cv.error, struct.error)) else 'reader'
+        print(json.dumps({'stage': 'unavailable', 'note': issue}))

@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {selectedGames} from '../phone-catalog.mjs';
 import {consentStatus} from './entry-review.mjs';
-import {inspectTitle,releaseTitle,titleStages} from './title-screen.mjs';
+import {inspectTitle,releaseTitle,titleStages,titleNotes} from './title-screen.mjs';
 import {takeProof,reference,postResult} from './still-board.mjs';
 
 const ids=['gossip','tasty','foodstars'];
@@ -119,6 +119,7 @@ function clean(r) {
   if(r.intro!==undefined) {
     need(['foodstars','gossip'].includes(game) && titleStages.includes(r.intro));
     result.intro=r.intro;
+    if(titleNotes.includes(r.introNote))result.introNote=r.introNote;
   }
   if(r.tutorial) {
     need(game==='tasty');
@@ -250,7 +251,8 @@ export function nextTitle(rows,now=Date.now()) {
   if(post)return post;
   // Only a first, uninspected title prompt may skip the repeated-block
   // cooldown. Never override a receipt or use this hint as action evidence.
-  const first=healthy.filter(r=>r.outcome==='guard' && r.fact==='blocked' && (!r.intro || r.intro==='time'));
+  const first=healthy.filter(r=>r.outcome==='guard' && r.fact==='blocked' && (!r.intro || r.intro==='time' ||
+    (r.intro==='unavailable' && !r.introNote)));
   const intro=first.find(titleHint) || first.find(documentHint);
   if(intro)return intro;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
@@ -460,6 +462,8 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         check();
         need(titleStages.includes(title.stage));
         r.intro=title.stage;
+        delete r.introNote;
+        if(titleNotes.includes(title.note))r.introNote=title.note;
         if(title.stage==='matched') {
           reason='model';
           const decision=ask(entry);

@@ -99,3 +99,14 @@ test('the document proof is bound to Gossip Harbor and cannot be used to enter F
   const b=await create();
   assert.equal(matchTitle(b.ticket,png(),b.first,b.box,'gossip'),true);
 });
+
+test('retain a bounded title diagnostic without copying exception or OCR strings',async()=>{
+  for(const code of ['EPIPE','ETIMEDOUT','SECRET']){
+    const result=await inspectTitle(testCase().context,()=>{throw Object.assign(Error('PRIVATE'),{code});});
+    assert.deepEqual(result,{stage:'unavailable',note:code==='EPIPE'?'pipe':code==='ETIMEDOUT'?'timeout':'worker'});
+  }
+  const blocked=await inspectTitle(testCase().context,()=>({stage:'price',note:'near-number',ocr:'PRIVATE'}));
+  assert.deepEqual(blocked,{stage:'price',note:'near-number'});
+  const unknown=await inspectTitle(testCase().context,()=>({stage:'choice',note:'PRIVATE'}));
+  assert.deepEqual(unknown,{stage:'choice'});
+});
