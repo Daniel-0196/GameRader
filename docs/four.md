@@ -80,6 +80,12 @@ node ops/four-panel.mjs phone.json store.json /absolute/private/four.html
 | `pilot.games` | 服务器语言模型给出的选择、已预留次数、已提交次数和后验状态 | 游戏等级、奖励到账或活动已解锁 |
 | `boardStudy`、`handTrace`、`stillBoard` | 棋盘、引导手势和独立重复采样的测量 | 任何可复用的执行权限 |
 
+### 如何读同一轮证据
+
+`session.latest` 从最近成功的 Tasty 棋盘分类开始。每一步必须引用上一步的精确时间，按顺序关联 `board`、`hand` 和 `batch`。新分类刚到时只会有 `sourceAt`。尚未被覆盖的旧测量放在 `session.previous`，不会用来填补缺项。这里的最新指分类回执，不代表手机此刻仍在该界面。
+
+`model` 保存服务器模型对此次独立复核的选择。`reservedAt` 表示已预留一次操作，`submittedAt` 表示提交得到设备回执，`effect` 表示随后独立核对的结果。未记录关联时间的老版本动作只查原始计数，不根据相邻时间推断。读取状态不产生模型调用。
+
 ### Tasty Travels 的首次引导
 
 仅在已核对版本、没有待复核输入、前台未知且香港模型刚确认棋盘时进行。首次进入游戏要等待系统空闲。若启动过慢且尚未发起模型请求，`deferred` 可安排下轮重新读前台一次。该轮不会换游戏或发送手势。提交过的模型请求不从这里重发。

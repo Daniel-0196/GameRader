@@ -78,11 +78,14 @@ export function stillStatus() {
     const raw=JSON.parse(readFileSync(file,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
     const {at,traceAt,game}=raw;
     need(game===title.id && new Date(at).toISOString()===at && new Date(traceAt).toISOString()===traceAt);
-    return {at,traceAt,game,...clean(raw)};
+    if(raw.matchedAt!==undefined)need(new Date(raw.matchedAt).toISOString()===raw.matchedAt &&
+      raw.matchedAt>=traceAt && raw.matchedAt<=at && raw.stage==='ready');
+    return {at,traceAt,game,...clean(raw),...(raw.matchedAt?{matchedAt:raw.matchedAt}:{})};
   }catch{return null;}
 }
 function save(traceAt,data) {
   const view={game:title.id,at:new Date().toISOString(),traceAt,...clean(data)};
+  if(data.stage==='ready')view.matchedAt=data.matchedAt??view.at;
   const tmp=file+'.'+randomUUID();
   writeFileSync(tmp,JSON.stringify(view),{mode:0o600,flag:'wx',flush:true});
   renameSync(tmp,file);
@@ -226,6 +229,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
     const view=save(trace.at,safe);
+    if(proof)Object.assign(proof,{traceAt:trace.at,matchedAt:view.at});
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);

@@ -218,6 +218,11 @@ for(const confirmed of [true,false])test('single model decision, separate postco
   const before=await gate();
   const sent=await work(before.proof);
   assert.deepEqual([sent.used,sent.submitted,sent.confirmed,sent.outcome],[1,1,0,'submitted']);
+  assert.equal(sent.tutorial.matchedAt,before.view.at);
+  assert.equal(sent.tutorial.traceAt,before.view.traceAt);
+  assert.equal(sent.tutorial.proposal,'merge');
+  assert.ok(sent.tutorial.submittedAt>=sent.tutorial.reservedAt);
+  assert.equal(sent.tutorial.checkedAt,undefined);
   assert.equal((await work(before.proof)).outcome,'held');
   assert.equal((await work()).outcome,'waiting');
   const path='observer/pilot-tasty.json';
@@ -232,6 +237,8 @@ for(const confirmed of [true,false])test('single model decision, separate postco
       {stage:'source-clear-target-changed',samples}:{stage:'uncertain',samples:[]}})});
   assert.equal(result.outcome,confirmed?'changed':'review');
   assert.equal(result.confirmed,Number(confirmed));
+  assert.ok(result.tutorial.checkedAt>=sent.tutorial.submittedAt);
+  assert.equal(result.tutorial.decidedAt,sent.tutorial.decidedAt);
   assert.deepEqual(actions,['tasty']);
   assert.equal(images.length,24);
   assert.ok(images.every(b=>b.every(n=>!n)));

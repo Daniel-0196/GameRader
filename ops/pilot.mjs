@@ -84,6 +84,29 @@ export function infer(fact) {
   return r;
 }
 const count=v=>Number.isSafeInteger(v)&&v>=0&&v<1e8;
+// Receipt dates only. No model prompt or reusable motion proof is persisted
+// in this public section. A subsequent observation can replace the row's
+// decision but cannot turn that observation into a second submission.
+function receipt(raw) {
+  const {traceAt,matchedAt,decidedAt,proposal,reservedAt,submittedAt,checkedAt}=raw;
+  const valid=t=>typeof t==='string' && Number.isFinite(Date.parse(t)) && new Date(t).toISOString()===t;
+  need([traceAt,matchedAt,decidedAt].every(valid) && traceAt<=matchedAt && matchedAt<=decidedAt &&
+    decisions.includes(proposal));
+  const view={traceAt,matchedAt,decidedAt,proposal};
+  if(reservedAt!==undefined) {
+    need(proposal==='merge' && valid(reservedAt) && reservedAt>=decidedAt);
+    view.reservedAt=reservedAt;
+  }
+  if(submittedAt!==undefined) {
+    need(reservedAt && valid(submittedAt) && submittedAt>=reservedAt);
+    view.submittedAt=submittedAt;
+  }
+  if(checkedAt!==undefined) {
+    need(submittedAt && valid(checkedAt) && checkedAt>=submittedAt);
+    view.checkedAt=checkedAt;
+  }
+  return view;
+}
 function clean(r) {
   const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
   need(ids.includes(game) && typeof at==='string' && new Date(at).toISOString()===at &&
@@ -91,6 +114,12 @@ function clean(r) {
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
   if(r.barrier && fact==='blocked')result.barrier=sanitizeBarrier(r.barrier);
+  if(r.tutorial) {
+    need(game==='tasty');
+    result.tutorial=receipt(r.tutorial);
+    need((!result.tutorial.reservedAt || used>0) && (!result.tutorial.submittedAt || submitted>0) &&
+      (!result.tutorial.checkedAt || r.effect));
+  }
   if(r.deferred===true) {
     need(game==='tasty' && outcome==='guard' && fact==='unknown' && reason==='unknown' && decision==='hold' &&
       !used && !submitted);
@@ -294,6 +323,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       // verified. The small on-host model may refuse the resulting merge fact.
       reason='model';
       const proposal=ask('merge');
+      r.tutorial=receipt({traceAt:evidence.traceAt,matchedAt:evidence.matchedAt,decidedAt:clock(),proposal});
       if (proposal!=='merge')return finish('mismatch','model');
       if (!onBudget(r))return finish('budget','review');
       check();
@@ -307,10 +337,12 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
           Date.now()>=evidence.at && Date.now()-evidence.at<35000 && r.outcome==='guard');
         r.proof=evidence.first;
         r.reference=reference(evidence);
+        r.tutorial.reservedAt=clock();
         reserve(r);
       });
       need(sent===true && r.outcome==='pending');
       r.submitted++;
+      r.tutorial.submittedAt=clock();
       return finish('submitted');
     }
     const a=await read(id);
@@ -330,6 +362,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
           !['unknown','story','merge'].includes(fact) || !['unknown','none'].includes(why) ||
           typeof postStudy!=='function')return finish('review','review');
       r.effect=postResult(await postStudy(r.reference));
+      if(r.tutorial?.submittedAt)r.tutorial.checkedAt=clock();
       check();
       if (r.effect.stage!=='source-clear-target-changed')return finish('review','review');
       r.confirmed++;

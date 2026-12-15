@@ -254,6 +254,9 @@ def clear_match(frames, video, hashes, inspect=hand.inspect, pulse=False, verify
     # Avoid a quadratic scan of full-frame buffers. If no exact pair
     # exists compare only consecutive clear observations for diagnostics.
     adjacent = list(zip(slots,slots[1:]))
+    # A lone clear frame is useful evidence, but has no reference frame.
+    if not adjacent:
+        return out
     out['near'] = [0]*6 if raw['identical']>=2 else min(
         difference(frames[i],frames[j],a,b) for i,j in adjacent)
     sharp = [k for k,(s,e,t) in zip(slots,out['score']) if s>=95 and e<=9 and t<=9]

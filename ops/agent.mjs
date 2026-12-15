@@ -6,6 +6,7 @@ import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
+import {timeline} from './session-view.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -214,6 +215,8 @@ export function summary() {
       if(still)data.stillBoard=still;
       const entries=notices();
       if(entries.length)data.notices=entries;
+      const session=timeline(data);
+      if(session)data.session=session;
     }
   }
   if (stat(inventoryFile)) {

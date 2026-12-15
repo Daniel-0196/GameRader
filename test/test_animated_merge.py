@@ -114,6 +114,17 @@ import still_check as still
 
 
 class ClearBatch(unittest.TestCase):
+    def test_one_clear_frame_reports_obstruction_without_a_comparison(self):
+        frame=scene()
+        def inspect(*_):
+            return {'stage':'animation','grid':GRID,'pair':[5,3,5,4],
+                    'steady':[5],'identical':1,'drift':[0]*18}
+        result=still.clear_match([frame]*18,b'movie',list(range(18)),inspect,pulse=True)
+        self.assertEqual(result['stage'],'animation')
+        self.assertEqual(len(result['score']),1)
+        self.assertNotIn('near',result)
+        self.assertNotIn('indices',result)
+
     def test_raw_equality_and_repeated_strokes_are_independent(self):
         base=scene()
         frames=[base]*18
