@@ -14,6 +14,30 @@ const actions=['terms','google-login','story','merge'];
 const facts=[...actions,'observe','blocked','unknown','loading'];
 const decisions=[...actions,'hold','observe','wait'];
 const cues=['agree','accept','sign','play','start','continue','tap','merge','privacy','terms','age','tracking','settings','data','connect','purchase','verify','loading','resource','spend','privacy-risk'];
+const signals=new Set(['amount','symbol','store','subscription','balance','energy','time','promotion',
+  'data','personal','collect','process','sharing','choice','third-party','document','accept','agree','play','begin']);
+function barrier({layouts,buttons,detail}) {
+  if(!layouts?.every(p=>Array.isArray(p.evidence)) || !Array.isArray(buttons) || !Array.isArray(detail))return;
+  const reports=layouts.map(p=>p.evidence);
+  const named=detail.map(([count,labels,extra])=> {
+    const short=labels?.length===1 && labels[0];
+    return short && ['play','accept','agree','start'].includes(short[0]) && short[5]>=82 &&
+      short[6]===1 && count===1 && extra===false?short[0]:'unclear';
+  });
+  return sanitizeBarrier({reports,targets:buttons.filter(([x,y,w,h])=>
+    y>480 && y<1180 && w>=145 && w<=620 && h>=48).length,named});
+}
+function sanitizeBarrier({reports,targets,named}) {
+  need(Array.isArray(reports) && reports.length===2 && Number.isInteger(targets) && targets>=0 && targets<=12 &&
+    Array.isArray(named) && named.length<=4 && named.every(k=>['play','accept','agree','start','unclear'].includes(k)));
+  return {reports:reports.map(list=>{
+    need(Array.isArray(list) && list.length<=signals.size && new Set(list.map(r=>r[0])).size===list.length);
+    return list.map(row=>{
+      need(Array.isArray(row) && row.length===3 && signals.has(row[0]) && [0,1,2].includes(row[1]) && [0,1].includes(row[2]));
+      return [...row];
+    });
+  }),targets,named:[...named]};
+}
 function screenCues({layouts}) {
   const sets=layouts.map(p=>new Set([...(p.flags||[]),...(p.labels||[]).map(label=>label[0]),
     ...(p.spend?['spend']:[]),...(['drag','same'].includes(p.mergeCue)?['merge']:[])]));
@@ -54,6 +78,7 @@ function clean(r) {
     [rounds,used,submitted,confirmed,calls,ms].every(count) && used<=limit && submitted<=limit+2 &&
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
+  if(r.barrier && fact==='blocked')result.barrier=sanitizeBarrier(r.barrier);
   if (r.effect!==undefined) {
     need(game==='tasty' && used>0 && submitted>0);
     result.effect=postResult(r.effect);
@@ -190,6 +215,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
   r.fact='observe';
   r.decision='hold';
   delete r.cues;
+  delete r.barrier;
   const finish=(outcome,reason='none')=>{
     if(outcome!=='submitted')delete r.reference;
     r.outcome=readOnly?'review':outcome;
@@ -260,6 +286,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     const fact=a.summary.kind;
     need(facts.includes(fact) && fact!=='observe');
     r.cues=screenCues(a.summary);
+    if(fact==='blocked')r.barrier=barrier(a.summary);
     const why=describe(a.summary);
     const unchanged=r.proof===a.proof;
     if (post && r.reference) {

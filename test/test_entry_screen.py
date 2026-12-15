@@ -31,3 +31,15 @@ class Entry(unittest.TestCase):
         with self.assertRaises(ValueError):
             screen.examine(b'wrong')
 if __name__=='__main__':unittest.main()
+
+class Evidence(unittest.TestCase):
+    def test_only_closed_categories_confidence_and_line_role(self):
+        words=[('$',None,17,(1,)),('sensitive-secret',None,22,(1,)),('play',None,90,(2,)),
+               ('personal',None,79,(3,)),('data',None,85,(3,)),('permission',None,90,(4,))]
+        result=screen.evidence(words)
+        self.assertIn(['symbol',0,0],result)
+        self.assertIn(['personal',1,0],result)
+        self.assertIn(['choice',2,1],result)
+        self.assertIn(['play',2,1],result)
+        self.assertNotIn('sensitive',str(result))
+        self.assertIn(['amount',2,1],screen.evidence([('$3.99',None,87,(1,))]))

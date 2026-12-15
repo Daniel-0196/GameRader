@@ -36,6 +36,37 @@ def ocr(data, mode, scale=1, offset=(0,0), *, regions=None):
         raise ValueError()
     return parse(out.stdout.decode('utf8'),scale,offset,regions=regions)
 
+# Diagnostics only. Keep confidence buckets and the role of a label, never
+# a detected value, identity, action location or the recognized sentence.
+BARRIERS={
+    'amount': r'(?:[$€£¥]\s*[0-9]|[0-9]\s*[$€£¥])', 'symbol':r'[$€£¥]',
+    'store':r'\b(?:shop|buy|pay|price|payment|purchase\w*|billing|checkout|costs?|spend\w*)\b',
+    'subscription':r'\b(?:subscribe|trial|premium|subscription)\b',
+    'balance':r'\b(?:coins?|gems?|cash|diamonds?|tickets?)\b',
+    'energy':r'\b(?:energy|refill|stamina)\b',
+    'time':r'\d+:\d+|\b(?:remaining|minutes?)\b',
+    'promotion':r'\b(?:rewards?|claim|ads?|watch)\b',
+    'data':r'\bdata\b','personal':r'\bpersonal\b',
+    'collect':r'\bcollect\w*\b','process':r'\bprocess\w*\b','sharing':r'\bshar\w*\b',
+    'choice':r'\b(?:optional|manage|settings|choices?|preferences?|customize|decline|permission\w*)\b',
+    'third-party':r'\b(?:third|partners?|personalized|personalised|tracking|marketing|advertis\w*)\b',
+    'document':r'\b(?:terms?|service|privacy|policy|agreement)\b',
+    'accept':r'\baccept\b','agree':r'\bagree\b','play':r'\bplay\b','begin':r'\bstart\b'
+}
+
+
+def evidence(words):
+    result=[]
+    for name,pattern in BARRIERS.items():
+        found=[e for e in words if re.search(pattern,e[0])]
+        if not found:
+            continue
+        token,box,conf,line=max(found,key=lambda value:value[2])
+        peers=sum(v[3]==line for v in words)
+        result.append([name,2 if conf>=82 else 1 if conf>=45 else 0,int(peers==1)])
+    return result
+
+
 def parse(tsv,scale=1,offset=(0,0),*,regions=None):
     words=[]
     for line in tsv.splitlines()[1:]:
@@ -76,7 +107,7 @@ def parse(tsv,scale=1,offset=(0,0),*,regions=None):
     if re.fullmatch(r'drag (?:one|this|the) item onto the other (?:identical |matching )?item(?: to merge)?[.!]?',content):
         merge='drag'
     spend=bool(re.search(r'[$€¥£]|\b(?:costs?|spend\w*|rewards?|coins?|price|free trial|ads?|refill|stamina|energy|diamonds?|gems?|watch|remaining|minutes?|buy|claim|pay|tickets?)\b|\d+:\d+',content))
-    return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard,
+    return {'flags':flags,'words':min(len(words),500),'labels':items[:12],'standard':standard,'evidence':evidence(words),
             'documents':docs,'extra':extra,'exactGoogle':google,'exactStory':story,'spend':spend,'mergeCue':merge}
 
 def region(frame,mode,x,y,w,h,white=False):

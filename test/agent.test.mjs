@@ -981,3 +981,19 @@ test('neither a stale hand trace nor a serialized candidate can authorize a mode
   }
   assert.ok(!readdirSync('observer').some(k=>k.endsWith('.reserved')));
 });
+
+test('guarded entry evidence distinguishes a low-confidence symbol from a priced choice without allowing new actions',async t=>{
+  folder(t);enroll(cfg);
+  const layout={flags:['purchase'],labels:[['play',234,678,120,44,94,1]],spend:true,
+    evidence:[['symbol',0,0],['play',2,1]]};
+  const summary={kind:'blocked',layouts:[layout,{...layout,evidence:[['amount',2,0],['play',2,1]]}],
+    buttons:[[140,673,450,90,'green']],detail:[[1,layout.labels,false],[1,layout.labels,false]]};
+  const result=await runPilot({think:k=>({stage:'decided',action:k==='observe'?k:'hold',ms:111}),
+    read:async game=>({game,proof:'b'.repeat(64),stage:'screen',summary})});
+  assert.equal(result.outcome,'guard');
+  assert.equal(result.submitted,0);
+  assert.equal(result.barrier.targets,1);
+  assert.deepEqual(result.barrier.named,['play','play']);
+  assert.deepEqual(result.barrier.reports[0][0],['symbol',0,0]);
+  assert.doesNotMatch(JSON.stringify(result.barrier),/234|678|673|450/);
+});
