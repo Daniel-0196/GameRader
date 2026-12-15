@@ -462,6 +462,21 @@ class TutorialSpotlight(unittest.TestCase):
         self.frames[2][217,200]=40
         self.assertEqual(trial(),(4,[]))
 
+    def test_only_immobile_repeated_plus_badge_with_no_wider_warnings(self):
+        pin=[31,3,96,109,122,11,20,'+4']
+        records=[(0,pin),(10,pin),(17,[11,3,70,103,122,17,20,'+4'])]
+        def status(hits=records,wide=()):
+            with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
+                return still.inactive_layer(self.frames,self.sharp,self.moving,hits,[],read=lambda *_,**kwargs:wide)
+        self.assertEqual(status(),[5,3,5,4,96,42])
+        self.assertEqual(status(records[:1]),4)
+        for text in ['-4','+$4','+4s','+4%','1.25','+2','+4/tap','pay','+04:11','+4.88','claim']:
+            self.assertEqual(status(records+[(17,pin[:-1]+[text])]),3)
+        for word in ['+4','-4','buy','1.99','energy','pay','+2.4','@example']:
+            self.assertEqual(status(wide=[pin[:-1]+[word]]),7)
+        self.moving[127,112]=True
+        self.assertEqual(status(),4)
+
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:
             f=np.full_like(self.frames[0],42)

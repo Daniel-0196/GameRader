@@ -563,16 +563,38 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
     # A clipped edge reading must also lie over the same static artwork in
     # separate frames. Freeze it independently of the OCR transcription.
     static={}
+    signed=[]
     for k,hit in original:
         _,kind,conf,x,y,w,h,word=hit
-        if kind==1 or CONTROL.search(word):
+        if kind==1:
             return 3
+        if CONTROL.search(word):
+            # A +N progress badge can be cut at the edge of the diagnostic
+            # box. Do not reinterpret a cost, negative amount, decimal,
+            # currency, unit, timer, instruction or unrelated glyph.
+            plus=re.search(r'\+([0-9]{1,2})[)\]}]?$',word)
+            if not (plus and kind in (2,3) and x+w==120 and y>=100 and y+h<=150 and
+                    not CONTROL.search(word.replace('+','')) and
+                    not re.search(r'[-@%a-z:/.,$€£¥]',word.lower())):
+                return 3
+            signed.append((k,hit,plus[1]))
         if (kind in (2,3) and conf>=60 and 80<=x and x+w==120 and
                 y>=105 and 0<h<=35 and y+h<=150 and not moving[y:y+h,x:x+w].any()):
             static.setdefault((x,y,w,h),set()).add(k)
     pins=[list(r) for r,indices in static.items() if len(indices)>=2]
     if not pins:
         return 4
+    if signed:
+        # A larger crop must prove that no price/charge is present. Demand
+        # the same signed badge on two frames with immutable actual pixels.
+        if len({s for _,_,s in signed})!=1:
+            return 3
+        stable={k for k,hit,_ in signed if list(hit[3:7]) in pins}
+        if len(stable)<2:
+            return 3
+        for k,(_,_,conf,x,y,w,h,_),_ in signed:
+            if not any(py>=y-2 and py+ph<=y+h+2 and min(w,pw)>=8 for px,py,pw,ph in pins):
+                return 3
     for x,y,w,h in anchors+pins:
         area=np.s_[90+y:90+y+h,88+x:88+x+w]
         if any(not np.array_equal(frames[0][area],f[area]) for f in frames[1:]):
@@ -591,7 +613,7 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
     # Reject any payment, account, timer, or action label seen with wider
     # context. Unlike the magnified edge diagnostic, never reject a pure
     # counter solely because the background animation crosses its OCR box.
-    for k in (sharp[0],sharp[-1]):
+    for k in sorted({sharp[0],sharp[-1]} | {k for k,_,_ in signed}):
         if any(hit[1]==1 or CONTROL.search(hit[-1]) for hit in
                read(frames[k],False,True,margin=60,scale=2)):
             return 7
@@ -637,6 +659,8 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
                 else:
                     report['layerHold']=layer
                     report['warnings']=warning_summary(original,moving)
+                    report['signs']=[int(any(re.search(r'\+[0-9]',h[-1]) for _,h in original)),
+                                     int(any(re.search(r'-[0-9]',h[-1]) for _,h in original))]
                     # Neither an explicit control nor a price on an uncut
                     # reading can be overruled by another magnification.
                     blocked=layer==7 or any((h[1]==1 or CONTROL.search(h[-1])) and

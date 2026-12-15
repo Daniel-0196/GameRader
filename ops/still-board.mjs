@@ -57,6 +57,7 @@ function clean(data) {
   if(data.visibility && data.stage==='decoration')out.visibility=visibilityResult(data.visibility);
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.warnings && data.stage==='decoration')out.warnings=warningTable(data.warnings);
+  if(data.signs && data.stage==='decoration')out.signs=numbers(data.signs,[1,1]);
   if(data.background && data.stage==='decoration'){
     const {at,stage,small,wide}=data.background;
     need(['guard','measured','unavailable'].includes(stage) && new Date(at).toISOString()===at);
