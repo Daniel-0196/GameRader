@@ -302,6 +302,15 @@ async function watchFour(env) {
   catch {return {stage:'busy'};}
   try {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
+    // Provisioning release. Remain separate from the device adapter.
+    if (focusStatus()?.state?.stage==='manual-review') {
+      const op=stat('observer/model-v1/policy.gguf')?'bench':'install';
+      const script=fileURLToPath(new URL('./edge_model.py',import.meta.url));
+      const result=JSON.parse(execFileSync('/usr/bin/python3',['-I','-B',script,op],{
+        timeout:99000,maxBuffer:4096,stdio:['ignore','pipe','ignore'],
+        env:{PATH:'/usr/bin:/bin',HOME:'/nonexistent',LANG:'C.UTF-8'}}));
+      return {localModel:result,executed:0};
+    }
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
