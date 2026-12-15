@@ -185,6 +185,8 @@ class ClearBatch(unittest.TestCase):
             self.assertEqual(still.post_view(prior,[empty]*6)['stage'],'uncertain')
             self.assertEqual(still.post_view(prior,[after])['stage'],'obscured')
             self.assertEqual(still.post_view(prior,[after]*6)['stage'],'source-clear-target-changed')
+            self.assertEqual(still.post_view(prior,[after]*6)['frame'],5)
+            self.assertNotIn('frame',still.post_view(prior,[after]))
             self.assertEqual(still.post_view(prior,[after,orig,after])['stage'],'uncertain')
             self.assertEqual(still.post_view({**prior,'direction':-1},[after]*6)['stage'],'uncertain')
         with patch.object(m,'geometry',return_value=[]):
@@ -408,6 +410,13 @@ class TutorialSpotlight(unittest.TestCase):
         self.frames[8][225,200]=42
         self.moving[125,110]=True
         self.assertEqual(self.proof(),(3,[]))
+
+    def test_diagnosis_redacts_token_and_never_marks_a_spend_as_clear(self):
+        self.hits.append((17,[11,1,66,26,25,21,18,'$1234']))
+        report={}
+        r=still.protected_background(self.frames,self.sharp,self.moving,self.reasons,self.hits,[],report=report)
+        self.assertEqual(r,3)
+        self.assertEqual(report,{'blockedRead':[11,1,66,26,25,21,18,0,1]})
 
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:

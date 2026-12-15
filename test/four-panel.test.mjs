@@ -109,6 +109,16 @@ test('piped status shows just the linked private board with clear credit, no dec
   assert.doesNotMatch(first,/<svg|<meter|<script|PRIVATE|<img[^>]+src="http|↗/);
   assert.equal((first.match(/<article id=/g)||[]).length,4);
   assert.ok(first.indexOf('云手机实拍')<first.indexOf('查看运行记录'));
+  const original=snapshot.privateBoard;
+  const checkedAt='2026-12-15T09:01:21.000Z';
+  snapshot.pilot.games.push({game,at:checkedAt,confirmed:1,submitted:1,used:1,
+    tutorial:{proposal:'merge',traceAt:at,matchedAt:at,decidedAt:at,reservedAt:at,submittedAt:at,checkedAt},
+    effect:{stage:'source-clear-target-changed',samples:Array(3).fill([1,1,5,0,34,20,17,40])}});
+  snapshot.privateBoard={...original,source:'effect',at:checkedAt,capturedAt:'2026-12-15T09:01:19.012Z'};
+  assert.match(render(),/已脱敏 · 合成操作后/);
+  snapshot.pilot.games=[];
+  assert.doesNotMatch(render(),/已脱敏 · 合成操作后|data:image/);
+  snapshot.privateBoard=original;
   const countdown={topic:'season',phase:'end',unit:60,seconds:5400};
   snapshot.experience=[{game,at,kind:'hint-event',features:['timer','season'],countdown,raw:'PRIVATE'},
     {game,at:'2026-12-15T09:02:09.020Z',kind:'proposal-merge'},

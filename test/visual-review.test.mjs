@@ -296,3 +296,31 @@ test('audit stops at blocked native frame and sanitizes unknown diagnostics',t=>
     assert.ok(raw.some(Boolean));
   }
 });
+
+import {previewTeaching} from '../ops/agent.mjs';
+test('private previews use fresh unmasked cells in scrubbed captures, independently of paid forecasts',t=>{
+  const {ctx,job,opts,calls,previews}=setup(t);
+  const {study,trace}=job;
+  trace.steady=[2];
+  const images=Array.from({length:6},(_,i)=>({at:new Date(Date.parse(study.at)+100*i).toISOString(),image:Buffer.from([i])}));
+  let count=0;
+  const mask=b=>{
+    const result=opts.mask(b);
+    if(!count++)result.pixels.fill(0);
+    return result;
+  };
+  assert.equal(previewTeaching(ctx,study,trace,images,mask),true);
+  const data={...ctx,boardStudy:study,handTrace:trace};
+  const shot=privateBoard(data);
+  assert.equal(shot.source,'hand');
+  assert.equal(shot.capturedAt,images[5].at);
+  assert.equal(count,2);
+  assert.ok(previews.every(b=>!b.some(Boolean)));
+  assert.equal(calls.length,0);
+  assert.equal(privateBoard({...data,handTrace:{...trace,at:study.at}}),undefined);
+  count=0;
+  previewTeaching(ctx,study,trace,images,()=>{count++;throw Object.assign(Error(),{mask:'guard'});});
+  assert.equal(count,1);
+  previewTeaching({...ctx,left:()=>61000},study,trace,images,()=>{count++;});
+  assert.equal(count,1);
+});

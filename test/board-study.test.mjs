@@ -231,10 +231,16 @@ for(const confirmed of [true,false])test('single model decision, separate postco
   writeFileSync(path,JSON.stringify(row));
   const samples=Array.from({length:3},()=>[1,1,5,0,34,20,17,40]);
   assert.throws(()=>postResult({stage:'source-clear-target-changed',samples:[[0,0,5,0,2,1,1,0]]}));
+  let chosen;
   const result=await work(undefined,{read:async game=>({game,stage:'screen',proof:'d'.repeat(64),
     summary:{kind:'unknown',layouts:[{flags:[]},{flags:[]}]}}),
-    postStudy:prior=>postStudy(ctx,prior,{diagnose,analyze:()=>confirmed?
-      {stage:'source-clear-target-changed',samples}:{stage:'uncertain',samples:[]}})});
+    postStudy:prior=>postStudy(ctx,prior,{diagnose,onFrame:(frame,at)=>{chosen={frame,at};},
+      analyze:()=>confirmed?{stage:'source-clear-target-changed',samples,frame:4}:{stage:'uncertain',samples:[],frame:5}})});
+  if(confirmed) {
+    assert.equal(chosen.frame,images.at(-2));
+    assert.ok(chosen.at<=result.tutorial.checkedAt);
+  } else assert.equal(chosen,undefined);
+  assert.ok(!Object.hasOwn(result.effect,'frame'));
   assert.equal(result.outcome,confirmed?'changed':'review');
   assert.equal(result.confirmed,Number(confirmed));
   assert.ok(result.tutorial.checkedAt>=sent.tutorial.submittedAt);

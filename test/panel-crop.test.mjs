@@ -91,3 +91,43 @@ test('a masked clock replaces the board only with the exact local receipt, never
   data.experience.push(data.experience[0]);
   assert.equal(privateBoard(data),undefined);
 });
+
+import {rememberEffect} from '../ops/panel-crop.mjs';
+test('post image requires a specific ordered decision, submitted action and matching board measurements',t=>{
+  const {data,pixels,file}=sample(t);
+  const time=n=>new Date(1700000000000+n*1000).toISOString();
+  const tutorial={traceAt:time(0),matchedAt:time(22),decidedAt:time(23),proposal:'merge',
+    reservedAt:time(25),submittedAt:time(26),checkedAt:time(936)};
+  const effect={stage:'source-clear-target-changed',samples:Array(3).fill([1,1,5,0,34,20,17,40])};
+  const entry={game:'tasty',at:time(936),tutorial,effect,used:1,submitted:1,confirmed:1,raw:'PRIVATE'};
+  data.pilot.games=[entry];
+  const when=time(930);
+  for(const bad of [{game:'gossip'},{used:0},{submitted:0},{confirmed:0},{tutorial:{...tutorial,proposal:'hold'}},
+    {tutorial:{...tutorial,reservedAt:time(27)}},{tutorial:{...tutorial,submittedAt:time(931)}},
+    {effect:{...effect,stage:'guard'}},{effect:{...effect,samples:effect.samples.slice(1,2)}}]){
+    assert.throws(()=>rememberEffect({...entry,...bad},pixels,data.device,when));
+  }
+  for(const at of [time(10),time(830-5),time(937)])assert.throws(()=>rememberEffect(entry,pixels,data.device,at));
+  rememberEffect(entry,pixels,data.device,when);
+  const shot=data.privateBoard=privateBoard(data);
+  assert.equal(shot.source,'effect');
+  assert.equal(shot.capturedAt,when);
+  assert.equal(panelPhoto(data,'tasty').after,true);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/PRIVATE|submittedAt|tutorial|samples/);
+  assert.equal(readdirSync('observer').length,1);
+  entry.effect={stage:'uncertain',samples:[[0,0,44,6,55,8,55,80],[0,1,44,7,55,8,56,80]]};
+  assert.equal(panelPhoto(data,'tasty').after,true);
+  entry.tutorial={...entry.tutorial,checkedAt:time(937)};
+  assert.equal(privateBoard(data),undefined);
+  assert.equal(panelPhoto(data,'tasty'),null);
+});
+
+test('rendering never substitutes a blacked out centre for a visible board',t=>{
+  const {data,pixels}=sample(t);
+  for(let y=185;y<351;y++)pixels.fill(0,(432*y+100)*3,(432*y+275)*3);
+  rememberBoard(data.advisor.last,pixels,data.device);
+  assert.equal(privateBoard(data),undefined);
+  pixels.fill(80);
+  rememberBoard(data.advisor.last,pixels,data.device);
+  assert.equal(privateBoard(data).game,'tasty');
+});

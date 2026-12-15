@@ -5,12 +5,13 @@ import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
-import {advisorStatus,reviewUnknown,eventPixels} from './hk-advisor.mjs';
+import {advisorStatus,reviewUnknown,eventPixels,maskedForVision} from './hk-advisor.mjs';
 import {timeline} from './session-view.mjs';
-import {auditVisibility,reviewGesture,visualStatus} from './visual-review.mjs';
+import {auditVisibility,reviewGesture,visualStatus,visiblePair} from './visual-review.mjs';
+import {referenceFor} from './visual-decision.mjs';
 import {experience,updateExperience} from './device-history.mjs';
 import {cleanCountdown} from '../event-clock.mjs';
-import {rememberBoard,rememberEvent,privateBoard} from './panel-crop.mjs';
+import {rememberBoard,rememberEvent,rememberEffect,rememberHand,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
 import {noticeStudy,notices} from './notice.mjs';
@@ -361,6 +362,30 @@ export async function boardSeries(context,{study=studyBoard,track=traceBoard,mat
   if(hand || current)return {stage:hand?.stage??current.stage};
 }
 
+// Test the already scrubbed view. If the mask covers a cell, try another
+// observation without restoring any pixels or invoking a remote model.
+export function previewTeaching(ctx,study,trace,images,mask=maskedForVision,save=rememberHand) {
+  const ref=referenceFor(study,trace);
+  if(images.length!==6 || !Array.isArray(trace.steady))return;
+  const candidates=images.map((_,i)=>i).reverse();
+  const clear=candidates.filter(i=>trace.steady.includes(i));
+  const animated=candidates.filter(i=>!trace.steady.includes(i));
+  const order=[clear[0],animated[0],animated[1],...candidates].filter(Number.isSafeInteger);
+  for(const i of [...new Set(order)].slice(0,4)){
+    if(!ctx.active() || ctx.left()<=69500)return;
+    const {image,at}=images[i];
+    let small,pixels;
+    try {
+      ({small,pixels}=mask(image,ctx.python,ctx.left));
+      if(ctx.active() && visiblePair(pixels,ref)){
+        save(study,trace,pixels,ctx.device,at);
+        return true;
+      }
+    } catch(error) {
+      if(['guard','labels','spend','cue'].includes(error?.mask))return;
+    } finally {small?.fill(0);pixels?.fill(0);}
+  }
+}
 async function watchFour(env) {
   const end=performance.now()+108000;
   const remaining=()=>end-performance.now();
@@ -409,7 +434,8 @@ async function watchFour(env) {
       const entry=await noticeStudy(context);
       if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
       let reviewed=false;
-      const series=await boardSeries({...context,visibility:auditVisibility,reviewMotion:async input=>{
+      const series=await boardSeries({...context,visibility:auditVisibility,
+        previewHand:(...args)=>previewTeaching(context,...args),reviewMotion:async input=>{
         reviewed=true;
         await reviewGesture(context,input);
       }});
@@ -428,10 +454,17 @@ async function watchFour(env) {
         try { firstReview={advisor,last:recent().at(-1)}; }
         catch { /* Unavailable history cannot nominate a first review. */ }
       }
-      let result;
+      let result,postPixels,postAt;
+      const onFrame=(frame,at)=>{
+        if(!valid() || postPixels)return;
+        const {small,pixels}=maskedForVision(frame,python,remaining);
+        small.fill(0);
+        postPixels=pixels;
+        postAt=at;
+      };
       try {
         result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,advisor,
-          tutorial:still?.proof,postStudy:prior=>postStudy(context,prior),
+          tutorial:still?.proof,postStudy:prior=>postStudy(context,prior,{onFrame}),
           record:async (id,fact)=>{
             await wait(1800);
             const observation=await observeTitle(id,valid);
@@ -444,7 +477,10 @@ async function watchFour(env) {
             return observation;
           },
           read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
-      } finally {finishStill(still);}
+        if(postPixels && valid()){
+          try {rememberEffect(result,postPixels,device,postAt);} catch { /* no matching receipt */ }
+        }
+      } finally {postPixels?.fill(0);finishStill(still);}
       return {pilot:result,executed:Number(result.outcome==='submitted')};
     }
     if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {

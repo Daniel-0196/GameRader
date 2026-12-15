@@ -398,7 +398,7 @@ def animated_speck(hit, moving):
             and len(word)==1 and word in '$€£¥')
 
 
-def protected_background(frames,sharp,moving,reasons,original,anchors,read=readings):
+def protected_background(frames,sharp,moving,reasons,original,anchors,read=readings,report=None):
     """Treat clipped, stationary background glyphs as immutable pixels.
 
     This applies only to an unambiguous, isolated tutorial spotlight. It cannot
@@ -443,8 +443,20 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
         return not (kind==3 and x>=80 and x+w==120 and y>=105 and h<=35 and
             y+h<=150 and not moving[y:y+h,x:x+w].any() and len(word)<=7 and
             len(re.findall('[0-9]',word))<=2 and not re.search('[a-z]{3,}',word.lower()))
-    if any(text_risk(hit) for _,hit in original if hit not in specks):
-        return 3
+    def diagnose_hit(hit):
+        if report is None:
+            return
+        mode,kind,conf,x,y,w,h,token=hit
+        # Return a coarse category for an already blocked diagnostic.
+        # Never return the token, an amount, or an action proposal.
+        category=next((i for i,pattern in enumerate((
+            r'[$€£¥₹₩]',r'[0-9][.,:][0-9]',r'[%:@+=\-]',r'[a-z]{3,}',r'[0-9]{2,}',r'[0-9]'),1)
+            if re.search(pattern,token.lower())),0)
+        report['blockedRead']=[mode,kind,conf,x,y,w,h,int(moving[y:y+h,x:x+w].sum()),category]
+    for _,hit in original:
+        if hit not in specks and text_risk(hit):
+            diagnose_hit(hit)
+            return 3
     for x,y,w,h in rects:
         patch=frames[0][90+y:90+y+h,88+x:88+x+w]
         if (moving[y:y+h,x:x+w].any() or int(patch.max())>68 or
@@ -466,6 +478,7 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
     for i in sorted(checks):
         for hit in read(frames[i],False,True,margin=60,scale=2):
             if text_risk(hit):
+                diagnose_hit(hit)
                 return 7
     extra=[r for r in rects if r not in anchors]
     if len(anchors)+len(extra)>12:
@@ -500,7 +513,7 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
             if tests[4] and reasons and ink<=66 and len(sharp)>=4:
                 code=contextual_counter(frames,indices,moving,reasons,original,anchors)
                 if code in (2,3):
-                    evidence=protected_background(frames,sharp,moving,reasons,original,anchors)
+                    evidence=protected_background(frames,sharp,moving,reasons,original,anchors,report=report)
                     if isinstance(evidence,list):
                         report['spotlight']=evidence
                         code=0

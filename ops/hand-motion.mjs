@@ -90,7 +90,7 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   if (!active() || left()<62000 || !canTrace(ctx,study,prior))return;
   const finish=data=>save(study.at,{...data,resampled:prior?.studyAt===study.at});
   let stage='foreground', stream, clip, capturedAt;
-  const chunks=[];
+  const chunks=[],times=[];
   try {
     need(await phone.checkIdle()===true && active());
     if (await phone.visibleGame()!==title.id) return;
@@ -100,6 +100,7 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       if (i)await wait([0,65,134,93,39,192][i]);
       need(active() && await phone.foreground(title) && active());
       const frame=await phone.capture(title);
+      times.push(new Date().toISOString());
       const length=Buffer.alloc(4);
       chunks.push(length,frame);
       need(frame.length<=6*1024*1024 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
@@ -128,6 +129,12 @@ export async function traceBoard(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       try {
         await ctx.reviewMotion({study,trace:saved,capturedAt,video:stream.subarray(stream.length-clip.length)});
       } catch { /* A forecast is never a permission or a reason to replace a measurement. */ }
+    }
+    if(['tracked','animation'].includes(saved.stage) && ctx.previewHand && left()>69500 && active()){
+      try{
+        const imageList=times.map((at,i)=>({at,image:chunks[2*i+1]}));
+        ctx.previewHand(study,saved,imageList);
+      }catch { /* optional, private, and independent of the gesture proof */ }
     }
     return saved;
   } catch {

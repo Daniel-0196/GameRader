@@ -4,6 +4,7 @@ import {constants,lstatSync,openSync,readFileSync,writeFileSync,renameSync,unlin
 import {crc32,deflateSync,inflateSync} from 'node:zlib';
 import {randomUUID} from 'node:crypto';
 import {cleanCountdown} from '../event-clock.mjs';
+import {validCellChecks} from './cell-effect.mjs';
 import {referenceFor,checkedTrial} from './visual-decision.mjs';
 
 const versions=new Map([['gossip','4.14.0'],['tasty','70.0.0'],['foodstars','1.60.0']]);
@@ -43,6 +44,11 @@ export function rememberMotion(trial,pixels,device,capturedAt) {
   need(supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt);
   save({game,at,capturedAt,source:'motion'},pixels);
 }
+export function rememberHand(study,trace,pixels,device,capturedAt) {
+  const {game,traceAt:at,studyAt}=referenceFor(study,trace);
+  need(supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt);
+  save({game,at,capturedAt,source:'hand'},pixels);
+}
 function glimpseReceipt(row,at){
   const {examined,clear,sweeps}=row?.sampling??{};
   return row?.stage==='obscured' && row.traceAt===at && within(at,row.at) &&
@@ -54,6 +60,24 @@ export function rememberGlimpse(ref,trial,pixels,device,capturedAt) {
   need(game==='tasty' && supported(device,game) && within(capturedAt,at) && capturedAt>=studyAt &&
     glimpseReceipt(trial,at));
   save({game,at,capturedAt,source:'glimpse'},pixels);
+}
+function afterGesture(row,at,capturedAt){
+  const t=row?.tutorial;
+  const {stage,samples}=row?.effect??{};
+  if(row?.game!=='tasty' || t?.proposal!=='merge' || !iso(at) ||
+     ![t.traceAt,t.matchedAt,t.decidedAt,t.reservedAt,t.submittedAt].every((value,i,all)=>iso(value) && (!i || value>=all[i-1])) ||
+     !within(capturedAt,at) || capturedAt<=t.submittedAt || t.checkedAt!==at ||
+     !iso(row.at) || row.at<at || !Number.isSafeInteger(row.submitted) || row.submitted<1 ||
+     !Number.isSafeInteger(row.used) || row.used<1 || row.used>20 || row.submitted>row.used+2 || !Array.isArray(samples) ||
+     samples.length<2 || samples.length>6)return false;
+  if(stage==='source-clear-target-changed')return Number.isSafeInteger(row.confirmed) && row.confirmed>=1 && row.confirmed<=row.submitted && validCellChecks(samples);
+  return ['same-pair','uncertain'].includes(stage) && samples.every(v=>Array.isArray(v) &&
+    v.length===8 && v.every(n=>Number.isSafeInteger(n) && n>=0 && n<=255));
+}
+export function rememberEffect(row,pixels,device,capturedAt){
+  const at=row?.tutorial?.checkedAt;
+  need(afterGesture(row,at,capturedAt) && supported(device,row.game));
+  save({game:row.game,at,capturedAt,source:'effect'},pixels);
 }
 function clock(row){
   const timer=cleanCountdown(row?.countdown);
@@ -85,6 +109,17 @@ function matches(data,shot) {
   const {stage,last,review}=data.advisor??{};
   if(data.pilot?.enabled!==true || data.pilot.mode!=='autonomous' || !supported(data.device,shot.game) ||
      !iso(shot.at))return false;
+  if(shot.source==='effect'){
+    const matches=data.pilot.games?.filter(r=>r?.game===shot.game);
+    return matches?.length===1 && afterGesture(matches[0],shot.at,shot.capturedAt);
+  }
+  if(shot.source==='hand'){
+    const ref=referenceFor(data.boardStudy,data.handTrace);
+    return within(shot.capturedAt,shot.at) && shot.game===ref.game && shot.at===ref.traceAt &&
+      shot.capturedAt>=ref.studyAt && stage==='ready' && last?.scene==='board' && last.game===shot.game &&
+      last.at===ref.sourceAt && review?.stage==='success' && review.game===shot.game && iso(review.at) &&
+      review.at>=ref.sourceAt && Date.parse(review.at)-Date.parse(ref.sourceAt)<2500;
+  }
   if(shot.source==='motion' || shot.source==='glimpse'){
     const v=data.visualReview,ref=referenceFor(data.boardStudy,data.handTrace);
     if(!within(shot.capturedAt,shot.at) || shot.game!==ref.game || shot.at!==ref.traceAt ||
@@ -113,7 +148,22 @@ function matches(data,shot) {
     review?.stage==='success' && review.game===shot.game && iso(review.at) &&
     review.at>=shot.at && Date.parse(review.at)-Date.parse(shot.at)<2500;
 }
-function verify(sub) {
+function visibleCentre(scan){
+  // PNG sub-filter. Count the unmasked central playing area without
+  // recreating the screen, writing pixels, or making black boxes smaller.
+  let total=0,hidden=0;
+  for(let y=178;y<328;y+=2){
+    const row=y*stride+1;
+    let r=0,g=0,b=0;
+    for(let x=0;x<300;x++){
+      const i=row+3*x;
+      r=(r+scan[i])&255;g=(g+scan[i+1])&255;b=(b+scan[i+2])&255;
+      if(x>=132){total++;if(r+g+b<=6)hidden++;}
+    }
+  }
+  return hidden*2<total;
+}
+function verify(sub,checkCentre=false) {
   need(typeof sub==='string' && sub.length<810000);
   const packed=Buffer.from(sub,'base64');
   try {
@@ -122,6 +172,7 @@ function verify(sub) {
     try {
       need(engine.bytesWritten===packed.length && buffer.length===size);
       for(let row=0;row<size;row+=stride)need(buffer[row]===1);
+      if(checkCentre)need(visibleCentre(buffer));
       // Build only a canonical RGB stream, never forward arbitrary PNG chunks.
       return deflateSync(buffer);
     } finally {buffer.fill(0);}
@@ -138,10 +189,10 @@ export function privateBoard(data) {
       item=JSON.parse(readFileSync(fd,'utf8'));
     } finally {closeSync(fd);}
     need(matches(data,item));
-    const packed=verify(item.sub);
+    const packed=verify(item.sub,item.game==='tasty' && item.source!=='clock');
     try {return {game:item.game,at:item.at,sub:packed.toString('base64'),
       ...(item.capturedAt?{capturedAt:item.capturedAt}:{}),
-      ...(['motion','glimpse'].includes(item.source)?{source:item.source}:{}),
+      ...(['motion','glimpse','effect','hand'].includes(item.source)?{source:item.source}:{}),
       ...(item.source==='clock'?{source:'clock',countdown:cleanCountdown(item.countdown)}:{})};}
     finally {packed.fill(0);}
   } catch {return undefined;}
@@ -158,14 +209,15 @@ export function panelPhoto(data,game) {
   const item=data.privateBoard;
   try {
     need(item?.game===game && matches(data,item));
-    const packed=verify(item.sub);
+    const packed=verify(item.sub,item.game==='tasty' && item.source!=='clock');
     try {
       const header=Buffer.alloc(13);
       header.writeUInt32BE(width);
       header.writeUInt32BE(height,4);
       header[8]=8;header[9]=2;
       const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',packed),chunk('IEND')]);
-      try {return {at:item.capturedAt??item.at,recordedAt:item.at,scene:item.source==='clock'?'event':'board',src:'data:image/png;base64,'+png.toString('base64')};}
+      try {return {at:item.capturedAt??item.at,recordedAt:item.at,scene:item.source==='clock'?'event':'board',
+        ...(item.source==='effect'?{after:true}:{}),src:'data:image/png;base64,'+png.toString('base64')};}
       finally {png.fill(0);}
     } finally {packed.fill(0);}
   } catch {return null;}

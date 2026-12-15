@@ -48,6 +48,8 @@ function clean(data) {
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
+  if(data.blockedRead && [3,7].includes(out.edgeHold) && out.stage==='decoration')
+    out.blockedRead=numbers(data.blockedRead,[31,4,100,120,150,120,150,18000,6]);
   if(data.spotlight!==undefined)out.spotlight=numbers(data.spotlight,[6,7,6,7,96,72]);
   if(data.contextCode!==undefined)out.contextCode=numbers([data.contextCode],[7])[0];
   if(data.visibility && data.stage==='decoration')out.visibility=visibilityResult(data.visibility);
@@ -370,9 +372,9 @@ export function postResult(raw) {
     Math.max(...samples.map(s=>s[5]))-Math.min(...samples.map(s=>s[5]))<=6);
   return {stage,samples};
 }
-export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnosis}={}) {
+export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnosis,onFrame}={}) {
   const {active,left,phone,wait,python}=ctx;
-  const pieces=[];
+  const pieces=[],times=[];
   let stream;
   const add=chunk=>{
     const n=Buffer.alloc(4);
@@ -386,6 +388,7 @@ export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnos
       if(i)await wait([0,64,138,204,37,162][i]);
       need(active() && left()>25000);
       const frame=await phone.capture(title);
+      times.push(new Date().toISOString());
       add(frame);
       need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
       if(i===0 || i===5) {
@@ -396,8 +399,17 @@ export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnos
     }
     need(active() && await phone.foreground(title) && active());
     stream=Buffer.concat(pieces);
-    const result=postResult(analyze(stream,python,left,true));
+    const inspected=analyze(stream,python,left,true);
+    const result=postResult(inspected);
     need(active() && await phone.foreground(title) && active());
+    // Only expose the exact pointer-free frame included by the cell
+    // examiner. This optional panel path cannot affect a postcondition.
+    const k=inspected.frame;
+    if(typeof onFrame==='function' && left()>21000 && Number.isSafeInteger(k) &&
+        k>=0 && k<times.length && result.samples.length>=2 && result.samples.length<=k+1 &&
+        ['source-clear-target-changed','same-pair','uncertain'].includes(result.stage)){
+      try {onFrame(pieces[3+2*k],times[k]);} catch { /* no private preview */ }
+    }
     return result;
   } finally {
     for (const b of pieces)b.fill(0);

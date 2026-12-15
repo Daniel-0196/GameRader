@@ -478,7 +478,11 @@ function visionPanel(){
   return '<section class="list log vision"><h2>Tasty Travels · 视觉模型判断</h2><p>Qwen3-VL-Plus 根据三张脱敏画面判断拖动方向。服务器用同一段实机录屏核对，没有按这个建议操作手机。</p><ol>'+
     rows.reverse().join('')+'</ol></section>';
 }
-function credits(p) {return '云手机实拍 · '+shortTime(utc(p.at))+' · 已脱敏';}
+function credits(p,g) {
+  const sent=g.id==='tasty' && p.scene==='board' && latest?.submittedAt;
+  const caption=p.after?' · 合成操作后':sent && utc(p.at)<utc(sent)?' · 合成操作前':'';
+  return '云手机实拍 · '+shortTime(utc(p.at))+' · 已脱敏'+caption;
+}
 function card(g) {
   const p=g.photo;
   const [state,copy]=p?.scene==='event' && utc(p.recordedAt)>=(g.pilot?.at||0)-10000?
@@ -488,7 +492,7 @@ function card(g) {
   const logo=g.logo?'<img class="logo" width="48" height="48" src="'+g.logo+'" alt="">':'';
   const time=at?shortTime(at):'';
   const label=g.install==='设备不兼容'?'未安装':g.pilot?.at?'最近观察 '+time:g.install;
-  const caption=p?credits(p):'';
+  const caption=p?credits(p,g):'';
   const illustration=p?'<figure class="lead"><button type="button" class="shot" popovertarget="images-'+g.id+'" aria-label="放大查看 '+title+' 实机截图"><img alt="'+title+' 云手机'+(p.scene==='event'?'活动':'棋盘')+'局部" src="'+p.src+'"></button><figcaption>'+caption+
      '</figcaption></figure><div class="gallery" id="images-'+g.id+'" popover="auto" aria-label="'+title+' 实机截图"><div class="gallerytop"><strong>'+title+'</strong><button type="button" popovertarget="images-'+g.id+'" popovertargetaction="hide">关闭</button></div><figure><img src="'+p.src+'" alt="实机画面"><figcaption>'+caption+'</figcaption></figure></div>':'';
   const action=g.pilot?.counts?'已发送 '+g.pilot.submitted+' 次操作，确认 '+g.pilot.confirmed+' 次画面变化。':'';
