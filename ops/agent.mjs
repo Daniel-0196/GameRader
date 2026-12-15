@@ -5,7 +5,8 @@ import {constants, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
 import {daily} from './daily-status.mjs';
 export {daily} from './daily-status.mjs';
 import {fileURLToPath} from 'node:url';
-import {clock, games} from '../history.mjs';
+import {clock} from '../history.mjs';
+import {phoneGames as games,phoneIds as ids} from '../phone-catalog.mjs';
 import {privatePhone} from '../private-phone.mjs';
 import {cleanGuard} from '../prompts.mjs';
 import {inspector, observe, settings} from './guide-status.mjs';
@@ -15,7 +16,7 @@ import {benchmark} from './agent-replay.mjs';
 
 const python = fileURLToPath(new URL('../../venv/bin/python',import.meta.url));
 const digest = '7224463e610f7333957395724cf282c0b5641aaee16a64930cf0a5737b8ed053';
-const ids = ['yumtopia','flambe','seaside'];
+const baseIds = ['yumtopia','flambe','seaside'];
 const need = value => { if (!value) throw Error('Agent unavailable'); };
 const directory = 'observer';
 const config = directory+'/device.conf';
@@ -35,7 +36,7 @@ export function available(date=new Date()) {
 function parse(lines) {
   const env=settings(lines);
   const list=env.RADAR_SCREEN_GAMES.split(',').map(id=>id.trim());
-  need(list.length===new Set(list).size && list.every(id=>ids.includes(id)));
+  need(list.length===new Set(list).size && list.every(id=>baseIds.includes(id)));
   env.RADAR_SCREEN_GAMES=list.join(',');
   return env;
 }
@@ -145,7 +146,7 @@ export function queue() {
     samples++;
     if (!game || current.reason==='paused') { skipped++; last=''; continue; }
     const cue=[game,current.phase||current.reason,current.cost,
-      current.guard?.psm11,current.guard?.psm6].join('/');
+      current.guard?.psm11,current.guard?.psm6,current.guard?.risk11,current.guard?.risk6].join('/');
     if (cue===last) { repeated++; continue; }
     last=cue;
     const key=game+'/'+retest;
@@ -166,12 +167,60 @@ export function summary() {
   const rows=recent();
   data.retained=rows.length;
   data.plan=plan(rows);
+  if (stat(inventoryFile)) {
+    try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
+    catch { data.device={unavailable:true}; }
+  }
+  data.coverage=coverage(rows);
   if (rows.length) {
     const {at,game,current:c}=rows.at(-1);
     const status=c.observed?c.phase:c.reason;
     data.last={game,at,status,...decision(c),...(c.guard?{guard:c.guard}:{})};
   }
   return data;
+}
+
+// Keep state of installation, observed foreground, and stable UI cues apart.
+// A launch or a screenshot alone cannot prove that a player made progress.
+const inventoryFile=directory+'/inventory.v1';
+export function cleanInventory({at,apps,freeMiB}) {
+  need(new Date(at).toISOString()===at && Array.isArray(apps) && apps.length===ids.length);
+  need(freeMiB===null || (Number.isSafeInteger(freeMiB) && freeMiB>=0 && freeMiB<1000000));
+  return {at,freeMiB,apps:ids.map(game=>{
+    const row=apps.find(x=>x?.game===game);
+    need(row && [null,false,true].includes(row.playInstalled));
+    const {playInstalled,version}=row;
+    need(version===null || (typeof version==='string' && version.length<=48 && /^\d+(?:\.\d+)*$/.test(version)));
+    return {game,playInstalled,version};
+  })};
+}
+export async function refreshInventory(phone,active) {
+  access();
+  need(active());
+  const apps=await phone.inventory();
+  need(active());
+  const freeMiB=await phone.spaceMiB().catch(()=>null);
+  const safe=cleanInventory({at:new Date().toISOString(),apps,freeMiB});
+  need(active());
+  const temp=inventoryFile+'.'+randomUUID()+'.tmp';
+  writeFileSync(temp,JSON.stringify(safe)+'\n',{flag:'wx',mode:0o600,flush:true});
+  renameSync(temp,inventoryFile);
+  return safe;
+}
+
+export function coverage(rows) {
+  const out=[];
+  for (const game of ids) {
+    const seen=rows.filter(row=>row.game===game);
+    if (!seen.length) continue;
+    const {at,current}=seen.at(-1);
+    const frames=seen.filter(({current:c})=>c.observed || ['screen-guard','cost-or-guard','loading',
+      'energy-hint','unclassified','disagreement','detector'].includes(c.reason));
+    out.push({game,at,checks:seen.length,withFrame:frames.length,
+      stable:seen.filter(row=>row.current.observed).length,
+      last:current.observed?current.phase:current.reason,...(current.guard?{guard:current.guard}:{})});
+  }
+  return out;
 }
 
 async function main(op) {
@@ -186,7 +235,11 @@ async function main(op) {
   const active=()=>performance.now()<end && available();
   const phone=privatePhone({env,active});
   const latest=save(await sample({env,phone,active}));
-  return {...latest,plan:plan(recent())};
+  let inventory='skipped';
+  if (active() && latest.game && !['paused','idle','foreground','capture'].includes(latest.current.reason)) {
+    try { await refreshInventory(phone,active); inventory='checked'; } catch { inventory='unavailable'; }
+  }
+  return {...latest,inventory,plan:plan(recent())};
 }
 
 if (process.argv[1]===fileURLToPath(import.meta.url)) {

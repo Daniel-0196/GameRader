@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { games } from './history.mjs';
+import { phoneGames } from './phone-catalog.mjs';
 
 const execute = promisify(exec);
 const address = '10.97.42.2';
@@ -10,6 +11,9 @@ const serial = address + ':5555';
 const maxImage = 10 * 1024 * 1024;
 const packages = new Map(games.filter(g => ['flambe', 'yumtopia', 'seaside'].includes(g.id))
   .map(g => [g.id, g.pkg]));
+// Installation evidence only. This list must never feed target(), launch,
+// visibleGame, or safeBeforeLaunch, which stay limited to the original three.
+const inventoryApps = phoneGames.map(({id,pkg})=>({id,pkg}));
 const safeBeforeLaunch = new Set([...packages.values(), 'com.android.launcher3', 'com.android.launcher']);
 const sensitive = /login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview/i;
 const launcher = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
@@ -26,6 +30,50 @@ function ensure(value) {
 const power = "dumpsys power | grep -E '^[[:space:]]*(mWakefulness|(mLast|last)UserActivityTime(NoChangeLights)?)='";
 const lock = "dumpsys window policy | grep -E '^[[:space:]]*(showing|inputRestricted)='";
 const focus = "dumpsys window | grep '^[[:space:]]*mCurrentFocus='";
+
+// Android sees only exact package requests. Restrict the output on the device
+// to installation flags, source classification and dotted numeric versions.
+function inventoryQuery(batch) {
+  const inspect = String.raw`inspect_app() {
+  echo "@$1"
+  dumpsys package "$1" | sed -nE '
+s/^Unable to find package: '"$2"'$/missing/p
+/^  Package \['"$2"'\]/,/^  Package \[|^[^[:space:]]/ {
+  s/^  Package \['"$2"'\].*/found/p
+  s/^[[:space:]]+versionName=([0-9.]{1,48})$/version=\1/p
+  s/^[[:space:]]+installerPackageName=com[.]android[.]vending$/play/p
+  s/^[[:space:]]+installerPackageName=[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$/other/p
+  s/^[[:space:]]+User 0:.* installed=(true|false)([[:space:]].*)?$/installed=\1/p
+}'
+}`;
+  const commands = batch.map(({pkg}) =>
+    "inspect_app " + pkg + " '" + pkg.replaceAll('.', '[.]') + "' || exit 1");
+  return [inspect,...commands].join('\n');
+}
+
+function installation({id:game,pkg}, block) {
+  const [header,...lines] = block.trim().split(/\r?\n/);
+  const unknown = {game,playInstalled:null,version:null};
+  ensure(header===pkg);
+  if (lines.length===1 && lines[0]==='missing') return {game,playInstalled:false,version:null};
+  if (lines.length!==4 || lines[0]!=='found' || !lines.includes('installed=true')) return unknown;
+  const version=lines.find(s=>s.startsWith('version='))?.slice(8);
+  if (!version || version.length>48 || !/^\d+(?:\.\d+)*$/.test(version) ||
+      !(lines.includes('play') || lines.includes('other'))) return unknown;
+  return {game,playInstalled:lines.includes('play'),version};
+}
+
+function availableMiB(output) {
+  const lines=output.split(/\r?\n/);
+  ensure(lines.length===2 &&
+    /^Filesystem\s+1K-blocks\s+Used\s+Available\s+Use%\s+Mounted on$/.test(lines[0]));
+  const match=/^\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{1,3})%\s+\/data$/.exec(lines[1]);
+  ensure(match);
+  const [total,used,available,pct]=match.slice(1).map(Number);
+  ensure([total,used,available].every(Number.isSafeInteger) && total>0 &&
+    used+available<=total && pct<=100);
+  return Math.floor(available/1024);
+}
 
 function checkPower(text) {
   const fields = new Set();
@@ -142,14 +190,50 @@ export function privatePhone({ env = process.env, execFile = execute, active = (
       throw Error('私网云手机不可用、非空闲或画面未确认');
     }
   }
+  async function connectIdle() {
+    await checkRoute();
+    const connected = await run('/usr/bin/adb', ['connect', serial], 1024, 6000);
+    ensure(['connected to ' + serial, 'already connected to ' + serial].includes(connected.toString('utf8').trim()));
+    await idle();
+    return true;
+  }
   return Object.freeze({
     async checkIdle() {
+      return guarded(connectIdle);
+    },
+    async inventory(...args) {
       return guarded(async () => {
-        await checkRoute();
-        const connected = await run('/usr/bin/adb', ['connect', serial], 1024, 6000);
-        ensure(['connected to ' + serial, 'already connected to ' + serial].includes(connected.toString('utf8').trim()));
+        ensure(!args.length && inventoryApps.length>0 &&
+          new Set(inventoryApps.map(g=>g.id)).size===inventoryApps.length &&
+          new Set(inventoryApps.map(g=>g.pkg)).size===inventoryApps.length);
+        for (const {id,pkg} of inventoryApps) {
+          ensure(typeof id==='string' && /^[a-z][a-z0-9_-]{0,47}$/.test(id) &&
+            typeof pkg==='string' && pkg.length<=128 && /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(pkg));
+        }
+        // Up to five targeted dumps per request. Even a final batch started
+        // at 75s is bounded by the 7s command and three 7s identity/idle reads.
+        const end=performance.now()+75_000;
+        await connectIdle();
+        const rows=[];
+        for (let i=0;i<inventoryApps.length;i+=5) {
+          ensure(performance.now()<end);
+          const batch=inventoryApps.slice(i,i+5);
+          const output=await adb(['shell',inventoryQuery(batch)]);
+          await idle();
+          const [prefix,...blocks]=output.split(/^@/m);
+          ensure(!prefix && blocks.length===batch.length);
+          rows.push(...batch.map((g,j)=>installation(g,blocks[j])));
+        }
+        return rows;
+      });
+    },
+    async spaceMiB(...args) {
+      return guarded(async () => {
+        ensure(!args.length);
+        await connectIdle();
+        const result=availableMiB(await adb(['shell','df -k /data']));
         await idle();
-        return true;
+        return result;
       });
     },
     async launch(game) {

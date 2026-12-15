@@ -8,6 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {available,daily,enroll,sample,save,summary,queue} from '../ops/agent.mjs';
 import {triage,fromPlay} from '../play.mjs';
 import {snapshot} from '../ops/daily-status.mjs';
+import {diagnosePrompts} from '../prompts.mjs';
 
 const pin='a'.repeat(64);
 const cfg=['RADAR_PRIVATE_WINDOW=unattended','RADAR_PHONE_TRANSPORT=private-adb',
@@ -169,6 +170,27 @@ test('status and queue revalidate OCR categories, with decisions across recurrin
   assert.equal(summary().retained,2);
 });
 
+test('account risk details stay redacted from the live sample through status and never unlock input',async t=>{
+  folder(t);enroll(cfg);
+  const f=fixture('seaside');
+  f.prompts=()=>diagnosePrompts(['Tap the block PRIVATE','Warning PRIVATE']);
+  const row=await sample(f);
+  assert.equal(row.current.reason,'screen-guard');
+  assert.equal(row.executed,0);
+  assert.equal(f.images.length,1);
+  assert.ok(f.images[0].every(x=>x===0));
+  save(row);
+  assert.deepEqual(summary().last.guard,{psm11:'account-risk',psm6:'account-risk',agree:true,
+    risk11:'block-word',risk6:'warning-notice',riskAgree:false});
+  assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
+  assert.throws(()=>save({...row,current:{...row.current,guard:{...row.current.guard,risk6:'PRIVATE'}}}));
+  assert.equal(summary().retained,1);
+  f.prompts=()=>diagnosePrompts(['Verification PRIVATE','Warning PRIVATE']);
+  save(await sample(f),new Date(Date.now()+10));
+  assert.equal(queue().repeated,0);
+  assert.equal(queue().entries[0].blocked,2);
+});
+
 test('private snapshot reads committed WAL entries only and leaves no files',t=>{
   folder(t);
   const day='2026-12-15';
@@ -236,4 +258,42 @@ test('audit reports only allowed issue and one-shot recovery labels from newer s
     db.exec("UPDATE delivery_issue SET reason='private'; UPDATE delivery_recovery SET result='private';");
     assert.doesNotMatch(JSON.stringify(daily(day)),/private/);
   } finally { db.close(); }
+});
+
+import {phoneGames,phoneIds} from '../phone-catalog.mjs';
+import {cleanInventory,refreshInventory} from '../ops/agent.mjs';
+import {games as storeGames} from '../history.mjs';
+
+test('a private inventory is separate from foreground evidence and never a permission to launch',async t=>{
+  folder(t);enroll(cfg);
+  assert.equal(phoneIds.length,10);
+  assert.equal(new Set(phoneGames.map(g=>g.pkg)).size,phoneIds.length);
+  for (const g of storeGames.slice(0,3)) assert.equal(phoneGames.find(x=>x.id===g.id)?.pkg,g.pkg);
+  assert.throws(()=>enroll(cfg+',gossip'));
+  const apps=phoneIds.map(game=>({game,playInstalled:game==='seaside',version:game==='seaside'?'1.2':null,raw:'PRIVATE'}));
+  const phone={inventory:async()=>apps,spaceMiB:async()=>{throw Error('PRIVATE')}};
+  const data=await refreshInventory(phone,()=>true);
+  assert.equal(data.freeMiB,null);
+  assert.deepEqual(summary().device,data);
+  assert.deepEqual(summary().coverage,[]);
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE|pkg/);
+  assert.equal(statSync('observer/inventory.v1').mode&0o777,0o600);
+  for(const patch of [{apps:apps.slice(1)},{apps:[apps[1],...apps.slice(1)]},
+      {apps:[{...apps[0],version:'PRIVATE'},...apps.slice(1)]},{freeMiB:-5},{at:'PRIVATE'}]) {
+    assert.throws(()=>cleanInventory({...data,...patch}));
+  }
+  await assert.rejects(refreshInventory(phone,()=>false));
+  const f=fixture('gossip');
+  assert.equal((await sample(f)).current.reason,'foreground');
+  assert.equal(f.images.length,0);
+  f.env.RADAR_SCREEN_GAMES='gossip';
+  f.inspect=()=>{throw Error('unexpected template');};
+  const row=await sample(f);
+  save(row);
+  assert.equal(row.current.phase,'hint-merge');
+  assert.equal(summary().coverage[0].stable,1);
+  assert.equal(summary().coverage[0].withFrame,1);
+  assert.equal(summary().device.apps.find(g=>g.game==='gossip').playInstalled,false);
+  assert.equal(queue().entries[0].game,'gossip');
+  assert.equal(summary().plan.labCheck,'verifyConsumptionAndUpgrade');
 });

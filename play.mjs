@@ -3,11 +3,11 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { clock, games as catalog } from './history.mjs';
+import { phoneIds as games } from './phone-catalog.mjs';
 
 // Offline evidence only. Never deserialize executable plans, paths or screenshots.
 const schema = 'play-evidence/v1';
 const intents = ['observe', 'dismissPopups', 'routeTo', 'mergeBestPair', 'tapGenerator', 'submitReadyOrder', 'other'];
-const games = ['yumtopia', 'flambe', 'seaside'];
 const outcomes = ['confirmed', 'partial', 'failed', 'blocked', 'unknown', 'skipped'];
 const sensitive = /login|sign[ -]?in|password|account|credential|payment|paywall|purchase|checkout|buy|recharge|billing|wallet|verifycode|充值|支付|付款|购买|账号|密码|登录|验证码/i;
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -105,7 +105,8 @@ const checks = new Map([
 
 const positive = n => Number.isSafeInteger(n) && n > 0;
 function autoStep(s, i) {
-  check(s?.step === i + 1 && typeof s.action?.type === 'string' && typeof s.ok === 'boolean');
+  check(s?.step === i + 1 && typeof s.action?.type === 'string' && typeof s.ok === 'boolean' &&
+    !stops.has(s.stopReason));
   const a = s.action, e = s.evidence || {};
   const intent = autoIntents.get(a.type) || 'other';
   const framework = outcomes.includes(s.status) ? s.status : 'unknown';
@@ -126,16 +127,79 @@ function autoStep(s, i) {
   return { intent, framework, effect, result };
 }
 
+const stops = new Map([
+  ['PLANNER_BLOCKED', 'plannerBlocked'], ['CLEAR_OBSTRUCTION_STUCK', 'obstruction'],
+  ['AUTONOMOUS_PROGRESS_CYCLE', 'cycle'], ['AUTONOMOUS_NO_PROGRESS', 'noProgress'],
+]);
+
 function fromAutonomous(report) {
   check(report.trace.length <= 2000 && report.trace.length === report.stepsExecuted &&
     typeof report.goalReached === 'boolean' && typeof report.ok === 'boolean');
-  const steps = report.trace.map(autoStep);
+  // play-cli includes a planner stop in stepsExecuted. Its proposed action
+  // was never sent. Only accept a matching, evidence-free terminal record.
+  const last = report.trace.at(-1);
+  const termination = stops.get(last?.stopReason);
+  if (termination) {
+    check(report.ok === false && report.goalReached === false &&
+      report.stopReason === last.stopReason && last.status === 'blocked' &&
+      last.step === report.stepsExecuted && !['ok', 'evidence', 'durationMs'].some(k => Object.hasOwn(last,k)));
+  }
+  const steps = (termination ? report.trace.slice(0,-1) : report.trace).map(autoStep);
   const target = report.goal?.targetDay;
   const verified = report.goal?.type === 'reach_day' && positive(target) &&
     Number.isSafeInteger(report.completedDay) && report.completedDay >= target &&
     report.finalProgress?.completedDay === report.completedDay;
   const verdict = !report.ok || !report.goalReached ? 'FAIL' : verified && steps.length ? 'PASS' : 'INCONCLUSIVE';
-  return { ...evidence('lab', verdict, steps), mode: 'autonomous' };
+  return { ...evidence('lab', verdict, steps), mode: 'autonomous', ...(termination ? {termination} : {}) };
+}
+
+// A streaming diagnostic, not an actuator. Retain only the current run.
+// Unknown resource deltas are not proof that an action is free.
+export function createPaceMonitor() {
+  let run;
+  return s => {
+    const e = s?.evidence, action = s?.action;
+    const waiting = action?.type === 'wait' && s.status === 'confirmed';
+    const tapping = action?.type === 'tapCell' && s.status === 'partial' &&
+      Number.isSafeInteger(action.cellIndex) && action.cellIndex >= 0;
+    const unchanged = positive(s?.step) && s.ok === true && (waiting || tapping) &&
+      Number.isSafeInteger(s.durationMs) && s.durationMs >= 0 && s.durationMs <= 60000 &&
+      Number.isSafeInteger(e?.boardRevisionBefore) && e.boardRevisionBefore >= 0 &&
+      e.boardRevisionBefore === e.boardRevisionAfter && e.boardRevisionDelta === 0 &&
+      e.screenChanged === false && e.windowChanged === false &&
+      e.progressDelta?.completedDayDelta === 0 && e.progressDelta.ordersDelta === 0 &&
+      Object.values(e.progressDelta).every(d => d === 0) &&
+      (e.resourceDelta === null || (record(e.resourceDelta) && Object.values(e.resourceDelta).every(d => d === 0))) &&
+      autoStep(s, s.step-1).result === (waiting ? 'skipped' : 'partial');
+    if (!unchanged) { run = undefined; return null; }
+    const cell = tapping ? action.cellIndex : null;
+    if (!run || run.last+1 !== s.step || run.cell !== cell || run.revision !== e.boardRevisionBefore) {
+      run = { revision:e.boardRevisionBefore, cell, first:s.step, count:0, ms:0 };
+    }
+    run.last = s.step;
+    run.count++;
+    run.ms += s.durationMs;
+    if (!run.alert && (waiting ? run.count >= 3 && run.ms >= 30000 : run.count >= 12)) {
+      run.alert = s.step;
+      run.atMs = run.ms;
+    }
+    if (!run.alert) return null;
+    return {check:waiting ? 'refreshObservation' : 'inspectCell', first:run.first,
+      alert:run.alert, last:run.last, atMs:run.atMs, durationMs:run.ms};
+  };
+}
+
+export function cadence(report) {
+  check(Array.isArray(report?.trace) && !Array.isArray(report.steps));
+  const {steps, verdict, termination} = fromAutonomous(report);
+  const monitor = createPaceMonitor(), alerts = [];
+  for (const item of report.trace.slice(0, steps.length)) {
+    const state = monitor(item);
+    if (!state) continue;
+    if (state.alert === state.last) alerts.push(state);
+    else alerts[alerts.length-1] = state;
+  }
+  return {verdict, ...(termination ? {termination} : {}), total:steps.length, alerts};
 }
 
 // Review explicit failures before requests for stronger instrumentation.
@@ -154,7 +218,8 @@ export function coach(report) {
   }
   const issues = p => p.blocked + p.failed + p.partial;
   priorities.sort((a, b) => issues(b) - issues(a) || b.blocked - a.blocked || b.unknown - a.unknown);
-  return { verdict, total: steps.length, waits: steps.length - active.length, active: active.length,
+  return { verdict, ...(sample.termination ? {termination:sample.termination} : {}),
+    total: steps.length, waits: steps.length - active.length, active: active.length,
     framework: countResults(steps, 'framework'), outcomes: metrics,
     additionalBlocks: steps.filter(s => s.result === 'blocked' && s.framework !== 'blocked').length,
     effects: Object.fromEntries(['day','orders','board','ui','unproven'].map(k =>
@@ -210,6 +275,10 @@ function checkedTrace(trace) {
   });
   if (trace.source === 'radar') check(new Set(steps.map(s => s.game)).size === steps.length);
   const clean = evidence(trace.source, trace.verdict, steps);
+  if (Object.hasOwn(trace,'termination')) {
+    check(automatic && trace.verdict === 'FAIL' && [...stops.values()].includes(trace.termination));
+    clean.termination = trace.termination;
+  }
   return automatic ? { ...clean, mode: 'autonomous' } : clean;
 }
 
@@ -330,6 +399,7 @@ function main([op, ...args]) {
   if (op === 'triage' && args.length === 2) return triage(...args.map(readTrace));
   if (op === 'device' && args.length === 1) return fromDevice(readTrace(args[0]));
   if (op === 'coach' && args.length === 1) return coach(readTrace(args[0]));
+  if (op === 'cadence' && args.length === 1) return cadence(readTrace(args[0]));
   if (op === 'lab' && args.length === 1) return fromPlay(readTrace(args[0]));
   if (op === 'radar' && args.length <= 1) return readRadar(...args);
   if (op === 'compare' && args.length === 2) return compare(...args.map(readTrace));

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fromPlay, fromRadar, compare, review, coach, fromDevice } from '../play.mjs';
+import { fromPlay, fromRadar, compare, review, coach, fromDevice, cadence, createPaceMonitor } from '../play.mjs';
 import { games, History } from '../history.mjs';
 
 const privateText = 'DO_NOT_EXPORT';
@@ -177,6 +177,80 @@ test('autonomous status, actual progress, resource deltas and idle effects stay 
   assert.doesNotMatch(JSON.stringify([trace, feedback]), /DO_NOT_EXPORT|87654|tapGenerator|mergeBestPair/);
   assert.deepEqual(compare(trace,trace).changes, []);
   assert.ok(!review(trace, fromRadar({ entries: [] })).review.includes('wait'));
+});
+
+test('a planner stop is not an attempt, including a proposed input at the end', () => {
+  for (const [reason,termination] of [['PLANNER_BLOCKED','plannerBlocked'],
+    ['CLEAR_OBSTRUCTION_STUCK','obstruction'], ['AUTONOMOUS_PROGRESS_CYCLE','cycle'],
+    ['AUTONOMOUS_NO_PROGRESS','noProgress']]) {
+    const raw = automatic([['wait','confirmed']]);
+    Object.assign(raw, {ok:false, goalReached:false, stepsExecuted:2, stopReason:reason});
+    const last = {step:2, status:'blocked', reason:privateText, stopReason:reason};
+    if (termination === 'cycle') last.action = {type:'tapCell',cellIndex:87654};
+    raw.trace.push(last);
+    const clean = fromPlay(raw);
+    assert.deepEqual(coach(raw),coach(clean));
+    assert.equal(coach(clean).termination,termination);
+    assert.deepEqual(cadence(raw),{verdict:'FAIL',termination,total:1,alerts:[]});
+    assert.doesNotMatch(JSON.stringify(clean),/DO_NOT_EXPORT|87654|tapCell/);
+    for (const patch of [{status:'confirmed'},{ok:false},{step:1},{durationMs:1},
+        {evidence:null},{stopReason:privateText}]) {
+      assert.throws(()=>fromPlay({...raw,trace:[raw.trace[0],{...last,...patch}]}));
+    }
+    for (const patch of [{goalReached:true},{ok:true},{stopReason:'MISMATCH'}])
+      assert.throws(()=>coach({...raw,...patch}));
+    assert.throws(()=>coach({...clean,verdict:'PASS'}));
+    assert.throws(()=>coach({...clean,termination:privateText}));
+    assert.throws(()=>coach({...raw,trace:[{...last,step:1},{...raw.trace[0],step:2}]}));
+  }
+});
+
+const quiet = {boardRevisionBefore:4,boardRevisionAfter:4,boardRevisionDelta:0,
+  screenChanged:false,windowChanged:false,resourceDelta:null,progressDelta:{ordersDelta:0,completedDayDelta:0}};
+function stationary(n,wait=false) {
+  const raw=automatic(Array(n).fill(wait ? ['wait','confirmed',quiet] : ['tapCell','partial',quiet]));
+  for (const item of raw.trace) item.durationMs=wait?2000:250;
+  return raw;
+}
+
+test('pace monitor observes only the prefix, rechecks once and omits cell data',()=>{
+  for (const [wait,trigger,count,check,ms] of [
+    [true,15,36,'refreshObservation',2000],[false,12,35,'inspectCell',250]]) {
+    const report=stationary(count,wait), monitor=createPaceMonitor();
+    for (const item of report.trace) {
+      const current=monitor(item);
+      if (item.step < trigger) assert.equal(current,null);
+      else assert.deepEqual(current,{check,first:1,alert:trigger,last:item.step,
+        atMs:trigger*ms,durationMs:item.step*ms});
+    }
+    assert.deepEqual(cadence(report).alerts,[{check,first:1,alert:trigger,last:count,
+      atMs:trigger*ms,durationMs:count*ms}]);
+    assert.doesNotMatch(JSON.stringify(cadence(report)),/DO_NOT_EXPORT|87654/);
+    assert.throws(()=>cadence(fromPlay(report)));
+  }
+});
+
+test('any evidence change, risk, gap or missing baseline splits an unchanged run',()=>{
+  for (const delta of [{boardRevisionAfter:5},{boardRevisionDelta:1},{screenChanged:true},
+    {windowChanged:true},{boardRevisionBefore:5,boardRevisionAfter:5},{progressDelta:{}},
+    {progressDelta:{ordersDelta:1,completedDayDelta:0}},{resourceDelta:{energy:-1}},
+    {resourceDelta:undefined},{resourceDelta:{diamond:-1}}]) {
+    const raw=stationary(22);
+    raw.trace[10].evidence={...quiet,...delta};
+    assert.deepEqual(cadence(raw).alerts,[]);
+  }
+  for (const change of [{action:{type:'tapCell',cellIndex:1}},{action:{type:'tapCell'}},
+    {action:{type:'tapCell',cellIndex:87654,target:'login'}},{ok:false},{durationMs:-1},
+    {status:'blocked'},{status:'confirmed'},{evidence:null}]) {
+    const raw=stationary(22);
+    Object.assign(raw.trace[10],change);
+    assert.deepEqual(cadence(raw).alerts,[]);
+  }
+  const monitor=createPaceMonitor();
+  for (const item of stationary(22).trace.filter(t=>t.step!==11)) assert.equal(monitor(item),null);
+  const long=stationary(2,true);
+  long.trace[0].durationMs=35000;
+  assert.deepEqual(cadence(long).alerts,[]);
 });
 
 test('incomplete traces, unsupported goals and invented successes cannot be promoted', () => {

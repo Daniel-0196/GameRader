@@ -3,8 +3,19 @@ import { execFileSync } from 'node:child_process';
 
 // First matching category in each layout. A hint such as a currency symbol
 // can be an OCR artifact. Even a weak or one-sided match still blocks.
+// A bare "block" can occur in a game tutorial. Keep the stop, and record
+// only the highest-priority marker per layout, never the matched text.
+const riskPatterns = [
+  ['restriction', /\b(?:banned|suspend(?:ed)?|restricted|unauthorized)\b|封禁/i],
+  ['challenge', /\bcaptcha\b/i],
+  ['verification', /\b(?:verify|verification)\b|验证/i],
+  ['security-notice', /\bsecurity\b/i],
+  ['warning-notice', /\bwarning\b/i],
+  ['blocked-word', /\bblocked\b/i],
+  ['block-word', /\bblock\b/i],
+];
+const riskCategories = new Set(riskPatterns.map(([name])=>name));
 const guards = [
-  ['account-risk', /\b(?:verify|verification|banned|suspend(?:ed)?|captcha|restricted|unauthorized|block(?:ed)?|warning|security)\b|封禁|验证/i],
   ['payment', /\b(?:bill(?:ing)?|pay(?:ment)?|buy|purchase|order confirmation|shop|checkout|wallet|subscribe)\b|支付|购买|充值/i],
   ['sign-in', /\b(?:sign\s*(?:up|in)|log\s*in|password)\b|登录|密码/i],
   ['consent', /\b(?:consent|privacy|terms)\b|协议|隐私/i],
@@ -16,19 +27,29 @@ const guards = [
   ['currency', /[$€£¥]/],
   ['at-sign', /@/],
 ];
-const categories = new Set(['none','invalid',...guards.map(([name])=>name)]);
+const categories = new Set(['none','invalid','account-risk',...guards.map(([name])=>name)]);
 
 // Rebuild at each storage/output boundary. Never trust a caller's agreement
 // flag or propagate text fields. Agreement is on a category, not exact OCR.
-export function cleanGuard({psm11,psm6} = {}) {
+export function cleanGuard({psm11,psm6,risk11,risk6} = {}) {
   if (!categories.has(psm11) || !categories.has(psm6) ||
       (psm11==='none' && psm6==='none')) throw Error('Invalid guard evidence');
-  return {psm11,psm6,agree:psm11===psm6 && psm11!=='invalid'};
+  const result={psm11,psm6,agree:psm11===psm6 && psm11!=='invalid'};
+  // Older records have no per-layout detail. Never infer it later.
+  for (const [category,key,risk] of [[psm11,'risk11',risk11],[psm6,'risk6',risk6]]) {
+    if (risk===undefined) continue;
+    if (category!=='account-risk' || !riskCategories.has(risk)) throw Error('Invalid guard evidence');
+    result[key]=risk;
+  }
+  if (risk11!==undefined && risk6!==undefined) result.riskAgree=risk11===risk6;
+  return result;
 }
 
 function guardCategory(value) {
-  if (value===null) return 'invalid';
-  return guards.find(([,pattern])=>pattern.test(value))?.[0] ?? 'none';
+  if (value===null) return {category:'invalid'};
+  const risk=riskPatterns.find(([,pattern])=>pattern.test(value))?.[0];
+  if (risk) return {category:'account-risk',risk};
+  return {category:guards.find(([,pattern])=>pattern.test(value))?.[0] ?? 'none'};
 }
 
 const tags = new Map([
@@ -46,8 +67,8 @@ export function diagnosePrompts(readings) {
   if (!Array.isArray(readings) || readings.length !== 2) return {tags:['unknown']};
   const results = [readings[0],readings[1]].map(s => typeof s === 'string' && s.length <= 8192
     ? s.normalize('NFKC').replace(/\s+/g, ' ') : null);
-  const [psm11,psm6]=results.map(guardCategory);
-  if (psm11!=='none' || psm6!=='none') return {tags:['hold'],guard:cleanGuard({psm11,psm6})};
+  const [{category:psm11,risk:risk11},{category:psm6,risk:risk6}]=results.map(guardCategory);
+  if (psm11!=='none' || psm6!=='none') return {tags:['hold'],guard:cleanGuard({psm11,psm6,risk11,risk6})};
   const shared = [...tags].filter(([,pattern]) => results.every(s => pattern.test(s)));
   return {tags:shared.length ? shared.map(([key]) => key) : ['unknown']};
 }

@@ -1,7 +1,7 @@
 // Pure diagnostics for a 15-minute foreground sampler. A repeated cue is
 // evidence of an unchanged observation, never of user inactivity or progress.
 const minute=60_000;
-const games=['yumtopia','flambe','seaside'];
+import {phoneIds as games} from '../phone-catalog.mjs';
 const previousStates=['absent','recorded','reserved-unknown','advanced-unknown','unavailable'];
 const stops=['idle','paused','foreground','capture','screen','loading','cost-or-guard',
   'screen-guard','energy-hint','detector','unclassified','disagreement'];

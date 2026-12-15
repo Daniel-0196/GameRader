@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { crc32, deflateSync } from 'node:zlib';
 import { games } from '../history.mjs';
+import { phoneGames } from '../phone-catalog.mjs';
 import { privatePhone } from '../private-phone.mjs';
 
 const serial = '10.97.42.2:5555';
@@ -50,10 +51,12 @@ function setup(data = {}) {
       : cmd.startsWith('dumpsys window policy') ? 'lock'
       : cmd.startsWith('dumpsys power') ? 'power'
       : cmd.startsWith('dumpsys window') ? 'focus'
+      : cmd.startsWith('inspect_app()') ? 'inventory'
+      : cmd==='df -k /data' ? 'space'
       : cmd.startsWith('p=') ? 'start' : 'unknown';
     calls.push({kind,file,args,options});
     const value = values[kind];
-    const stdout = typeof value === 'function' ? value(calls.filter(c=>c.kind === kind).length,env) : value;
+    const stdout = typeof value === 'function' ? value(calls.filter(c=>c.kind === kind).length,env,cmd) : value;
     return {stdout: Buffer.from(stdout), stderr: Buffer.from(data.stderr || (kind === 'start' ? data.launchStderr : '') || '')};
   }});
   return {adapter,calls};
@@ -61,7 +64,7 @@ function setup(data = {}) {
 
 test('private phone reconnects only its routed peer at the start and rechecks the route on every command', async () => {
   const { adapter, calls } = setup({connect:'already connected to ' + serial});
-  assert.deepEqual(Object.keys(adapter), ['checkIdle','launch','foreground','visibleGame','capture']);
+  assert.deepEqual(Object.keys(adapter), ['checkIdle','inventory','spaceMiB','launch','foreground','visibleGame','capture']);
   assert.equal(await adapter.checkIdle(),true);
   assert.equal(await adapter.launch(game),true);
   assert.equal(await adapter.foreground(game),true);
@@ -224,5 +227,90 @@ test('reject corrupted, truncated, oversized or non-PNG frames and suppress chil
   for (const data of [{stderr:'private'}, {id:()=>{throw Error('private '+id);}}]) {
     await assert.rejects(setup(data).adapter.checkIdle(),e=>
       e.message===denied.message && !e.cause && !e.stack.includes(id) && !e.stack.includes('do-not-pass'));
+  }
+});
+
+// Run the on-device filter against a shell function, never an actual Android bridge.
+function mockPackages(_,env,cmd) {
+  const fixture=`dumpsys() {
+  [ "$#" = 2 ] && [ "$1" = package ] || exit 1
+  echo "Packages:"
+  echo "  Package [private.other] (handle):"
+  echo "    versionName=2.0.1"
+  echo "  Package [$2] (handle):"
+  echo "    userId=private"
+  echo "    versionName=1.23.4"
+  echo "    installerPackageName=com.android.vending"
+  echo "    User 0: ceDataInode=123 installed=true hidden=false"
+  echo "    User 1: ceDataInode=456 installed=false hidden=false"
+  echo "  Package [different.name] (handle):"
+  echo "    versionName=9"
+}`;
+  const filtered=execFileSync('/bin/sh',['-c',fixture+'\n'+cmd],{
+    env:{PATH:'/bin:/usr/bin',LC_ALL:'C'},encoding:'utf8',timeout:3000,
+  });
+  assert.doesNotMatch(filtered,/private|2\.0\.1|different|123 installed|456 installed/);
+  return filtered;
+}
+
+test('inventory targets only the static catalog, batches lookups and returns no raw package data',async()=>{
+  const {adapter,calls}=setup({inventory:mockPackages});
+  const rows=await adapter.inventory();
+  assert.deepEqual(rows,phoneGames.map(({id})=>({game:id,playInstalled:true,version:'1.23.4'})));
+  const queries=calls.filter(c=>c.kind==='inventory').map(c=>c.args.at(-1));
+  assert.equal(queries.length,Math.ceil(phoneGames.length/5));
+  assert.deepEqual(queries.flatMap(q=>[...q.matchAll(/^inspect_app (\S+) /gm)].map(m=>m[1])),
+    phoneGames.map(g=>g.pkg));
+  assert.doesNotMatch(queries.join('\n'),/list packages|am start|screencap|com\.dreamgames|com\.scopely|\binput\b/);
+  assert.ok(queries.every(q=>q.includes('dumpsys package "$1"') && q.length<4096));
+  assert.ok(calls.every(c=>['connect','route','id','lock','power','inventory'].includes(c.kind)));
+  assert.equal(calls.filter(c=>c.kind==='id').length,queries.length+1);
+  const extra=phoneGames.filter(g=>!['yumtopia','flambe','seaside'].includes(g.id));
+  for (const g of extra) {
+    const untouched=setup({env:{RADAR_SCREEN_GAMES:g.id}});
+    for (const action of ['foreground','launch','capture']) await assert.rejects(untouched.adapter[action](g),denied);
+    assert.equal(untouched.calls.length,0);
+  }
+});
+
+test('only explicit absence or a known non-Play source counts as false, missing evidence remains unknown',async()=>{
+  for (const [reply,playInstalled,version] of [
+    ['missing',false,null],['found\ninstalled=true\nother\nversion=4.5',false,'4.5'],
+    ['found\nplay\nversion=1.0',null,null],['found\nplay\ninstalled=true\nversion=private',null,null],
+    ['found\nplay\ninstalled=true\nversion=1.0\nversion=2.0',null,null],
+    ['found\nplay\ninstalled=false\nversion=5',null,null],['',null,null],
+  ]) {
+    const {adapter}=setup({inventory:(_,env,q)=>[...q.matchAll(/^inspect_app (\S+) /gm)]
+      .map(m=>'@'+m[1]+'\n'+reply).join('\n')});
+    assert.deepEqual(await adapter.inventory(),phoneGames.map(({id})=>({game:id,playInstalled,version})));
+  }
+});
+
+const dataSpace='Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-1 8192 2048 6143 25% /data\n';
+test('storage probe reads only df -k /data, rounds down and rejects invalid or ambiguous rows',async()=>{
+  const {adapter,calls}=setup({space:dataSpace});
+  assert.equal(await adapter.spaceMiB(),5);
+  assert.deepEqual(calls.filter(c=>c.kind==='space').map(c=>c.args.slice(2)),[['shell','df -k /data']]);
+  assert.ok(calls.every(c=>['connect','route','id','lock','power','space'].includes(c.kind)));
+  for(const space of ['',dataSpace+dataSpace,dataSpace.replace('1K-blocks','1B-blocks'),
+      dataSpace.replace('6143','9000'),dataSpace.replace('25%','123%'),
+      dataSpace.replace('/data','/cache'),dataSpace.replace('6143','-1000')]) {
+    await assert.rejects(setup({space}).adapter.spaceMiB(),denied);
+  }
+});
+
+test('inventory and space reject arguments, wrong peer, recent input, pauses or a changed device',async()=>{
+  for (const probe of ['inventory','spaceMiB']) {
+    const bad=setup();
+    await assert.rejects(bad.adapter[probe]('com.other'),denied);
+    assert.deepEqual(bad.calls,[]);
+    for (const data of [{active:()=>false},{power:power.replace('60000','222')},{route:'wrong'},
+      {id:'different'},{id:i=>i===1?id:'different'},{lock:lock.replace('showing=false','showing=true')}]) {
+      const {adapter}=setup({inventory:mockPackages,space:dataSpace,...data});
+      await assert.rejects(adapter[probe](),denied);
+    }
+  }
+  for (const inventory of ['@other.private\nfound','@other.app\nmissing','missing','']) {
+    await assert.rejects(setup({inventory}).adapter.inventory(),denied);
   }
 });
