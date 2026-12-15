@@ -81,7 +81,10 @@ def zones(frames,grid,a,b,rect):
 
 def readings(frame, extra=False, include_word=False):
     # Crop only the narrowly measured dim area. A decoded word is transient.
-    crop = frame[90:240,88:208]
+    # Include real surrounding pixels on all sides: cutting a glyph at the
+    # measurement boundary can turn it into a false currency indicator.
+    margin = 24
+    crop = frame[90-margin:240+margin,88-margin:208+margin]
     gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
     sample = cv.normalize(gray,None,0,255,cv.NORM_MINMAX)
     sample = cv.resize(sample,None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
@@ -105,7 +108,7 @@ def readings(frame, extra=False, include_word=False):
                 4 if conf>=40 and re.search(r'[a-z]{2,}',text) else 0)
             if kind:
                 x,y,w,h=map(int,fields[6:10])
-                pad=24 if extra else 0
+                pad=margin*3+(24 if extra else 0)
                 x,y=x-pad,y-pad
                 l,t=max(0,x//3),max(0,y//3)
                 r,b=min(120,(x+w+2)//3),min(150,(y+h+2)//3)

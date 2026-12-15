@@ -254,3 +254,14 @@ class ClearBatch(unittest.TestCase):
         self.assertTrue(still.stable_text([None]*3,[0,1,2],np.ones((150,120),bool),read,reasons))
         self.assertEqual(set(r[0] for r in reasons),{1,7})
         self.assertTrue(all(isinstance(n,int) for r in reasons for n in r))
+
+    def test_context_preserves_overlapping_symbols_and_ignores_remote_words(self):
+        f=scene()
+        # Scaled ROI starts at (64,66); only real overlap with (88,90)-(208,240) counts.
+        tsv=b'head\n5\t1\t1\t1\t1\t1\t370\t120\t103\t42\t30\t$\n5\t1\t1\t1\t2\t1\t3\t3\t20\t20\t90\tbuy\n'
+        with patch.object(still.subprocess,'run') as cmd:
+            cmd.return_value.stdout=tsv
+            hits=list(still.readings(f))
+        self.assertEqual(len(hits),2)
+        self.assertEqual(hits[0],[11,1,30,99,16,21,14])
+        self.assertEqual(hits[1][0],6)

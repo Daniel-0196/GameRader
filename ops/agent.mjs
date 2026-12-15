@@ -328,6 +328,19 @@ export function observerLock() {
   }
 }
 
+// A fresh board classification can lead to several independent read-only
+// checks in the same service window. Never use a past frame to act. A held
+// study yields the next turn to the normal rotation.
+export async function boardSeries(context,{study=studyBoard,track=traceBoard,match=checkStill}={}) {
+  const current=await study(context);
+  if (current && current.stage!=='measured')return {stage:current.stage};
+  const hand=await track(context);
+  if (hand && !['tracked','animation'].includes(hand.stage))return {stage:hand.stage};
+  const still=await match(context,{live:true});
+  if (still)return {stage:still.view.stage,still};
+  if(hand || current)return {stage:hand?.stage??current.stage};
+}
+
 async function watchFour(env) {
   const end=performance.now()+108000;
   const remaining=()=>end-performance.now();
@@ -363,14 +376,12 @@ async function watchFour(env) {
       need(valid());
       const advisor=advisorStatus();
       const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
-      const blocked=await examineBlock(context);
-      if (blocked)return {occlusion:blocked.occlusion.stage,executed:0,modelCalls:0};
-      const still=await checkStill(context);
-      if (still && !still.proof)return {stillBoard:still.view.stage,executed:0,modelCalls:0};
-      const trace=still?null:await traceBoard(context);
-      if (trace)return {handTrace:trace.stage,executed:0,modelCalls:0};
-      const study=still?null:await studyBoard(context);
-      if (study)return {boardStudy:study.stage,executed:0,modelCalls:0};
+      const series=await boardSeries(context);
+      const still=series?.still;
+      if (series && !still?.proof) {
+        if (series.stage==='decoration')await examineBlock(context);
+        return {boardStudy:series.stage,executed:0,modelCalls:0};
+      }
       let firstReview;
       if (advisor.stage==='ready' && advisor.budget?.requests===0) {
         try { firstReview={advisor,last:recent().at(-1)}; }
@@ -379,15 +390,15 @@ async function watchFour(env) {
       let result;
       try {
         result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,
-        tutorial:still?.proof,postStudy:prior=>postStudy(context,prior),
-        record:async (id,fact)=>{
-          await wait(1800);
-          const observation=await observeTitle(id,valid);
-          if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
-            game:games.find(g=>g.id===id),left:remaining});
-          return observation;
-        },
-        read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
+          tutorial:still?.proof,postStudy:prior=>postStudy(context,prior),
+          record:async (id,fact)=>{
+            await wait(1800);
+            const observation=await observeTitle(id,valid);
+            if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
+              game:games.find(g=>g.id===id),left:remaining});
+            return observation;
+          },
+          read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
       } finally {finishStill(still);}
       return {pilot:result,executed:Number(result.outcome==='submitted')};
     }

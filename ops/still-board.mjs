@@ -133,7 +133,7 @@ function checked(frame,left,diagnose) {
   const e=diagnose(frame,left,{explain:true});
   return !e.guard && e.tags?.join(',')==='unknown' && e.reading==='no-cue' && !e.features?.length;
 }
-function agree(data,frames,study,trace,diagnose,left,prior,consensus=false) {
+function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=false) {
   const {grid,pair,rect,motion,score,clear,identical,near,zones,pulse}=clean(data);
   need(data.stage==='ready' && score.length===clear &&
     score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && same(trace.grid,grid) && same(trace.pair,pair) &&
@@ -148,7 +148,10 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false) {
   if(pulse) {
     const measured=prior && localized(prior.zones) && same(prior.pair,pair) &&
       same(prior.rect,rect) && same(prior.grid,grid) && prior.motion.direction===motion.direction;
-    need((measured || (consensus && prior?.probed && prior.probe)) && localized(zones) &&
+    const observed=live && consensus && trace.candidates===1 && !!directed(trace.grid,trace.pair,trace.motion) &&
+      trace.motion.outside<=45 && trace.motion.clear>=5 && study.sourceAt && trace.studyAt===study.at &&
+      zones?.samples>=3;
+    need((observed || measured || (consensus && prior?.probed && prior.probe)) && localized(zones) &&
       pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
       pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
       checked(frames[i],left,diagnose));
@@ -160,25 +163,26 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false) {
   }
   return {game:title.id,at:Date.now(),first,second,lock,grid,pair,box:expected,profiles,direction:motion.direction};
 }
-export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus()}={}) {
+export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus(),live=false}={}) {
   const {active,left,phone,wait,python}=ctx;
   const old=stillStatus();
   // A single read-only follow-up distinguishes independent background
   // animation from changes on the board. It cannot issue an action token.
-  const spatial=old?.traceAt===trace?.at && old?.stage==='animation' &&
+  const spatial=!live && old?.traceAt===trace?.at && old?.stage==='animation' &&
     old.clear>=2 && old.identical===1 && !old.zones && !old.surveyed;
-  const pulse=old?.traceAt===trace?.at && old?.stage==='animation' && localized(old.zones) &&
+  const pulse=!live && old?.traceAt===trace?.at && old?.stage==='animation' && localized(old.zones) &&
     !old.calibrated && old.identical===1 && same(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     old.motion?.direction===trace.motion?.direction && directed(old.grid,old.pair,old.motion) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const probe=old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed && !old.consensus &&
+  const probe=!live && old?.traceAt===trace?.at && old?.stage==='decoration' && old.calibrated && !old.probed && !old.consensus &&
     old.pulse?.[4]>0 && old.pulse?.[5]===0 && localized(old.zones);
   // Only a fresh full batch can resolve ambiguous lettering from the earlier
   // crop experiment. A probe itself cannot issue a gesture.
-  const consensus=old?.traceAt===trace?.at && old?.probed && old?.calibrated && !!old.probe &&
+  const consensus=live || old?.traceAt===trace?.at && old?.probed && old?.calibrated && !!old.probe &&
     !old.consensus && ['grid','decoration','motion','animation','pair'].includes(old.stage) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
-  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse||probe||consensus?null:old))return;
+  const previous=!live && (spatial||pulse||probe||consensus)?null:old;
+  if (!active() || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
   try {
@@ -197,7 +201,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       pieces.push(n,frame);
       if((i===0 || i===count-1) && !checked(frame,left,diagnose)){stage='guard';throw Error();}
       if(i===0) {
-        need(active() && left()>70000);
+        need(active() && left()>(live?56000:70000));
         stage='video';
         clip=await phone.tutorialMotion(title);
         stage='foreground';
@@ -216,7 +220,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     if(spatial)safe.surveyed=true;
     if(safe.stage==='ready' && !spatial && !probe) {
       stage=pulse||consensus?'calibration':'mismatch';
-      proof={...agree(data,frames,study,trace,diagnose,left,pulse||consensus?old:null,!!consensus),
+      proof={...agree(data,frames,study,trace,diagnose,left,pulse||consensus?old:null,!!consensus,live),
         prior:ctx.pilot.updated};
     }
     stage='foreground';

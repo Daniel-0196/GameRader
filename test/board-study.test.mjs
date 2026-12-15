@@ -320,3 +320,24 @@ test('occlusion report is single-use and strips raw OCR',async t=>{
   assert.equal(await examineBlock(ctx),undefined);
   assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
 });
+
+import {boardSeries} from '../ops/agent.mjs';
+
+test('run successive independent checks within a tick, with no token replay on later ticks',async t=>{
+  const {ctx,gate,study,trace}=batch(t);
+  const steps=[];
+  const series=await boardSeries(ctx,{
+    study:async()=>{steps.push('survey');return study;},
+    track:async()=>{steps.push('film');return trace;},
+    match:(context,o)=>{steps.push('match');return gate(o);}
+  });
+  assert.deepEqual(steps,['survey','film','match']);
+  assert.equal(series.stage,'ready');
+  assert.ok(series.still.proof);
+  assert.equal(await gate({live:true}),undefined);
+  assert.equal(await boardSeries(ctx,{study:()=>{},track:()=>{},match:()=>{}}),undefined);
+  const guarded=await boardSeries(ctx,{study:()=>({stage:'guard'}),track:()=>assert.fail(),match:()=>assert.fail()});
+  assert.equal(guarded.stage,'guard');
+  const lost=await boardSeries(ctx,{study:()=>study,track:()=>({stage:'foreground'}),match:()=>assert.fail()});
+  assert.equal(lost.stage,'foreground');
+});
