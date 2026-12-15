@@ -16,7 +16,7 @@ const scenes=['board','story','event'];
 const decisions=['merge','story','terms','google-login','play'];
 const types=new Set(['scene-board','scene-story','scene-event','board-measured','motion-right','motion-left',
   'no-action','paid-guard','terms-guard','entry-guard','study-held','proposal-merge','post-cells',
-  'post-changed','post-unknown','post-same','pending',...hints.map(v=>'hint-'+v),...decisions.map(v=>'sent-'+v)]);
+  'display-light','display-dark','return-light','return-dark','post-changed','post-unknown','post-same','pending',...hints.map(v=>'hint-'+v),...decisions.map(v=>'sent-'+v)]);
 function item(v) {
   if(!v||!games.includes(v.game)||!iso(v.at)||!types.has(v.kind))return;
   const {game,at,kind}=v;
@@ -82,6 +82,10 @@ export function deviceEvidence(data,observations=[]) {
     if(r.outcome==='changed' && r.confirmed>0 && !post)kind='post-changed';
     if(r.outcome==='unchanged' && r.submitted>0 && !post)kind='post-same';
     if(r.outcome==='pending')kind='pending';
+    if(['foodstars','gossip'].includes(game) && r.outcome==='review' && r.intro==='unverified' &&
+        r.submitted===1 && !r.confirmed && r.fact==='unknown' && r.surfaceChecked===true &&
+        ['light','dark'].includes(r.surface?.kind) && r.surface.fixed===true)
+      kind=(r.surface.returned===true?'return-':'display-')+r.surface.kind;
     if(r.outcome==='guard' && r.fact==='blocked')kind=r.reason==='purchase'?'paid-guard':
       ['data','tracking','consent','settings','age'].includes(r.reason)?'terms-guard':'entry-guard';
     if(r.outcome==='guard' && r.fact==='unknown' && r.decision==='hold' &&

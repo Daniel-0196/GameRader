@@ -55,3 +55,17 @@ test('deduplication, private atomic file and bounded retention across ticks',t=>
   assert.throws(()=>updateExperience(data,[]));
   assert.equal(readFileSync(f,'utf8'),'SECRET');
 });
+
+test('blank title observations are distinct from input and from background returns',()=>{
+  const row={game:'gossip',at,rounds:14,used:0,submitted:1,confirmed:0,fact:'unknown',
+    outcome:'review',intro:'unverified',surfaceChecked:true,surface:{kind:'light',fixed:true}};
+  const marks=()=>deviceEvidence({pilot:{games:[row]}}).map(r=>r.kind);
+  assert.deepEqual(marks(),['display-light']);
+  row.surface.returned=true;
+  assert.deepEqual(marks(),['return-light']);
+  row.surface.fixed=false;
+  assert.deepEqual(marks(),[]);
+  row.surface.fixed=true;
+  row.submitted=0;
+  assert.deepEqual(marks(),[]);
+});

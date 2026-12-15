@@ -118,11 +118,12 @@ function surface(values) {
 function displayProbe(raw) {
   const a=surface(raw?.first),b=surface(raw?.second);
   if(!a || !b || typeof raw.fixed!=='boolean')return;
-  const kind=[a,b].every(v=>v[2]>=99 && v[0]<=12)?'dark':
-    [a,b].every(v=>v[3]>=99 && v[0]>=240)?'light':
+  const blank=v=>v[2]+v[3]>=98 && v[4]===0 && v[5]<=2 && !v[6] && !v[7] && !v[8];
+  const kind=[a,b].every(v=>v[2]>=99 && v[0]<=12 || (blank(v) && v[2]>=90))?'dark':
+    [a,b].every(v=>v[3]>=99 && v[0]>=240 || (blank(v) && v[3]>=90))?'light':
     [a,b].every(v=>v[1]<=3 && v[5]<=1)?'flat':
     [a,b].every(v=>v[1]>15 && v[5]>5)?'detail':'unclear';
-  return {first:a,second:b,fixed:raw.fixed,kind};
+  return {first:a,second:b,fixed:raw.fixed,kind,...(raw.returned===true?{returned:true}:{})};
 }
 function clean(r) {
   const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
@@ -353,6 +354,7 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
   const lastFact=r.fact;
   const checkSurface=readOnly && r.outcome==='review' && r.intro==='unverified' &&
     r.submitted===1 && !r.confirmed;
+  const priorDisplay=checkSurface && displayProbe(r.surface);
   if(checkSurface)r.surfaceChecked=true;
   delete r.surface;
   r.fact='observe';
@@ -563,14 +565,35 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
     if (readOnly) {
       r.fact=fact;
       r.decision='hold';
+      const returned=visible!==id && ids.includes(visible);
+      // Acknowledged consent, followed by a blank white view, can be
+      // settled on a later normal launch. This turn remains input-free.
+      // Never clear a lost receipt, a same-screen check or a spend guard.
+      if(priorDisplay?.kind==='light' && priorDisplay.fixed && returned && id==='gossip' &&
+         !r.used && r.proof && !unchanged && info(slot(id,'terms')) &&
+         ['story','merge'].includes(fact) && why==='none' && inGame(a.summary) &&
+         Array.isArray(a.summary.box) && left()>18000) {
+        await wait(900);
+        const b=await read(id);
+        check();
+        if(b.game===id && b.stage==='screen' && b.proof===a.proof && b.summary?.kind===fact &&
+            inGame(b.summary) && describe(b.summary)==='none' &&
+            JSON.stringify(a.summary.box)===JSON.stringify(b.summary.box)) {
+          r.intro='departed';
+          r.confirmed++;
+          r.outcome='changed';
+          r.reason='none';
+          return persist(r);
+        }
+      }
       if(checkSurface && fact==='unknown' && why==='unknown' && surface(a.summary.surface) &&
-         left()>29000) {
+         left()>24000) {
         await wait(1400);
         const b=await read(id);
         check();
         if(b.game===id && b.stage==='screen' && b.proof && b.summary?.kind==='unknown' &&
            describe(b.summary)==='unknown' && b.summary.layouts?.length===2) {
-          r.surface=displayProbe({first:a.summary.surface,second:b.summary.surface,fixed:a.proof===b.proof});
+          r.surface=displayProbe({first:a.summary.surface,second:b.summary.surface,fixed:a.proof===b.proof,returned});
         }
       }
       await passive();

@@ -1253,3 +1253,30 @@ for(const mode of ['dark','detail','invalid','account','missing']){
     assert.deepEqual(sent,['play']);
   });
 }
+
+for(const option of ['visible','returned','guard','moved','changing','dark','no-ack','activity']){
+  test('only acknowledged consent and a stable new tutorial can settle a blank return, '+option,async t=>{
+    folder(t);enroll(cfg);
+    const path='observer/pilot-gossip.json';
+    const values=option==='dark'?[0,0,100,0,0,0,0,0,0]:[241,58,5,94,0,1,0,0,0];
+    if(option==='activity')values[8]=1;
+    writeFileSync('observer/pilot-gossip-terms.reserved','reserved',{mode:0o600});
+    writeFileSync(path,JSON.stringify({game:'gossip',at:new Date(0).toISOString(),rounds:2,
+      used:0,submitted:option==='no-ack'?0:1,confirmed:0,fact:'unknown',decision:'hold',
+      outcome:'review',reason:'review',calls:1,ms:444,intro:'unverified',proof:'b'.repeat(64),
+      surfaceChecked:true,surface:{kind:'light',first:values,second:values,fixed:true}}),{mode:0o600});
+    const calls=[];
+    const phone={visibleGame:async()=>option==='visible'?'gossip':'tasty',
+      launch:async()=>{calls.push('launch');return true;},launchState:async()=>'target',
+      executeProposal:async()=>calls.push('input')};
+    let n=0;
+    const read=async game=>({game,stage:'screen',proof:(++n===2 && option==='changing'?'d':'f').repeat(64),
+      summary:{kind:'story',box:[201,n===2 && option==='moved'?790:740,211,56],
+        layouts:[{flags:['play']},{flags:option==='guard'?['purchase']:['play']}]}});
+    const row=await runPilot({phone,read});
+    assert.deepEqual([row.outcome,row.confirmed],option==='returned'?['changed',1]:['review',0]);
+    assert.equal(row.used,0);
+    assert.deepEqual(calls,option==='visible'?[]:['launch']);
+    assert.equal(onBudget({game:'gossip',fact:'terms'}),false);
+  });
+}

@@ -382,7 +382,8 @@ function reading(g) {
     const s=raw.surface;
     const label=new Map([['dark','两次采样均近乎黑屏'],['light','两次采样均近乎白屏'],
       ['flat','两次采样均接近纯色'],['detail','画面有细节，尚未识别引导'],['unclear','画面仍待确认']]).get(s.kind);
-    if(label)return [label,(s.fixed?'两次实拍完全相同。':'两次截图的文件摘要不同。')+'没有重复操作，也未外发画面。'];
+    if(label)return [label,(s.returned?'已从其他游戏切回。':'')+
+      (s.fixed?'两次实拍完全相同。':'两次截图的文件摘要不同。')+'没有重复操作，也未外发画面。'];
   }
   if(g.id==='gossip' && a.submitted===1 && a.used===0) {
     if(raw?.intro==='same')return ['仍在协议页','协议操作已发出一次，不会重试。'];
@@ -437,6 +438,8 @@ const kinds=new Map(Object.entries({
   'board-measured':'已核对棋盘布局','motion-right':'引导手势重复向右拖动','motion-left':'引导手势重复向左拖动',
   'no-action':'本轮未识别到可执行操作','paid-guard':'疑似付费提示，未操作','terms-guard':'隐私或协议提示，未操作',
   'entry-guard':'入口待核实，未操作','study-held':'独立复核未通过，未执行合成','proposal-merge':'模型建议合成，尚需核对发送结果',
+  'display-light':'两次采样均近乎白屏','display-dark':'两次采样均近乎黑屏',
+  'return-light':'切回游戏后两帧均近乎白屏','return-dark':'切回游戏后两帧均近乎黑屏',
   'post-cells':'原格腾空，目标格变化','post-changed':'操作后画面变化','post-unknown':'后续画面无法核实',
   'post-same':'操作后未确认变化','pending':'已预留操作，发送结果待核实',
   'sent-merge':'设备已收到合成动作','sent-story':'设备已收到剧情操作','sent-terms':'设备已收到协议操作',
