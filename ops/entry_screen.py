@@ -136,6 +136,11 @@ def examine(data):
     summary={'layouts':layouts,'buttons':boxes,'detail':detail}
     kind,box=candidates(summary)
     summary.update({'kind':kind,'box':box})
+    if kind=='blocked' and any(set(p['flags']) & {'data','purchase','accepted'} for p in layouts):
+        from entry_form import refine
+        extra=refine(frame,layouts,boxes)
+        if extra:
+            summary['notice']=extra
     if kind=='unknown' and layouts[0]['mergeCue']!='none':
         pair=merge_candidate(frame,summary)
         if pair:

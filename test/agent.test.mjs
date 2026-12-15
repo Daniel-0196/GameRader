@@ -1029,3 +1029,15 @@ for(const option of ['normal','expired','receipt','wrong foreground','spent','un
     if (next.game==='tasty')assert.equal((await run()).game,'foodstars');
   });
 }
+
+test('high confidence over a notice button does not itself authorize accepting anything',async t=>{
+  folder(t);enroll(cfg);
+  const layout={flags:['data'],labels:[],spend:false,evidence:[['personal',2,0]]};
+  const notice={basis:1,probes:[[2,96,1,6,1,1]],registered:[[0,0,0],[0,0,0]],text:'PRIVATE'};
+  const summary={kind:'blocked',layouts:[layout,layout],buttons:[[150,800,240,86,'blue']],detail:[],notice};
+  const result=await runPilot({think:k=>({stage:'decided',action:k==='observe'?k:'terms',ms:1}),
+    read:async game=>({game,proof:'a'.repeat(64),stage:'screen',summary})});
+  assert.deepEqual(result.barrier.notice.probes,notice.probes);
+  assert.equal(result.outcome,'guard');assert.equal(result.submitted,0);
+  assert.doesNotMatch(JSON.stringify(result.barrier),/PRIVATE|240|800/);
+});

@@ -16,7 +16,7 @@ const decisions=[...actions,'hold','observe','wait'];
 const cues=['agree','accept','sign','play','start','continue','tap','merge','privacy','terms','age','tracking','settings','data','connect','purchase','verify','loading','resource','spend','privacy-risk'];
 const signals=new Set(['amount','symbol','store','subscription','balance','energy','time','promotion',
   'data','personal','collect','process','sharing','choice','third-party','document','accept','agree','play','begin']);
-function barrier({layouts,buttons,detail}) {
+function barrier({layouts,buttons,detail,notice}) {
   if(!layouts?.every(p=>Array.isArray(p.evidence)) || !Array.isArray(buttons) || !Array.isArray(detail))return;
   const reports=layouts.map(p=>p.evidence);
   const named=detail.map(([count,labels,extra])=> {
@@ -24,10 +24,22 @@ function barrier({layouts,buttons,detail}) {
     return short && ['play','accept','agree','start'].includes(short[0]) && short[5]>=82 &&
       short[6]===1 && count===1 && extra===false?short[0]:'unclear';
   });
-  return sanitizeBarrier({reports,targets:buttons.filter(([x,y,w,h])=>
+  return sanitizeBarrier({reports,notice,targets:buttons.filter(([x,y,w,h])=>
     y>480 && y<1180 && w>=145 && w<=620 && h>=48).length,named});
 }
-function sanitizeBarrier({reports,targets,named}) {
+function buttonEvidence({basis,probes,registered}) {
+  function fields(rows,limits,max) {
+    need(Array.isArray(rows) && rows.length<=max);
+    return rows.map(row=>{
+      need(Array.isArray(row) && row.length===limits.length && row.every((n,i)=>Number.isInteger(n) &&
+        n>=0 && n<=limits[i]));
+      return [...row];
+    });
+  }
+  need([1,2].includes(basis) && registered?.length===2);
+  return {basis,probes:fields(probes,[19,100,30,64,20,1],3),registered:fields(registered,[19,100,30],2)};
+}
+function sanitizeBarrier({reports,targets,named,notice}) {
   need(Array.isArray(reports) && reports.length===2 && Number.isInteger(targets) && targets>=0 && targets<=12 &&
     Array.isArray(named) && named.length<=4 && named.every(k=>['play','accept','agree','start','unclear'].includes(k)));
   return {reports:reports.map(list=>{
@@ -36,7 +48,7 @@ function sanitizeBarrier({reports,targets,named}) {
       need(Array.isArray(row) && row.length===3 && signals.has(row[0]) && [0,1,2].includes(row[1]) && [0,1].includes(row[2]));
       return [...row];
     });
-  }),targets,named:[...named]};
+  }),targets,named:[...named],...(notice?{notice:buttonEvidence(notice)}:{})};
 }
 function screenCues({layouts}) {
   const sets=layouts.map(p=>new Set([...(p.flags||[]),...(p.labels||[]).map(label=>label[0]),
