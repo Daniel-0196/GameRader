@@ -79,6 +79,11 @@ function clean(r) {
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
   const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
   if(r.barrier && fact==='blocked')result.barrier=sanitizeBarrier(r.barrier);
+  if(r.deferred===true) {
+    need(game==='tasty' && outcome==='guard' && fact==='unknown' && reason==='unknown' && decision==='hold' &&
+      !used && !submitted);
+    result.deferred=true;
+  }
   if (r.effect!==undefined) {
     need(game==='tasty' && used>0 && submitted>0);
     result.effect=postResult(r.effect);
@@ -190,7 +195,22 @@ function initialView(rows, {advisor, last}={}) {
       rows.every(item=>Date.parse(item.at)<=held)) return r;
 }
 
-export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview,tutorial,postStudy}) {
+// App startup includes the Android inactivity check. If it leaves too
+// little time before the first request, re-read once in the next full turn.
+// Never repeat an API call, launch another app, or use the earlier pixels.
+function unfinishedLayout(rows,advisor) {
+  const held=rows.find(r=>r.game==='tasty');
+  const age=Date.now()-Date.parse(held?.at);
+  if (held?.deferred!==true || !(age>=0 && age<=20*60000) || held.outcome!=='guard' ||
+      held.reason!=='unknown' || held.fact!=='unknown' || held.decision!=='hold' || held.used || held.submitted ||
+      held.cues?.both.length || held.cues?.one.length || advisor?.stage!=='ready' ||
+      !advisor.budget?.canReserve || advisor.budget.reservedMicros!==0 ||
+      (advisor.review && !(Date.parse(advisor.review.at)<Date.parse(held.at))) ||
+      rows.some(r=>r.reason==='ledger' || r.at>held.at || ['pending','submitted'].includes(r.outcome)))return;
+  return held;
+}
+
+export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview,tutorial,postStudy,advisor}) {
   const rows=ids.map(ledger);
   const evidence=takeProof(tutorial);
   const current=rows.find(r=>r.game==='tasty');
@@ -201,7 +221,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       current.fact!=='unknown' || current.used!==0 || current.submitted!==0 || current.proof ||
       rows.some(r=>r.reason==='ledger' || r.at>current.at || ['pending','submitted'].includes(r.outcome))))
     return {outcome:'held',reason:'unstable'};
-  const revisit=initialView(rows,firstReview);
+  const revisit=initialView(rows,firstReview)||unfinishedLayout(rows,advisor);
   const r=evidence?current:revisit||nextTitle(rows);
   if (!r) return {outcome:'review',reason:'ledger'};
   const id=r.game;
@@ -216,6 +236,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
   r.decision='hold';
   delete r.cues;
   delete r.barrier;
+  delete r.deferred;
   const finish=(outcome,reason='none')=>{
     if(outcome!=='submitted')delete r.reference;
     r.outcome=readOnly?'review':outcome;
@@ -318,9 +339,15 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     // event, feature or timer. This branch can only record, never act.
     if ((fact==='unknown' && why==='unknown' && proposal==='hold') ||
         (fact==='loading' && why==='loading' && proposal==='wait')) {
+      const canDefer=!revisit && id==='tasty' && fact==='unknown' && !r.used && !r.submitted &&
+        !r.cues.both.length && !r.cues.one.length && advisor?.stage==='ready' &&
+        advisor.budget?.canReserve && advisor.budget.reservedMicros===0;
       if (active() && left()>18000) {
-        try {await record(id,fact);} catch { /* Preserve the original decision. */ }
-      }
+        try {
+          const note=await record(id,fact);
+          if(canDefer && note?.layoutTimeShort===true)r.deferred=true;
+        } catch { /* Preserve the original decision. */ }
+      } else if (canDefer && active() && left()>1500)r.deferred=true;
       return fact==='loading'?finish('waiting','loading'):finish('guard',why);
     }
     if (['unknown','blocked'].includes(fact)) return finish('guard',why);

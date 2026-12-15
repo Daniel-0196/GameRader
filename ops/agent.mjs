@@ -8,6 +8,7 @@ import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
+import {noticeStudy,notices} from './notice.mjs';
 import {checkStill,examineBlock,finishStill,stillStatus,postStudy} from './still-board.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -211,6 +212,8 @@ export function summary() {
       if(trace)data.handTrace=trace;
       const still=stillStatus();
       if(still)data.stillBoard=still;
+      const entries=notices();
+      if(entries.length)data.notices=entries;
     }
   }
   if (stat(inventoryFile)) {
@@ -376,6 +379,8 @@ async function watchFour(env) {
       need(valid());
       const advisor=advisorStatus();
       const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
+      const entry=await noticeStudy(context);
+      if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
       const series=await boardSeries(context);
       const still=series?.still;
       if (series && !still?.proof) {
@@ -389,11 +394,14 @@ async function watchFour(env) {
       }
       let result;
       try {
-        result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,
+        result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,advisor,
           tutorial:still?.proof,postStudy:prior=>postStudy(context,prior),
           record:async (id,fact)=>{
             await wait(1800);
             const observation=await observeTitle(id,valid);
+            const view=observation.current;
+            if (fact==='unknown' && id==='tasty' && view?.observed===false && view.reason==='unclassified' &&
+                view.reading==='no-cue' && !view.guard && remaining()<20500)return {layoutTimeShort:true};
             if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
               game:games.find(g=>g.id===id),left:remaining});
             return observation;

@@ -997,3 +997,35 @@ test('guarded entry evidence distinguishes a low-confidence symbol from a priced
   assert.deepEqual(result.barrier.reports[0][0],['symbol',0,0]);
   assert.doesNotMatch(JSON.stringify(result.barrier),/234|678|673|450/);
 });
+
+for(const option of ['normal','expired','receipt','wrong foreground','spent','unsafe']) {
+  test('time-short Tasty read gives at most one fresh foreground review, '+option,async t=>{
+    folder(t);enroll(cfg);
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-15T07:30:00Z')});
+    const advisor={stage:'ready',budget:{canReserve:true,reservedMicros:0,requests:1}};
+    let visible='gossip',requests=0;
+    const phone={visibleGame:async()=>visible,launchState:async()=>'target',launch:async g=>{visible=g.id;return true;},
+      executeProposal:()=>assert.fail()};
+    const run=()=>runPilot({advisor,phone,read:async game=>({game,stage:'screen',proof:'d'.repeat(64),
+      summary:{kind:game==='tasty'?'unknown':'blocked',layouts:[{},{}]}}),
+      think:fact=>({stage:'decided',action:fact==='observe'?fact:'hold',ms:31}),
+      record:async()=>{requests++;return {layoutTimeShort:true};}});
+    await run();
+    t.mock.timers.tick(1000);
+    const g=await run();
+    assert.equal(g.game,'tasty');
+    assert.equal(g.deferred,true);
+    assert.equal(requests,1);
+    if(option==='spent')advisor.budget.reservedMicros=100000;
+    if(option==='receipt')advisor.review={at:g.at,stage:'success'};
+    if(option==='unsafe')advisor.stage='paused';
+    if(option==='wrong foreground')visible='foodstars';
+    t.mock.timers.tick(option==='expired'?21*60000:900000);
+    const next=await run();
+    assert.equal(requests,option==='normal'?2:1);
+    assert.equal(next.game,['normal','wrong foreground'].includes(option)?'tasty':'foodstars');
+    assert.equal(next.deferred,undefined);
+    assert.equal(next.submitted,0);
+    if (next.game==='tasty')assert.equal((await run()).game,'foodstars');
+  });
+}
