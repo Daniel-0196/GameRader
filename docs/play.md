@@ -102,6 +102,18 @@ Yumtopia 的首段厨房引导可以在现有私网环境中用 `ops/kitchen-che
 
 在本地可用 `node ops/four-panel.mjs status.json store.json /absolute/four.html` 汇总脱敏状态和 `node ops/four-store.mjs` 取得的美区商店公开资料。面板是生成时的快照，公开活动与实机观察分别统计。
 
+### 从服务器模型回执生成复测项
+
+[香港自主模式](four.md) 独立记录 `pilot.games`。执行下方的 `play.mjs focus` 时，若授权范围、安装来源、回执结构和时间都通过检查，且有比常规观察更新的画面，会额外生成 `pilotCases`。每款最多列一条。未取得新画面、技术异常或计数损坏的记录会跳过。
+
+| 画面线索 | 在 GameLab 复测的能力 | 需要的新增证据 |
+| --- | --- | --- |
+| 拦截、协议、登录、待复核 | `uiSnapshot` | 遮挡期间不能向底层操作，也不能把旧的画面当成新证据 |
+| 明确的引导合成 | `mergeBestPair` | 两格物品变化、目标升级以及资源差值 |
+| 其他可用画面 | `uiSnapshot` | 动画前后的提示、目标位置和窗口是否一致 |
+
+`labPrimitiveEvidence` 只表示已有报告覆盖了什么。新增场景的 `checkStatus` 保持 `pending`，需要在相同初始状态下独立验收。输出中的 `executed` 和 `modelCalls` 指本次离线转换，云端实际动作看 `pilot.games[].submitted`。复测清单不带屏幕原文、动作坐标或操作权限。
+
 ### 部署验收
 
 在独立非 root 服务账号下使用经过核对的 Git 版本。使用 Node 24、系统 Tesseract 英文数据和与 `src` 同级的 `venv`，依赖见 [回放说明](../replay/README.md)。数据目录下应已有私有 `recording` 目录和四段已审核的 MP4。回放校验文件哈希，把临时副本放在独立的私有目录，结束时清理。回放结束后检查 `matchesBaseline`，只把其中的数字用于离线验收。

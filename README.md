@@ -36,6 +36,8 @@ curl --fail http://127.0.0.1:8787/healthz
 
 ## 与 GameLab 和 play-cli 联动
 
+[四款二合游戏的实机观察与服务器模型试运行](docs/four.md) 记录云手机安装来源、模型提议、已发送动作及后续画面变化。仅指定的香港设备和定时任务有试运行权限。使用 `node play.mjs focus lab.json status.json` 可将新回执转为 GameLab 的待复测场景。
+
 在已登录的历史看板中选一天，使用页尾的「下载 play-cli 实机观察摘要」导出脱敏 JSON，可与本地验收结果一起复核。也可以直接读取服务器上的 SQLite。仅有商店活动时，导出结果会显示 INCONCLUSIVE。操作建议和回归对比见 [play-cli 联动指南](docs/play.md)。原始报告留在测试环境，云端不会自动获取团队内部数据。
 
 用 [Yumtopia 实机回放](replay/README.md) 检查引导手遮挡、合成对和升级画面。回放页可并列展示 play-cli 的脱敏统计，回放事件不会计入执行成功次数。
