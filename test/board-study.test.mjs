@@ -402,3 +402,18 @@ for(const risk of [false,true])test('resample a stationary edge only once, purch
   }
   assert.equal(await work(),undefined);
 });
+
+for(const peak of [9,14])test('only a faint pointer silhouette can nominate one independent batch '+peak,async t=>{
+  const {gate,data}=batch(t);
+  const zones={samples:5,regions:[10579,8490,8490,0,0,0],
+    parts:[[91,93,114,144,10579,44],[354,735,115,125,8490,peak]],
+    bounds:Array(5).fill([91,93,378,767,19069])};
+  const run=()=>gate({live:true,analyze:()=>({...data,clear:5,identical:1,zones,stage:'animation'})});
+  assert.equal((await run()).proof,undefined);
+  const check=await run();
+  if(peak===9) {
+    assert.ok(check.view.resolvedEdges);
+    assert.equal(check.proof,undefined);
+  } else assert.equal(check,undefined);
+  assert.equal(await run(),undefined);
+});

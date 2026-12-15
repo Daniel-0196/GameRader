@@ -152,6 +152,26 @@ class ClearBatch(unittest.TestCase):
             raw=inspect(frames,b'movie')
             self.assertEqual(still.clear_match([altered]+frames[1:],b'movie',hashes,lambda *_:raw)['stage'],'outside')
 
+    def test_only_one_sandwiched_fading_pointer_can_be_omitted(self):
+        frames=[scene() for _ in range(6)]
+        for i,f in enumerate(frames):
+            f[93:228,100:176]=42+i
+        options=list(range(6))
+        test=lambda:still.clear_samples(frames,options,A,B)
+        self.assertEqual(test(),options)
+        frames[2][740:856,354:460]=cv.add(frames[2][740:856,354:460],(5,5,5))
+        self.assertEqual(test(),[0,1,3,4,5])
+        frames[2][1002,528,0]=0
+        self.assertEqual(test(),options)
+        frames[2][1002,528,0]=255
+        frames[3]=frames[2].copy()
+        self.assertEqual(test(),options)
+        frames[3]=frames[4].copy()
+        frames[2][782,358,0]=0
+        self.assertEqual(test(),options)
+        frames[0],frames[2]=frames[2],frames[0]
+        self.assertEqual(test(),options)
+
     def test_post_is_conservative_about_animations_and_disappearing_targets(self):
         orig=scene()
         prior={'grid':GRID,'pair':[5,3,5,4],'direction':1,

@@ -42,6 +42,8 @@ function clean(data) {
   if(data.probed===true)out.probed=true;
   if(data.consensus===true)out.consensus=true;
   if(data.rechecked===true)out.rechecked=true;
+  if(data.resolvedEdges===true)out.resolvedEdges=true;
+  if(data.faint===true)out.faint=true;
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
@@ -197,6 +199,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   const signals=old?.occlusion?.signals;
   const recheck=live && old?.traceAt===trace?.at && old?.stage==='decoration' &&
     old.consensus && !old.rechecked && !old.readback && old.occlusion?.stage==='measured' &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     old.pulse?.[4]===1 && old.pulse[5]===0 && localized(old.zones) &&
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     signals?.length>0 && signals.length<12 &&
@@ -204,7 +207,22 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       x>=72 && x+w===120 && y>=105 && h<=35 && n<w*h*.1) &&
     signals.some(r=>r[8]===0) && Date.parse(old.at)>=Date.parse(trace.at) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=recheck || (!live && (spatial||pulse||probe||consensus))?null:old;
+  // One independent batch can separate an intermittent, low-contrast
+  // hand silhouette from the real board. Require both measured regions,
+  // no model decision, no previous lock, and no ambiguous text or button.
+  const parts=old?.zones?.parts;
+  const regions=old?.zones?.regions;
+  const edge=live && old?.traceAt===trace?.at && old?.stage==='animation' &&
+    old.consensus && !old.resolvedEdges && !old.readback && !old.occlusion && !old.pulse &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial && old.clear>=4 &&
+    parts?.length===2 && parts[0][0]>=88 && parts[0][1]>=90 && parts[0][0]+parts[0][2]<=208 &&
+    parts[0][1]+parts[0][3]<=240 && parts[0][4]===regions[0] && parts[0][5]<=60 &&
+    regions[1]===regions[2] && regions[2]===parts[1][4] && regions.slice(3).every(n=>n===0) &&
+    parts[1][5]>0 && parts[1][5]<=12 && parts[1][4]>=2000 && parts[1][4]<=14000 &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) && old.motion?.direction===trace.motion?.direction &&
+    !!directed(old.grid,old.pair,old.motion) && Date.parse(old.at)>=Date.parse(trace.at) &&
+    Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
+  const previous=recheck || edge || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
@@ -237,7 +255,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     clip.fill(0);
     const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
     const safe=clean(data);
-    if(recheck)safe.rechecked=true;
+    if(recheck || (edge && old.rechecked))safe.rechecked=true;
+    if(edge || (recheck && old.resolvedEdges))safe.resolvedEdges=true;
     if(data.anchors?.length)safe.protectedCounters=data.anchors.length;
     if(probe)safe.probed=true;
     if(consensus)safe.consensus=true;
@@ -255,7 +274,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck,resolvedEdges:!!edge})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

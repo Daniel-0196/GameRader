@@ -252,6 +252,35 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
     return not tests[4] and not tests[5], tests
 
 
+def clear_samples(frames,sharp,a,b):
+    """Discard at most one transient pointer afterimage from sharp candidates.
+    The retained full images must be byte-identical except for the separately
+    validated HUD region. Never average images or synthesize a clean frame.
+    """
+    if len(sharp)<4:
+        return sharp
+    groups={}
+    for k in sharp:
+        f=frames[k]
+        digest=hashlib.sha256()
+        for area in (f[:90],f[90:240,:88],f[90:240,208:],f[240:]):
+            digest.update(area.tobytes())
+        groups.setdefault(digest.digest(),[]).append(k)
+    if len(groups)!=2:
+        return sharp
+    kept,dropped=sorted(groups.values(),key=len,reverse=True)
+    if len(dropped)!=1 or len(kept)<3 or not kept[0]<dropped[0]<kept[-1]:
+        return sharp
+    d=cv.absdiff(frames[kept[0]],frames[dropped[0]]).max(axis=2)
+    d[90:240,88:208]=0
+    x,y,w,h,n=hull(d>0)
+    if not (a[0]-15<=x<=b[0]+18 and a[1]-18<=y<=a[1]+20 and
+            x+w<=b[0]+125 and y+h<=a[1]+125 and 58<=w<=132 and 58<=h<=132 and
+            2000<=n<=14000 and n>=w*h*.35 and d.max()<=12):
+        return sharp
+    return kept
+
+
 def clear_match(frames, video, hashes, inspect=hand.inspect, pulse=False, verify=pulse_test):
     raw = inspect(frames,video)
     out = {'stage':raw['stage']}
@@ -278,6 +307,11 @@ def clear_match(frames, video, hashes, inspect=hand.inspect, pulse=False, verify
     out['near'] = [0]*6 if raw['identical']>=2 else min(
         difference(frames[i],frames[j],a,b) for i,j in adjacent)
     sharp = [k for k,(s,e,t) in zip(slots,out['score']) if s>=95 and e<=9 and t<=9]
+    if pulse and raw['stage']=='animation' and len(sharp)>=4:
+        retained=clear_samples(frames,sharp,a,b)
+        if len(retained)<len(sharp):
+            out['faint']=True
+            sharp=retained
     if len(sharp)>=2:
         out['zones']=zones([frames[k] for k in sharp],grid,a,b,out['rect'])
     if pulse and raw['stage']=='animation' and len(sharp)>=3:
