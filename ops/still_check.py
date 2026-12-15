@@ -494,6 +494,75 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
     return [*first,*second,*ring]
 
 
+# Words that can change the meaning or cost of a nominated action. Run on
+# both the clipped observations and the wider-context reads. A changing HUD
+# numeral alone is not a reason to select any action.
+CONTROL = re.compile(
+    r'[$€£¥₹₩%]|[0-9][.,:][0-9]|[+-][0-9]|[0-9](?:usd|hkd|cny|eur|gbp|元)|'
+    r'buy|pay|price|cost|sell|watch|coin|diamond|gem|claim|refill|energy|stamina|'
+    r'shop|bonus|agree|accept|sign|confirm|login|reward|offer|purchase|free|spend|'
+    r'collect|subscrib|subscription|sale|tap|send|order|choose|data|tracking|'
+    r'account|privacy|consent|trial|ticket|upgrade|billing|checkout|verify|id\b|'
+    r'\b(?:ads?|ok|yes|usd|hkd|cny|eur|gbp)\b|@',re.IGNORECASE)
+
+
+def inactive_layer(frames,sharp,moving,original,anchors,read=readings):
+    """Independent positive test for a spotlighted, free merge demonstration.
+
+    The overlays and the teaching bubble are inspected separately, on the
+    intact frame. Never infer a price, instruction or target from a digit
+    cut in half by a diagnostic crop. No text or coordinates leave this
+    process except the same pair already measured on the actual board.
+    """
+    if (not N<=len(frames)<=MAX_BATCH or len(set(sharp))<4 or not original or
+            any(f.shape!=(1280,720,3) for f in frames)):
+        return 1
+    # Every pixel of the animation AND its surround must remain on the
+    # dimmed plane. A single new bright pixel anywhere here rejects it.
+    if any(int(f[80:250,76:232].max())>68 for f in frames):
+        return 2
+    # A clipped edge reading must also lie over the same static artwork in
+    # separate frames. Freeze it independently of the OCR transcription.
+    static={}
+    for k,hit in original:
+        _,kind,conf,x,y,w,h,word=hit
+        if kind==1 or CONTROL.search(word):
+            return 3
+        if (kind in (2,3) and conf>=60 and 80<=x and x+w==120 and
+                y>=105 and 0<h<=35 and y+h<=150 and not moving[y:y+h,x:x+w].any()):
+            static.setdefault((x,y,w,h),set()).add(k)
+    pins=[list(r) for r,indices in static.items() if len(indices)>=2]
+    if not pins:
+        return 4
+    for x,y,w,h in anchors+pins:
+        area=np.s_[90+y:90+y+h,88+x:88+x+w]
+        if any(not np.array_equal(frames[0][area],f[area]) for f in frames[1:]):
+            return 4
+    current=frames[sharp[-1]]
+    grid=hand.geometry(current)
+    pairs=hand.locate([current],grid) if grid else []
+    if len(pairs)!=1:
+        return 5
+    first,second,a,b,_=pairs[0]
+    if first[0]!=second[0] or first[1]+1!=second[1]:
+        return 5
+    measured=spotlight(frames,sharp,grid,a,b)
+    if not measured or measured[0]<85 or measured[1]>68:
+        return 6
+    # Reject any payment, account, timer, or action label seen with wider
+    # context. Unlike the magnified edge diagnostic, never reject a pure
+    # counter solely because the background animation crosses its OCR box.
+    for k in (sharp[0],sharp[-1]):
+        if any(hit[1]==1 or CONTROL.search(hit[-1]) for hit in
+               read(frames[k],False,True,margin=60,scale=2)):
+            return 7
+    extra=[r for r in pins if r not in anchors]
+    if len(anchors)+len(extra)>12:
+        return 8
+    anchors.extend(extra)
+    return [*first,*second,*measured]
+
+
 def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False, report=None):
     stack = np.stack([f[90:240,88:208] for f in frames])
     hi,lo=stack.max(axis=0),stack.min(axis=0)
@@ -518,7 +587,21 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
                                   reasons=reasons,anchors=anchors if report is not None else None))
         if report is not None:
             if tests[4] and reasons and ink<=66 and len(sharp)>=4:
-                code=contextual_counter(frames,indices,moving,reasons,original,anchors)
+                # Measure the interactive area before interpreting incidental
+                # numbers in a magnified background. This measurement never
+                # replaces the full-frame guards or the real gesture.
+                layer=inactive_layer(frames,sharp,moving,original,anchors)
+                if isinstance(layer,list):
+                    report['spotlight']=layer
+                    report['isolated']=True
+                    code=0
+                else:
+                    report['layerHold']=layer
+                    # Neither an explicit control nor a price on an uncut
+                    # reading can be overruled by another magnification.
+                    blocked=layer==7 or any((h[1]==1 or CONTROL.search(h[-1])) and
+                        not animated_speck(h,moving) for _,h in original)
+                    code=7 if blocked else contextual_counter(frames,indices,moving,reasons,original,anchors)
                 if code in (2,3):
                     evidence=protected_background(frames,sharp,moving,reasons,original,anchors,report=report)
                     if isinstance(evidence,list):

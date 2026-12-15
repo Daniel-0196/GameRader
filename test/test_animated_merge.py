@@ -435,6 +435,33 @@ class TutorialSpotlight(unittest.TestCase):
         self.moving[125,93]=True
         self.assertEqual(trial('14',[anchor]),3)
 
+    def test_inactive_area_requires_a_sealed_counter_and_real_spotlight(self):
+        moving=self.moving
+        moving[110:140,65:86]=True
+        anchor=[109,122,11,20]
+        fixed=[31,3,96,*anchor,'4)']
+        grouped=[6,2,45,65,110,55,38,'14']
+        counters=[(0,fixed),(10,grouped),(17,fixed)]
+        def trial(hits=counters,wide=()):
+            anchors=[]
+            with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
+                status=still.inactive_layer(self.frames,self.sharp,moving,hits,anchors,read=lambda *_,**kw:wide)
+            return status,anchors
+        self.assertEqual(trial(),([5,3,5,4,96,42],[anchor]))
+        self.assertEqual(trial(counters[:2]),(4,[]))
+        for word in ['$14','pay','claim','tap','14.99','1:28','-10','energy','14%','sign','privacy','accept','data','purchase']:
+            bad=grouped[:-1]+[word]
+            self.assertEqual(trial(counters+[(0,bad)]),(3,[]))
+            self.assertEqual(trial(wide=[bad]),(7,[]))
+        self.frames[3][206,164]=69
+        self.assertEqual(trial(),(2,[]))
+        self.frames[3][206,164]=42
+        self.frames[4][507,301]=170
+        self.assertEqual(trial(),(6,[]))
+        self.frames[4][507,301]=42
+        self.frames[2][217,200]=40
+        self.assertEqual(trial(),(4,[]))
+
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:
             f=np.full_like(self.frames[0],42)

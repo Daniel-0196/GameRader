@@ -47,6 +47,8 @@ function clean(data) {
   if(data.faint===true)out.faint=true;
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
+  if(data.isolated===true)out.isolated=true;
+  if(data.layerHold!==undefined)out.layerHold=numbers([data.layerHold],[8])[0];
   if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
   if(data.blockedRead && [3,7].includes(out.edgeHold) && out.stage==='decoration')
     out.blockedRead=numbers(data.blockedRead,[31,4,100,120,150,120,150,18000,6]);
@@ -171,6 +173,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
     need(live && consensus && data.contextCode===0 && data.edgeHold===undefined &&
       !data.occlusion && same(spot.slice(0,4),pair) && spot[4]>=76 && spot[5]>0 &&
       motion.votes.length>=2 && zones?.samples>=4 && pulse?.[3]<=66 && data.anchors?.length>0);
+    if(data.isolated)need(spot[4]>=85 && spot[5]<=68 && data.layerHold===undefined);
   }
   const expected=directed(grid,pair,motion);
   need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
@@ -281,7 +284,17 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=recheck || edge || aperture || framing || (!live && (spatial||pulse||probe||consensus))?null:old;
+  const numericLayer=live && old?.traceAt===trace?.at && old.stage==='decoration' &&
+    old.consensus && !old.readback && !old.spotlight && !old.layerHold && !old.isolated &&
+    localized(old.zones) && old.zones.samples>=4 && old.pulse?.[3]<=66 &&
+    old.pulse[4]===1 && old.pulse[5]===0 && old.motion?.direction===trace.motion?.direction &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) && !!directed(old.grid,old.pair,old.motion) &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
+    signals?.filter(edgeDigit).length>=2 && signals.length<12 &&
+    signals.every(r=>edgeDigit(r) || (r[0]===2 && r[2]===2 && r[3]<60 && r[4]+r[6]===120 && r[8]>0)) &&
+    signals.some(r=>r[0]===2 && r[8]>0) && Date.now()>=Date.parse(old.at) &&
+    Date.now()-Date.parse(old.at)<20*60000;
+  const previous=recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[],times=[],uncovered=[];

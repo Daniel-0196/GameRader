@@ -564,3 +564,25 @@ for(const variant of ['fresh','old-size','decided','exhausted','mismatch'])test(
     assert.equal(images.length,18);
   } else assert.equal(current,undefined);
 });
+
+for(const variant of ['digits','control','exhausted','active','shifted'])test('an untested dim layer can request fresh proof only for numeric readings '+variant,async t=>{
+  const {gate,data,trace}=batch(t);
+  const b=[91,92,112,145,10402];
+  const zones={samples:5,regions:[10402,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[2,6,2,45,65,110,55,38,534],[3,31,3,96,109,122,11,20,0],[3,31,3,96,109,122,11,20,0]];
+  const prior={...data,at:new Date().toISOString(),traceAt:trace.at,game:'tasty',stage:'decoration',
+    occlusion:{stage:'measured',signals},clear:6,identical:1,frames:18,consensus:true,edgeHold:2,
+    calibrated:true,batches:3,zones,pulse:[5,11058,46,64,1,0]};
+  if(variant==='control')signals[0][2]=1;
+  if(variant==='active')prior.pulse[5]=1;
+  if(variant==='exhausted')prior.batches=4;
+  if(variant==='shifted')prior.pair=[4,4,4,5];
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  const next=await gate({live:true,analyze:()=>({stage:'guard'})});
+  if(variant==='digits'){
+    assert.equal(next.view.batches,4);
+    assert.equal(next.view.stage,'guard');
+    assert.equal(next.proof,undefined);
+    assert.equal(await gate({live:true}),undefined);
+  }else assert.equal(next,undefined);
+});
