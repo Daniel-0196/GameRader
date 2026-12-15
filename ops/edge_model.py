@@ -11,7 +11,7 @@ import sys
 import tarfile
 import time
 
-ROOT=Path('observer/model-v1').absolute()
+ROOT=Path('observer/model-v1')
 RUNTIME=('https://github.com/ggml-org/llama.cpp/releases/download/b9000/llama-b9000-bin-ubuntu-x64.tar.gz',
          13932900,'4cd8ffbb0425c49c50b56ff6b3d0a9add9ad1ae469611b9edd038e20d6cdab36')
 WEIGHTS=('https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf',
@@ -132,12 +132,12 @@ def predict(fact):
     check(fact in FACTS)
     available=int(re.search(r'^MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text(),re.M)[1])
     check(available>=245760,'low-memory')
-    cmd=[str(ROOT/'llama-completion'),'-m',str(ROOT/'policy.gguf'),'--offline','-no-cnv','--no-display-prompt',
+    cmd=['./llama-completion','-m','./policy.gguf','--offline','-no-cnv','--no-display-prompt',
          '--simple-io','--color','off','-lv','0','--no-escape','--no-perf','--no-warmup','--mmap','--no-repack',
          '--fit','off','-ngl','0','-t','1','-tb','1','-c','256','-b','32','-ub','32','-n','1','--temp','0',
          '--grammar','root ::= "A" | "B" | "C" | "D" | "E" | "F" | "G"','-p',prompt(fact)]
     start=time.monotonic()
-    p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':str(ROOT)},cwd=ROOT,stdin=subprocess.DEVNULL,
+    p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':'.'},cwd=ROOT,stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12)
     if p.returncode:
         err=p.stderr.decode('utf8','ignore')
@@ -165,5 +165,10 @@ if __name__=='__main__':
         result=main(sys.argv[1])
     except Exception as e:
         code=str(e) if type(e)==ValueError and str(e) in ['permissions','time','digest','library','weights','unexpected','low-memory'] else type(e).__name__
-        result={'stage':'unavailable','reason':code}
+        trace=e.__traceback__
+        while trace:
+            if trace.tb_frame.f_code.co_filename==__file__:
+                line=trace.tb_lineno
+            trace=trace.tb_next
+        result={'stage':'unavailable','reason':code,'line':line,'errno':getattr(e,'errno',None)}
     print(json.dumps(result,separators=(',',':')))
