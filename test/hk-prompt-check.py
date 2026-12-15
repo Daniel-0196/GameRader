@@ -19,10 +19,13 @@ def check_normalization(script):
     module = runpy.run_path(str(script))
     normalize = module['normalize']
     start, end = '\x1b[200~', '\x1b[201~'
-    dummy = 'sk-' + 'aZ7_-' * 6
+    dummy = 'sk-' + 'aZ7_-.~+/' * 4
     minimum, maximum = 'sk-' + 'A' * 24, 'sk-' + 'B' * 128
     for index, (raw, expected) in enumerate([
-        (minimum, minimum), (maximum, maximum),
+        (minimum, minimum), (minimum + '==', minimum + '=='), (maximum, maximum),
+        *((dummy + pad, dummy + pad) for pad in ('', '=', '==')),
+        (maximum[:-2] + '==', maximum[:-2] + '=='),
+        ('sk-' + '_' * 23 + '8', 'sk-' + '_' * 23 + '8'),
         ('\ufeff \u200b' + dummy + '\u00a0\u200b ', dummy),
         (start + '  ' + dummy + ' ' + end, dummy),
         (start * 2 + '\ufeff“' + dummy + '”\u200b' + end * 2, dummy),
@@ -36,7 +39,14 @@ def check_normalization(script):
         (' \ufeff\u200b ', 'EMPTY'), ('invalid', 'PREFIX'),
         (start + 'sk-****' + end, 'MASKED'), ('“sk-…123”', 'MASKED'),
         ("'sk-sp-" + 'Y' * 32 + "'", 'PLAN_KEY'),
-        (minimum[:-1], 'SIZE'), (maximum + 'B', 'SIZE'),
+        (minimum[:-1], 'SIZE'), (minimum[:-1] + '==', 'SIZE'), (maximum + 'B', 'SIZE'),
+        (maximum[:-1] + '==', 'SIZE'), (dummy + '...', 'MASKED'),
+        (dummy[:10] + ' ' + dummy[10:], 'SPACE'),
+        (dummy[:10] + '\t' + dummy[10:], 'SPACE'),
+        (dummy[:10] + '汉' + dummy[10:], 'UNICODE'),
+        (dummy[:10] + '\u200b' + dummy[10:], 'UNICODE'),
+        (dummy[:10] + '=' + dummy[10:], 'CHARS'),
+        (dummy + '===', 'CHARS'), ('sk-' + '-._~+/' * 4, 'CHARS'),
         (dummy[:10] + '!' + dummy[10:], 'CHARS'),
         ('node ops/hk-advisor.mjs setup', 'SETUP_COMMAND'),
         (start + dummy, 'PASTE'), (dummy + end, 'PASTE'),
@@ -56,6 +66,7 @@ def check_normalization(script):
         '“' + dummy + '’', "'" + dummy, '"' + dummy + '" trailing',
         '""' + dummy + '""',
         '\x1b[31m' + dummy, dummy + '\x00', dummy + ';',
+        dummy + '\r\nX-Extra: value', dummy + '\n', dummy + '\r',
         *(dummy[:10] + c + dummy[10:] for c in (' ', '\n', '\r', '\t', '\ufeff', '\u200b')),
     ]):
         status, value = normalize(raw)
@@ -68,7 +79,7 @@ def main():
     check_normalization(script)
     master, slave = pty.openpty()
     process = None
-    dummy = b'sk-' + b'X' * 32
+    dummy = b'sk-' + b'aZ7_-.~+/' * 4 + b'=='
     try:
         os.set_blocking(slave,False)
         command=[sys.executable,'-I','-B',str(script)]
@@ -85,7 +96,9 @@ def main():
                                  stdout=subprocess.PIPE,start_new_session=True)
         for entry, reason in [(b'',''),(b'sk-****','EMPTY'),(b'sk-sp-'+b'Y'*32,'MASKED'),
                               (b'invalid','PLAN_KEY'),(b'sk-short','PREFIX'),
-                              (dummy+b'!','SIZE'),(b'node ops/hk-advisor.mjs setup','CHARS'),
+                              (dummy[:10]+b' '+dummy[10:],'SIZE'),
+                              (dummy[:10]+'汉'.encode('utf-8')+dummy[10:],'SPACE'),
+                              (dummy+b'!','UNICODE'),(b'node ops/hk-advisor.mjs setup','CHARS'),
                               (('\x1b[200~' * 2 + '\ufeff“' + dummy.decode('ascii') +
                                 '”\u200b' + '\x1b[201~' * 2).encode('utf-8'),'SETUP_COMMAND')]:
             seen=b''

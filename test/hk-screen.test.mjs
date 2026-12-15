@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {crc32,deflateSync} from 'node:zlib';
-import {classifyLayout} from '../ops/hk-screen.mjs';
+import {classifyLayout,validKey} from '../ops/hk-screen.mjs';
 
 // Synthetic transport fixtures only. Every call injects an offline fetch.
 const key='sk-'+'x'.repeat(32);
@@ -75,11 +75,35 @@ test('all six labels accepted with JSON whitespace, no other response shape',asy
     await assert.rejects(invoke(async()=>reply({choices:[{...choice,message:{...message,content}}],usage})),safe);
 });
 
+test('accepted keys reach the Bearer header unchanged, including punctuation and padding',async()=>{
+  const token='sk-'+'aZ7_-.~+/'.repeat(4);
+  for (const candidate of [token,token+'=',token+'==','sk-'+'A'.repeat(24),
+    'sk-'+'A'.repeat(24)+'==','sk-'+'B'.repeat(128),
+    'sk-'+'B'.repeat(126)+'==','sk-'+'_'.repeat(23)+'8']) {
+    assert.equal(validKey(candidate),true);
+    let calls=0;
+    const result=await invoke(async(_,request)=>{
+      calls++;
+      assert.ok(request.headers.Authorization==='Bearer '+candidate);
+      assert.ok(!request.body.includes(candidate));
+      return reply(valid);
+    },{key:candidate});
+    assert.equal(calls,1);
+    assert.deepEqual(result,{scene:'board',usage});
+  }
+});
+
 test('reject malformed keys and invalid PNG data before calling fetch',async()=>{
   let calls=0;
   const fetchImpl=async()=>{calls++;return reply(valid);};
-  for (const bad of [undefined,null,1,'','abc','sk-short','sk-'+'a'.repeat(129),key+'\r\nPRIVATE',' '+key,key+'\n',key+'汉'])
+  for (const bad of [undefined,null,1,'','abc','sk-short','sk-'+'a'.repeat(23),'sk-'+'a'.repeat(129),
+    'sk-'+'A'.repeat(23)+'==','sk-'+'B'.repeat(127)+'==','sk-'+'-._~+/'.repeat(4),
+    'sk-sp-'+'a'.repeat(32),key+key,key+' '+key,key+'...',key+'...x',
+    key+'===',key+'=x',key+'==x',key+'!',key+'*',key+'\r\nPRIVATE',' '+key,key+'\n',key+'\r',
+    ...[' ', '\t', '\u200b', '\ufeff', '\0', '汉', '\n', '\r', '='].map(c=>key.slice(0,10)+c+key.slice(10))]) {
+    assert.equal(validKey(bad),false);
     await assert.rejects(invoke(fetchImpl,{key:bad}),safe);
+  }
   const corrupt=Buffer.from(png);
   corrupt[30]^=1;
   for (const bad of [null,'PRIVATE',Buffer.alloc(300001),Buffer.alloc(58),corrupt,png.subarray(0,-12),

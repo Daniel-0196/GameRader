@@ -78,7 +78,14 @@ async function receipt(response,signal) {
   return {scene,usage:{prompt_tokens,completion_tokens,total_tokens}};
 }
 
-export const validKey=key=>typeof key==='string' && /^sk-(?!sp-)[A-Za-z0-9_-]{24,128}$/.test(key);
+// Keep this transport check aligned with hk-prompt.py. Reject masks,
+// duplicate values and header delimiters without rewriting the secret.
+export function validKey(key) {
+  if (typeof key!=='string'||key.length>131||!key.startsWith('sk-')||key.startsWith('sk-sp-')) return false;
+  const tail=key.slice(3);
+  return !tail.includes('sk-') && !tail.includes('...') && /[A-Za-z0-9]/.test(tail) &&
+    /^[A-Za-z0-9._~+\/-]{24,128}={0,2}$/.test(tail);
+}
 
 export async function classifyLayout(options) {
   let timer;

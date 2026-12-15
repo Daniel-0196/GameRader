@@ -39,10 +39,19 @@ def normalize(raw):
         return ('WRAPPER' if 'sk-' in value else 'PREFIX'), None
     if 'sk-' in value[3:]:
         return 'MULTIPLE', None
-    if not re.fullmatch(r'sk-[A-Za-z0-9_-]*', value):
+    # Match the caller's safe Bearer subset (RFC 6750 section 2.1).
+    # Do not remove or transform any character inside the credential.
+    tail = value[3:]
+    if any(c.isspace() for c in tail):
+        return 'SPACE', None
+    if not tail.isascii():
+        return 'UNICODE', None
+    if not re.fullmatch(r'[a-zA-Z0-9._~+/-]*={0,2}', tail):
         return 'CHARS', None
-    if not 24 <= len(value) - 3 <= 128:
+    if len(tail.rstrip('=')) < 24 or len(tail) > 128:
         return 'SIZE', None
+    if not any(c.isalnum() for c in tail):
+        return 'CHARS', None
     return 'OK', value
 
 
@@ -56,6 +65,8 @@ HINTS = {
     'WRAPPER': 'Copy only the value, without variable names or commands.',
     'MULTIPLE': 'More than one key marker. Paste only once.',
     'MULTILINE': 'Paste a single line.',
+    'SPACE': 'Unexpected whitespace inside the value. Copy a single value.',
+    'UNICODE': 'Unexpected non-ASCII text. Check the original copy source.',
     'CHARS': 'Unsupported characters. Do not edit the key by hand.',
     'SIZE': 'Unsupported key format. Check that the original key was copied in full.',
 }
