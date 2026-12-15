@@ -110,7 +110,43 @@ def qualify(p, box, layouts, reasons=None):
     return 'matched'
 
 
-def identify(frame, raw, read=notice.run, reasons=None):
+def scan_unit(frame, layouts, box, read):
+    """Read only. Revisit the strongest charge signal with four enlarged
+    views. The fixed result codes cannot be used to infer a tap coordinate.
+    """
+    if not box:
+        return
+    words=[word for _,tokens in layouts for word in tokens]
+    hits=[word for word in words if re.search(UNITS,word[0].lower())]
+    if not hits:
+        return
+    token,confidence,rect=max(hits,key=lambda item:item[1])
+    x,y,w,h=rect
+    if not (0<=x<x+w<=720 and 0<=y<y+h<=1280 and w<=360 and h<=190):
+        return
+    glyph=re.search(r'[₹₩₽¢₫₱฿￥]',token)
+    category=(1 if glyph else 2 if re.search(r'\b(?:usd|hkd|cny)\b',token) else
+              3 if re.search(r'\b(?:unlock|vip)\b',token) else
+              4 if re.search(r'\b(?:credits?|cash)\b',token) else 5)
+    location=2 if overlaps(rect,box) else 1 if overlaps(rect,box,140,80) else 0
+    adjacent=int(any(re.search('[0-9]',t) and overlaps(b,rect,110,32) for t,_,b in words))
+    patch=frame[max(0,y-43):y+h+43,max(0,x-130):x+w+130]
+    gray=cv.resize(cv.cvtColor(patch,cv.COLOR_BGR2GRAY),None,fx=2,fy=2,interpolation=cv.INTER_CUBIC)
+    ink=cv.threshold(gray,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
+    votes=digits=readable=0
+    for source in (gray,ink):
+        png=cv.imencode('.png',source)[1].tobytes()
+        for mode in (11,6):
+            details,items=read(png,mode)
+            text=' '.join(t for t,_,_ in items)
+            readable+=int(any(c>=60 for t,c,b in items))
+            digits+=int(bool(re.search('[0-9]',text)))
+            votes+=int(bool(set(details['tags'])-{'play'}) or bool(re.search(UNITS,text))
+                       or any(re.search(pattern,text) for pattern in MONEY))
+    return [category,min(100,confidence),min(20,len(hits)),location,adjacent,readable,votes,digits]
+
+
+def identify(frame, raw, read=notice.run, reasons=None, scan=None):
     layouts = []
 
     def collect(data, mode):
@@ -121,6 +157,10 @@ def identify(frame, raw, read=notice.run, reasons=None):
 
     p, box = notice.page(frame, raw, collect)
     result = qualify(p, box, layouts, reasons)
+    if scan is not None and reasons and reasons[-1]=='charge-unit' and result=='price':
+        detail=scan_unit(frame,layouts,box,read)
+        if detail:
+            scan.extend(detail)
     return result, box if result == 'matched' else None
 
 
@@ -236,9 +276,13 @@ if __name__ == '__main__':
         cv.setNumThreads(1)
         if sys.stdin.isatty() or sys.stdout.isatty() or sys.argv[1:] not in (['foodstars'], ['gossip']):
             raise ValueError()
-        check = document if sys.argv[1] == 'gossip' else identify
-        reasons = []
-        result = inspect(sys.stdin.buffer, lambda f, raw: check(f, raw, reasons=reasons))
+        reasons,scan = [],[]
+        if sys.argv[1] == 'gossip':
+            result = inspect(sys.stdin.buffer, lambda f, raw: document(f, raw, reasons=reasons))
+        else:
+            result = inspect(sys.stdin.buffer, lambda f, raw: identify(f, raw, reasons=reasons, scan=scan))
+        if len(scan)==8 and result['stage']=='price':
+            result['scan']=scan
         if reasons and result['stage'] != 'matched':
             result['note'] = reasons[0]
         print(json.dumps(result, separators=(',', ':')))

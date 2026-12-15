@@ -356,6 +356,28 @@ function reading(g) {
   const raw=identified && a?.counts && a.at?get(pilot.games,g.id):null;
   if(g.install==='设备不兼容')return ['这台云手机无法安装','没有进入游戏，暂无游玩和活动记录。'];
   if(!g.installed)return [g.install,g.detail+'。'];
+  if(raw?.intro && raw.outcome==='guard' && raw.fact==='blocked' && !a.submitted) {
+    const why=new Map([
+      ['geometry','按钮位置和上次核实的区域不符。'],['label','两次全屏识别没有找到同一处明确的开始按钮。'],
+      ['layout','正文不足以确认这是普通条款和隐私声明。'],['button','局部放大后仍不能确认唯一按钮文字。'],
+      ['choice','仍有其他选择或需要单独确认的提示。'],['price','未能排除价格或资源消耗。'],
+      ['moved','复核时按钮已经变化。'],['scene','按钮附近的画面变化较大，需排除弹窗。'],
+      ['unavailable','未能完成双帧检查。'],['foreground','未确认游戏前台或设备空闲。'],
+      ['time','本轮剩余时间不足以核实新画面。']
+    ]).get(raw.intro);
+    const detail=raw.intro==='price'?new Map([
+      ['near-number','按钮附近读到数字，尚未确认用途。'],
+      ['version-position','数字与版本号相似，位置或清晰度仍不符合要求。'],
+      ['version-context','版本号附近还有其他数字或币种标记。'],
+      ['decimal-value','读到了无法确认为版本号的小数。'],
+      ['mark-context','货币符号附近仍有疑点。'],
+      ['charge-unit','发现币种或收费文字。'],['charge-label','发现可能涉及消费或资源的文字。']
+    ]).get(raw.introNote):null;
+    if(why && ['foodstars','gossip'].includes(g.id))
+      return [g.id==='foodstars'?'开始页待核实':'隐私说明页待核实',(detail||why)+'本轮没有点击。'];
+  }
+  if(g.id==='gossip' && raw?.intro && a.submitted>0 && raw.intro==='sent' && raw.fact==='terms' &&
+      raw.outcome==='submitted')return ['已发送协议操作','等待核对下一页。协议和账号画面不留图。'];
   if(g.id==='foodstars' && raw?.intro && a.used===1) {
     if(raw.intro==='sent' && raw.outcome==='submitted' && a.submitted===1)
       return ['已发送 Play 操作','设备已收到一次操作，等待核对游戏内画面。'];

@@ -152,3 +152,24 @@ test('piped status shows just the linked private board with clear credit, no dec
   const next=render();
   assert.doesNotMatch(next,/云手机实拍|data:image|<img/);
 });
+
+test('entry holds identify the gate, while a Play or terms receipt never claims the tutorial is over',t=>{
+  const base=mkdtempSync(join(tmpdir(),'gr-title-'));
+  t.after(()=>rmSync(base,{force:true,recursive:true}));
+  const h=join(base,'report.html');
+  const at='2026-12-15T16:44:15.012Z';
+  const render=patch=>{
+    const row={game:'foodstars',rounds:2,used:0,submitted:0,confirmed:0,fact:'blocked',decision:'hold',
+      reason:'purchase',outcome:'guard',intro:'price',introNote:'version-position',at,...patch};
+    const data={device:{at,apps:[{game:row.game,playInstalled:true,version:row.game==='foodstars'?'1.60.0':'4.14.0'}]},
+      pilot:{updated:at,model:'SmolLM2-135M-Instruct-Q8_0',enabled:true,mode:'autonomous',limit:20,games:[row]}};
+    const r=spawnSync(process.execPath,[fileURLToPath(new URL('../ops/four-panel.mjs',import.meta.url)),'-',h],
+      {input:JSON.stringify(data),encoding:'utf8'});
+    assert.equal(r.status,0);
+    return readFileSync(h,'utf8');
+  };
+  assert.match(render({}),/位置或清晰度/);
+  assert.doesNotMatch(render({introNote:'<script>PRIVATE'}),/PRIVATE/);
+  assert.match(render({intro:'sent',used:1,fact:'play',decision:'play',submitted:1,outcome:'submitted'}),/已发送 Play 操作/);
+  assert.match(render({intro:'sent',game:'gossip',fact:'terms',decision:'terms',submitted:1,outcome:'submitted'}),/已发送协议操作/);
+});

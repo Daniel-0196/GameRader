@@ -15,6 +15,13 @@ export const titleNotes=Object.freeze(['price-text','extra-text','other-action',
   'image','reader','pipe','worker','timeout','invalid','decode','target']);
 const versions={foodstars:'1.60.0',gossip:'4.14.0'};
 
+export function titleScan(row) {
+  const max=[5,100,20,2,1,4,4,4];
+  if(!Array.isArray(row) || row.length!==max.length || !max.every((n,i)=>
+    Number.isInteger(row[i]) && row[i]>=0 && row[i]<=n) || !row[0] || !row[2])return;
+  return row.slice();
+}
+
 function examine(input,python,id) {
   const file=fileURLToPath(new URL('./intro.py',import.meta.url));
   return JSON.parse(execFileSync(python,['-I','-B',file,id],{input,timeout:16500,maxBuffer:512,
@@ -85,7 +92,9 @@ export async function inspectTitle({device,phone,active,wait,left,python,id='foo
     stream=Buffer.concat(chunks);
     const result=inspect(stream,python,id);
     if(['choice','geometry','label','layout','button','price','moved','unavailable'].includes(result.stage))
-      return {stage:result.stage,...(titleNotes.includes(result.note)?{note:result.note}:{})};
+      return {stage:result.stage,...(titleNotes.includes(result.note)?{note:result.note}:{}),
+        ...(id==='foodstars' && result.stage==='price' && result.note==='charge-unit' &&
+           titleScan(result.scan)?{scan:titleScan(result.scan)}:{})};
     note='invalid';
     need(result.stage==='matched' && Array.isArray(result.box) && result.box.length===4 &&
       result.box.every(Number.isSafeInteger));

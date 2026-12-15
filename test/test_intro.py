@@ -163,3 +163,19 @@ class Footer(unittest.TestCase):
         p, b, layouts = prompt()
         layouts[0][1].extend([('1.60.0', 95, [20, 1220, 90, 31]), ('$', 12, [115, 1220, 25, 31])])
         self.assertEqual(intro.qualify(p, b, layouts), 'price')
+
+class ChargeScan(unittest.TestCase):
+    def test_diagnostic_can_never_return_ocr_or_dismiss_a_charge(self):
+        p, b, layouts=prompt()
+        frame=np.zeros((1280,720,3),np.uint8)
+        layouts[0][1].append(('¢',9,[85,154,21,18]))
+        layouts[0][1].append(('PRIVATE',96,[240,90,25,70]))
+        def read(*_):
+            return {'tags':[]}, [('text',82,[10,40,120,25])]
+        self.assertEqual(intro.qualify(p,b,layouts),'price')
+        self.assertEqual(intro.scan_unit(frame,layouts,b,read),[1,9,1,0,0,4,0,0])
+        self.assertEqual(intro.qualify(p,b,layouts),'price')
+        layouts[1][1].extend([('vip',84,[318,824,52,18]),('9',60,[279,810,30,40])])
+        def alert(*_):
+            return {'tags':['store']},[('1.00',65,[110,90,25,17])]
+        self.assertEqual(intro.scan_unit(frame,layouts,b,alert),[3,84,2,2,1,4,4,4])

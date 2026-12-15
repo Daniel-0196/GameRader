@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {selectedGames} from '../phone-catalog.mjs';
 import {consentStatus} from './entry-review.mjs';
-import {inspectTitle,releaseTitle,titleStages,titleNotes} from './title-screen.mjs';
+import {inspectTitle,releaseTitle,titleStages,titleNotes,titleScan} from './title-screen.mjs';
 import {takeProof,reference,postResult} from './still-board.mjs';
 
 const ids=['gossip','tasty','foodstars'];
@@ -120,6 +120,8 @@ function clean(r) {
     need(['foodstars','gossip'].includes(game) && titleStages.includes(r.intro));
     result.intro=r.intro;
     if(titleNotes.includes(r.introNote))result.introNote=r.introNote;
+    if(game==='foodstars' && r.intro==='price' && r.introNote==='charge-unit' && titleScan(r.unit))
+      result.unit=titleScan(r.unit);
   }
   if(r.tutorial) {
     need(game==='tasty');
@@ -256,6 +258,9 @@ export function nextTitle(rows,now=Date.now()) {
     (r.game==='foodstars' && r.intro==='price' && r.introNote==='price-text')));
   const intro=first.find(titleHint) || first.find(documentHint);
   if(intro)return intro;
+  const mark=healthy.find(r=>r.game==='foodstars' && r.outcome==='guard' && r.fact==='blocked' &&
+    r.intro==='price' && r.introNote==='charge-unit' && !r.unit && titleHint(r));
+  if(mark)return mark;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
   const ready=sorted.filter(r=>{
     const age=now-Date.parse(r.at);
@@ -464,6 +469,8 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         need(titleStages.includes(title.stage));
         r.intro=title.stage;
         delete r.introNote;
+        delete r.unit;
+        if(titleScan(title.scan))r.unit=titleScan(title.scan);
         if(titleNotes.includes(title.note))r.introNote=title.note;
         if(title.stage==='matched') {
           reason='model';

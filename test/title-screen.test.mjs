@@ -110,3 +110,13 @@ test('retain a bounded title diagnostic without copying exception or OCR strings
   const unknown=await inspectTitle(testCase().context,()=>({stage:'choice',note:'PRIVATE'}));
   assert.deepEqual(unknown,{stage:'choice'});
 });
+
+test('charge diagnosis preserves categories only and never grants a Play ticket',async()=>{
+  const scan=[1,7,2,0,0,1,0,0];
+  const result=await inspectTitle(testCase().context,()=>({stage:'price',note:'charge-unit',scan,ocr:'SECRET'}));
+  assert.deepEqual(result,{stage:'price',note:'charge-unit',scan});
+  for(const bad of [[...scan,'PRIVATE'],[8,2,1,0,1,2,0,9],[],null]){
+    const held=await inspectTitle(testCase().context,()=>({stage:'price',note:'charge-unit',scan:bad}));
+    assert.deepEqual(held,{stage:'price',note:'charge-unit'});
+  }
+});
