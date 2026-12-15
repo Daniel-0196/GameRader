@@ -8,7 +8,7 @@ import {qualifiedBoard,studyStatus,title,table,numbers} from './board-study.mjs'
 import {visibilityResult} from './visual-decision.mjs';
 import {cleanTrace,traceStatus} from './hand-motion.mjs';
 import {localDiagnosis} from '../prompts.mjs';
-import {localized,lockFrames,clearLock} from './pulse-lock.mjs';
+import {localized,lockFrames,clearLock,likelyClear} from './pulse-lock.mjs';
 
 const file='observer/tutorial-still.json';
 const issued=new WeakMap();
@@ -31,7 +31,7 @@ const stages=['guard','grid','prompt','prompt-changed','pair','video','decoder',
 const need=value=>{if(!value)throw Error('No matching tutorial frames');};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hash=buf=>createHash('sha256').update(buf).digest('hex');
-const count=18;
+const count=18,maximum=30;
 const pixels=720*1280;
 const profile=[255,255,...Array(13).fill(100)];
 
@@ -59,7 +59,12 @@ function clean(data) {
     out.probe={total,hits:table(hits,[17,31,4,100,120,150,120,150,18000],12),
       withheld:table(withheld,[54000,255],count)};
   }
-  if(data.pulse)out.pulse=numbers(data.pulse,[count,18000,255,255,2,2]);
+  if(data.frames!==undefined){
+    need(Number.isSafeInteger(data.frames) && data.frames>=count && data.frames<=maximum);
+    out.frames=data.frames;
+  }
+  const size=out.frames??count;
+  if(data.pulse)out.pulse=numbers(data.pulse,[size,18000,255,255,2,2]);
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.audit)out.audit=numbers(data.audit,[12,12,12,12,12]);
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
@@ -67,9 +72,9 @@ function clean(data) {
     out.grid=numbers(data.grid,[85,410,990,8,6]);
     out.pair=numbers(data.pair,[6,7,6,7]);
     out.rect=numbers(data.rect,[720,1220,690,265]);
-    [out.clear,out.identical,out.drift]=numbers([data.clear,data.identical,data.drift],[count,count,pixels]);
+    [out.clear,out.identical,out.drift]=numbers([data.clear,data.identical,data.drift],[size,size,pixels]);
     need(out.clear>=out.identical);
-    if(data.score)out.score=table(data.score,[100,255,100],count);
+    if(data.score)out.score=table(data.score,[100,255,100],size);
     if(data.zones) {
       const {samples,regions,bounds,parts}=data.zones;
       need(Number.isSafeInteger(samples) && samples>=2 && samples<=out.clear && bounds?.length===5);
@@ -141,9 +146,10 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
       p.tags.every(k=>['merge','make','item','pair','move'].includes(k)));
 }
 
-function inspect(input,python,left,post=false,pulse=false,probe=false,consensus=false) {
+function inspect(input,python,left,post=false,pulse=false,probe=false,consensus=false,batch=count) {
+  need(Number.isSafeInteger(batch) && batch>=count && batch<=maximum);
   const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post==='explain'?['explain']:post?['post']:probe?['probe']:consensus?['consensus']:pulse?['pulse']:[])],{input,cwd:'/',
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post==='explain'?['explain']:post?['post']:probe?['probe']:consensus?['consensus',String(batch)]:pulse?['pulse']:[])],{input,cwd:'/',
     timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
     stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
@@ -166,7 +172,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
   }
   const expected=directed(grid,pair,motion);
   need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
-  const [i,j]=numbers(data.indices,[count-1,count-1]);
+  const [i,j]=numbers(data.indices,[frames.length-1,frames.length-1]);
   need(i<j && frames[i]!==frames[j] && checked(frames[j],left,diagnose));
   const profiles=table(data.profiles,profile,2);
   need(profiles.length===2 && profiles.every(([value,std,sat])=>value>=110 && std>=15 && sat>=6));
@@ -189,7 +195,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
   }
   return {game:title.id,at:Date.now(),first,second,lock,grid,pair,box:expected,profiles,direction:motion.direction};
 }
-export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus(),live=false}={}) {
+export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus(),live=false,sample=likelyClear}={}) {
   const {active,left,phone,wait,python}=ctx;
   const old=stillStatus();
   // A single read-only follow-up distinguishes independent background
@@ -271,9 +277,11 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     need(await phone.checkIdle()===true && active());
     if (await phone.visibleGame()!==title.id)return;
     need(await phone.launchState(title)==='target' && active());
-    for(let i=0;i<count;++i) {
+    const target=live?directed(trace.grid,trace.pair,trace.motion):undefined;
+    let likely=0,bytes=0;
+    for(let i=0;i<maximum;++i) {
       if(left()<31000) {stage='timeout';throw Error();}
-      if(i)await wait([0,59,138,194,33,256,85][i%7]);
+      if(i)await wait(i<count?[0,59,138,194,33,256,85][i%7]:[23,167,5,103,271][i%5]);
       need(active());
       const frame=await phone.capture(title);
       frames.push(frame);
@@ -281,7 +289,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       const n=Buffer.alloc(4);
       n.writeUInt32BE(frame.length);
       pieces.push(n,frame);
-      if((i===0 || i===count-1) && !checked(frame,left,diagnose)){stage='guard';throw Error();}
+      bytes+=frame.length;
+      if(i===0 && !checked(frame,left,diagnose)){stage='guard';throw Error();}
       if(i===0) {
         need(active() && left()>(live?56000:70000));
         stage='video';
@@ -289,12 +298,21 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         stage='foreground';
         need(active() && await phone.foreground(title));
       }
+      if(target && likely<6) {
+        try {likely+=Number(sample(frame,target)===true);}
+        catch {stage='inspect';throw Error();}
+      }
+      // Keep all captures. Even a frame with a pointer must pass the
+      // temporal and outside-region checks. Never replace a bad sample.
+      if(frames.length>=count && (!target || likely>=6 || left()<48500 || bytes>=32*1024**2))break;
     }
+    if(!checked(frames.at(-1),left,diagnose)){stage='guard';throw Error();}
     need(active() && await phone.foreground(title) && active() && left()>27000);
     stage='inspect';
     stream=Buffer.concat([...pieces,clip]);
     clip.fill(0);
-    const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
+    const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus,frames.length);
+    if(live)data.frames=frames.length;
     const safe=clean(data);
     if(live)safe.batches=priorBatches+1;
     if(recheck || aperture || (edge && old.rechecked))safe.rechecked=true;

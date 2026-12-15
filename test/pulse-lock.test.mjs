@@ -118,3 +118,36 @@ test('aperture proof seals every unchanged component of the dim area and require
   assert.throws(()=>lockFrames(data,[0,1,2,3],box,z,true,[],true));
   assert.throws(()=>lockFrames(data,[0,1,2],box,{...z,samples:3},true,anchor,true));
 });
+
+import {likelyClear} from '../ops/pulse-lock.mjs';
+test('approximate frame sampling cannot count flat backgrounds or a covering hand',()=>{
+  assert.equal(likelyClear(png(52),box),false);
+  assert.equal(likelyClear(png(52),[270,740,800,740]),false);
+  const image=(hand)=>{
+    const header=Buffer.alloc(13);
+    header.writeUInt32BE(720);header.writeUInt32BE(1280,4);
+    header[8]=8;header[9]=2;
+    const raw=Buffer.alloc(2161*1280);
+    for(const x of [270,359])for(let y=711;y<770;y++)for(let i=x-29;i<x+30;i++){
+      const offset=y*2161+1+3*i;
+      raw.set((y<728||i<x-15)?[120,110,68]:[255,218,151],offset);
+    }
+    if(hand)for(let y=748;y<821;y++)raw.fill(255,y*2161+1+3*280,y*2161+1+3*352);
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+      chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+  };
+  assert.equal(likelyClear(image(false),box),true);
+  assert.equal(likelyClear(image(false),[359,740,270,740]),true);
+  assert.equal(likelyClear(image(true),box),false);
+});
+
+test('a long batch binds the same pixels and can never exceed 30 frames',()=>{
+  const batch=frames();
+  batch[2]=png(64);
+  batch.push(...Array(12).fill(batch[3]));
+  const v=lockFrames(batch,[0,1,29],box,zones,true);
+  assert.equal(accepts(v.token,batch[1],v.first,box),true);
+  clearLock(v.token);
+  batch.push(batch[0]);
+  assert.throws(()=>lockFrames(batch,[0,1,29],box,zones,true));
+});

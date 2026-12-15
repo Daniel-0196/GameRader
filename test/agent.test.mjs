@@ -1071,3 +1071,17 @@ test('two actual foreground frames required for a clock, failure in mask does no
   assert.equal(changed.current.countdown,undefined);
   assert.ok(e.images.every(i=>!i.some(Boolean)));
 });
+
+test('recently blocked launches yield to gameplay while older entries and pending actions keep priority',()=>{
+  const now=Date.now();
+  const blocked=(game,age)=>({game,at:new Date(now-age*60000).toISOString(),rounds:3,
+    fact:'blocked',outcome:'guard',decision:'hold',reason:game==='foodstars'?'purchase':'data',barrier:{}});
+  const a=blocked('foodstars',72),b=blocked('gossip',56);
+  const board={game:'tasty',at:new Date(now-41*60000).toISOString(),rounds:3,outcome:'guard',fact:'unknown'};
+  assert.equal(nextTitle([b,a,board],now),board);
+  assert.equal(nextTitle([b,a,board],now+18*60000),a);
+  assert.equal(nextTitle([b,a],now),a);
+  assert.equal(nextTitle([a,{...b,outcome:'pending'},board],now).game,'gossip');
+  assert.equal(nextTitle([{...a,rounds:1},b,board],now).game,'foodstars');
+  assert.equal(nextTitle([b,a,{...board,reason:'ledger'}],now),a);
+});

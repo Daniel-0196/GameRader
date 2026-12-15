@@ -70,7 +70,7 @@ def locate(frames, grid):
     return candidates
 
 
-def path_summary(xs,pitch):
+def path_summary(xs,pitch,centres=None):
     # Reject reversals and random flutter. A reset starts a new stroke.
     groups=[]
     for index,x in enumerate(xs):
@@ -80,6 +80,7 @@ def path_summary(xs,pitch):
             groups.append([])
         groups[-1].append((index,x))
     votes=[]
+    boundaries=[]
     for group in groups:
         if len(group)<5:
             continue
@@ -88,7 +89,22 @@ def path_summary(xs,pitch):
         travel=sum(abs(x-y) for x,y in zip(positions,positions[1:]))
         if pitch*.57<=abs(dist)<=pitch*1.28 and travel <= abs(dist)*1.18+4:
             votes.append([1 if dist>0 else -1, len(group), positions[0], positions[-1]])
+            boundaries.append((group[0][0]==0,group[-1][0]==len(xs)-1))
     signs=set(v[0] for v in votes)
+    # A capture can start or finish half way through the gesture. Keep
+    # conflicting strokes; only discard an in-bounds recording fragment
+    # if two complete and independently centred strokes still agree.
+    if centres and len(signs)==1 and len(votes)>=3:
+        left,right=centres
+        source,target=(left,right) if votes[0][0]==1 else (right,left)
+        def partial(v,edges):
+            start,end=edges
+            _,_,x,y=v
+            return ((start and left<=x<=right and abs(x-source)>18 and abs(y-target)<=18) or
+                    (end and left<=y<=right and abs(y-target)>18 and abs(x-source)<=18))
+        kept=[v for v,b in zip(votes,boundaries) if not partial(v,b)]
+        if sum(abs(v[2]-source)<=18 and abs(v[3]-target)<=18 for v in kept)>=2:
+            votes=kept
     return (votes[0][0] if len(votes)>=2 and len(signs)==1 else 0),votes[:5]
 
 
@@ -151,7 +167,7 @@ def motion(movie, first, a, b):
         diff=cv.absdiff(base,compact(frame)).max(axis=2)
         diff[(a[1]-52)//4:(a[1]+137)//4,(a[0]-55)//4:(b[0]+132)//4]=0
         worst=max(worst,int((diff>38).sum()))
-    direction,votes=path_summary(positions,b[0]-a[0])
+    direction,votes=path_summary(positions,b[0]-a[0],(a[0],b[0]))
     points=[x for x in positions if x is not None]
     return {'frames':len(positions),'tracked':len(points),'clear':clear,'outside':worst,
             'span':[min(points),max(points)] if points else [],'votes':votes,'direction':direction}

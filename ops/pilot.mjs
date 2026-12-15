@@ -212,11 +212,20 @@ function reserve(r) {
   r.outcome='pending';persist(r);
 }
 
-export function nextTitle(rows) {
-  // Verify the last input before switching titles. Never replay it.
+export function nextTitle(rows,now=Date.now()) {
+  // Settle an input first. Repeated, unresolved entry notices should not
+  // consume two of every three slots while a tutorial is in progress.
   const healthy=rows.filter(r=>r.reason!=='ledger');
-  return healthy.find(r=>['submitted','pending'].includes(r.outcome))||
-    healthy.sort((a,b)=>a.at.localeCompare(b.at))[0];
+  const post=healthy.find(r=>['submitted','pending'].includes(r.outcome));
+  if(post)return post;
+  const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
+  const ready=sorted.filter(r=>{
+    const age=now-Date.parse(r.at);
+    return !(r.rounds>=2 && r.fact==='blocked' && r.outcome==='guard' &&
+      r.decision==='hold' && r.barrier && ['purchase','data'].includes(r.reason) &&
+      age>=0 && age<90*60000);
+  });
+  return ready[0]??sorted[0];
 }
 
 // A new, unused grant may have arrived just after the last unknown scene.

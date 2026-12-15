@@ -16,6 +16,7 @@ from confirm_shape import decode, candidates as buttons
 from tutorial_board import cells, compare, bubble_rect, bubble
 
 N = 18
+MAX_BATCH = 30
 
 
 def signature(frame, point):
@@ -240,7 +241,7 @@ def contextual_counter(frames,indices,moving,signals,original,anchors,read=readi
     The full-frame guards, repeated trajectory, geometry and actual PNG
     readback remain mandatory. Return a diagnostic category, never a target.
     """
-    if not signals or len(signals)>8 or len(set(indices))<3 or len(frames)!=N:
+    if not signals or len(signals)>8 or len(set(indices))<3 or not N<=len(frames)<=MAX_BATCH:
         return 1
     # Active controls, text, uncertain pairs and any price are always final.
     if not original:
@@ -358,7 +359,7 @@ def spotlight(frames, sharp, grid, a, b):
     location is accepted from configuration or from a model.
     """
     pitch=grid[2]/10
-    if not (len(frames)==N and len(set(sharp))>=4 and 80<=pitch<=99 and
+    if not (N<=len(frames)<=MAX_BATCH and len(set(sharp))>=4 and 80<=pitch<=99 and
             abs(a[1]-b[1])<=2 and abs(b[0]-a[0]-pitch)<3 and min(a[1],b[1])>450):
         return
     x,y=(a[0]+b[0])/2,(a[1]+b[1])/2
@@ -404,7 +405,7 @@ def protected_background(frames,sharp,moving,reasons,original,anchors,read=readi
     overrule a payment, account, energy, moving numeral, action or text flag.
     A cropped OCR result is not used to infer a count or calculate a cost.
     """
-    if (len(frames)!=N or len(set(sharp))<4 or not 2<=len(reasons)<=10 or
+    if (not N<=len(frames)<=MAX_BATCH or len(set(sharp))<4 or not 2<=len(reasons)<=10 or
             not original or any(f.shape!=(1280,720,3) for f in frames)):
         return 1
     rects=[]
@@ -483,7 +484,7 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
     stack.fill(0)
     hi.fill(0)
     lo.fill(0)
-    if not 3<=len(sharp)<=N or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
+    if not 3<=len(sharp)<=MAX_BATCH or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
         return False, tests
     if consensus:
         reasons,anchors,original=[],[],[]
@@ -644,14 +645,15 @@ def packet(stream):
     return data,frame
 
 
-def analyze(stream, pulse=False, survey=False, consensus=False):
+def analyze(stream, pulse=False, survey=False, consensus=False, batch=N):
+    require(batch==N or (consensus and pulse and not survey and N<batch<=MAX_BATCH))
     frames, hashes = [], []
     try:
-        for i in range(N):
+        for i in range(batch):
             data,frame = packet(stream)
             frames.append(frame)
             hashes.append(hashlib.sha256(data).digest())
-            if i in (0,N-1) and not hand.unguarded(data):
+            if i in (0,batch-1) and not hand.unguarded(data):
                 return {'stage':'guard'}
         video = stream.read(4*1024**2+1)
         require(len(video)<=4*1024**2)
@@ -684,13 +686,15 @@ def post_view(prior, frames):
     points = [[round(grid[0]+(col-.5)*grid[2]/10), round(grid[1]+(row-.5)*grid[2]/10)]
               for row,col in positions]
     samples=[]
-    for f in frames:
+    last=None
+    for i,f in enumerate(frames):
         if not hand.equivalent(grid,hand.geometry(f)):
             continue
         x,y = points[0]
         u,v = points[1]
         if hand.pointer(f,[min(x,u),y],[max(x,u),v]) is not None:
             continue
+        last=i
         source,target = [signature(f,p) for p in points]
         dist = sum(abs(a-b) for a,b in zip(profiles[1][3:],target[3:]))
         similar = compare(f,points[0],points[1])[0]
@@ -707,7 +711,8 @@ def post_view(prior, frames):
         stage='same-pair'
     else:
         stage='uncertain'
-    return {'stage':stage,'samples':samples}
+    # The frame index is transient and meaningful only within this batch.
+    return {'stage':stage,'samples':samples,'frame':last}
 
 
 def post(stream):
@@ -734,6 +739,10 @@ def post(stream):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
+        batch=N
+        if len(sys.argv)==3 and sys.argv[1]=='consensus':
+            require(re.fullmatch(r'[12][0-9]|30',sys.argv[2]))
+            batch=int(sys.argv.pop())
         require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe'],['consensus'],['explain']))
         result=diagnose(sys.stdin.buffer) if sys.argv[1:]==['explain'] else post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
             sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe'],['consensus']),sys.argv[1:]==['probe'],

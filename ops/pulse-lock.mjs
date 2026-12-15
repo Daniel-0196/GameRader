@@ -98,9 +98,41 @@ export function nearPose(sample,observed,lo,hi,audit=[]) {
   return miss(4);
 }
 
+// This quick sample can only ask for more frames. The tap/drag proof is
+// still constructed by the independent decoder over the *entire* batch.
+export function likelyClear(png,box) {
+  const [x,y,u,v]=box;
+  if(![x,y,u,v].every(Number.isSafeInteger) || y!==v || y<300 || y>1020 ||
+      Math.min(x,u)<65 || Math.max(x,u)>590 || Math.abs(x-u)<80 || Math.abs(x-u)>99)return false;
+  const f=decode(png,{opaque:true});
+  try {
+    // A white hand covers the lower part of the objects even when the two
+    // upper halves happen to look alike. Check both directions of travel.
+    let white=0;
+    for(let j=y+12;j<y+95;j+=3)for(let i=Math.min(x,u)-10;i<Math.max(x,u)+104;i+=3) {
+      const [r,g,b]=f.rgb(i,j);
+      if(Math.min(r,g,b)>=195 && ++white>155)return false;
+    }
+    // Coarse, offset-tolerant comparison on a sparse grid. The independent
+    // image matcher will check complete objects, variance and identity.
+    for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++) {
+      let bad=0,light=0,dark=0;
+      for(let j=-28;j<=28;j+=4)for(let i=-28;i<=28;i+=4) {
+        const [r,g,b]=f.rgb(x+i,y+j);
+        const [a,c,d]=f.rgb(u+i+dx,v+j+dy);
+        if(Math.max(Math.abs(r-a),Math.abs(g-c),Math.abs(b-d))>30)bad++;
+        if(r+g+b>=570)light++;
+        if(r+g+b<=480)dark++;
+      }
+      if(bad<=30 && light>=40 && dark>=8)return true;
+    }
+    return false;
+  } finally {f.clear();}
+}
+
 export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spotlight=false) {
   need(localized(zones) && Array.isArray(slots) && slots.length===zones.samples &&
-    slots.length<=18 && frames.length===18 && slots.every((v,i)=>Number.isInteger(v) &&
+    slots.length<=frames.length && frames.length>=18 && frames.length<=30 && slots.every((v,i)=>Number.isInteger(v) &&
     v>=0 && v<frames.length && (!i || v>slots[i-1])) && box.length===4 &&
     box.every(Number.isSafeInteger) && box[1]===box[3] && box[1]>300 &&
     Math.abs(box[0]-box[2])>=80 && Math.abs(box[0]-box[2])<=99);

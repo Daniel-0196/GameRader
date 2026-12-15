@@ -147,7 +147,7 @@ function batch(t) {
   const data={stage:'ready',grid:trace.grid,pair:trace.pair,rect:study.detail.bubble,motion:trace.motion,
     clear:3,identical:2,drift:560,score:[[96,7,7],[95,8,8],[96,7,7]],near:Array(6).fill(0),
     indices:[1,9],box,profiles:Array.from({length:2},()=>[181,38,17,...Array(12).fill(1)])};
-  const gate=extra=>checkStill(ctx,{study,trace,diagnose,analyze:()=>data,...extra});
+  const gate=extra=>checkStill(ctx,{study,trace,diagnose,sample:()=>true,analyze:()=>data,...extra});
   const work=(tutorial,extra)=>cycle({...ctx,tutorial,read:()=>assert.fail(),
     think:k=>({stage:'decided',action:k,ms:56}),...extra});
   return {ctx,images,video,trace,study,box,data,gate,work};
@@ -502,4 +502,33 @@ for(const mutation of ['none','static','confident','duplicate','missing edge','a
     assert.equal(next.proof,undefined);
     assert.equal(await run(),undefined);
   } else assert.equal(next,undefined);
+});
+
+for(const goal of [18,24,30])test('moving hand keeps every frame in a bounded adaptive batch of '+goal,async t=>{
+  const {gate,images}=batch(t);
+  let sampled=0,received=0;
+  const result=await gate({live:true,sample:()=>++sampled>goal-6,
+    analyze:(stream,python,left,post,pulse,probe,consensus,size)=>{
+      assert.equal(consensus,true);
+      assert.equal(stream.length,64*size+16000);
+      received=size;
+      return {stage:'animation'};
+    }});
+  assert.equal(received,goal);
+  assert.equal(result.view.frames,goal);
+  assert.equal(result.proof,undefined);
+  assert.equal(stillStatus().frames,goal);
+  assert.equal(images.length,goal);
+  assert.ok(images.every(b=>!b.some(Boolean)));
+});
+
+test('extra captures retain the last frame guard and the time budget',async t=>{
+  const {ctx,gate,images}=batch(t);
+  ctx.left=()=>images.length>=21?48000:100000;
+  const result=await gate({live:true,sample:()=>false,
+    diagnose:()=>images.length===21?{guard:true}:diagnose(),analyze:()=>assert.fail()});
+  assert.equal(images.length,21);
+  assert.equal(result.view.stage,'guard');
+  assert.equal(result.proof,undefined);
+  assert.ok(images.every(b=>!b.some(Boolean)));
 });

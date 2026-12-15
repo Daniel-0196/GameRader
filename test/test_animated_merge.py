@@ -455,3 +455,29 @@ class TutorialSpotlight(unittest.TestCase):
             return [[6,1,14,28,79,9,10,'$3']] if f is self.frames[4] else []
         with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=[((5,3),(5,4),A,B,[])]):
             self.assertEqual(still.protected_background(self.frames,self.sharp,self.moving,self.reasons,self.hits,[],read),7)
+
+class AdaptiveBatch(unittest.TestCase):
+    def test_truncated_boundary_needs_two_complete_strokes(self):
+        full=list(range(270,360,5))+[359]
+        edge=list(range(292,360,6))+[359]
+        gap=[None]*5
+        def read(xs):
+            sign,strokes=m.path_summary(xs,89,(270,359))
+            return sign,[p[2:] for p in strokes]
+        self.assertEqual(read(edge+gap+full+gap+full),(1,[[270,359]]*2))
+        self.assertEqual(read(full+gap+full+gap+full[:14]),(1,[[270,359]]*2))
+        self.assertEqual(read(full+gap+edge+gap+full)[1],[[270,359],[292,359],[270,359]])
+        self.assertIn([292,359],read(edge+gap+full)[1])
+        self.assertEqual(read(edge[::-1]+gap+full+gap+full)[0],0)
+
+    def test_only_consensus_allows_longer_batches_and_keeps_end_guard(self):
+        from io import BytesIO
+        for params in [(False,False,False,19),(True,True,True,20),(True,False,True,31),(True,False,True,17)]:
+            with self.assertRaises(Exception),patch.object(still,'packet',side_effect=AssertionError) as packet:
+                still.analyze(BytesIO(),*params)
+            packet.assert_not_called()
+        f=scene()
+        with patch.object(still,'packet',return_value=(b'png',f)) as packet,patch.object(m,'unguarded',side_effect=[True,False]):
+            self.assertEqual(still.analyze(BytesIO(),True,False,True,30),{'stage':'guard'})
+        self.assertEqual(packet.call_count,30)
+        self.assertFalse(f.any())
