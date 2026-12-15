@@ -434,3 +434,12 @@ test('an older static-counter conflict needs a new batch and cannot reopen a clo
   assert.equal(await run(),undefined);
   assert.equal(stillStatus().batches,4);
 });
+
+for (const code of [0,2,3,5,7,8,'unsafe']) {
+  test('a context code cannot create an action without actual protected pixels '+code,async t=>{
+    const {gate,data}=batch(t);
+    const result=await gate({live:true,analyze:()=>({...data,contextCode:code})});
+    assert.ok(!result.proof);
+    assert.ok(!JSON.stringify(stillStatus()).includes('unsafe'));
+  });
+}

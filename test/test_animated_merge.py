@@ -298,6 +298,44 @@ class ClearBatch(unittest.TestCase):
         moving[131,113]=True
         self.assertTrue(check('4','(4)')[0])
 
+    def test_new_context_never_overrules_a_purchase_or_unstable_counter(self):
+        frames=[np.zeros((300,281,3),np.uint8) for _ in range(18)]
+        moving=np.zeros((150,120),bool)
+        anchors=[[103,122,17,20]]
+        readings=[(0,[11,3,91,103,122,17,20,'4']),(3,[11,3,91,103,122,17,20,'4'])]
+        hit=[3,31,3,90,109,122,11,20,0]
+        def check(symbol='(4)',wide=(),signal=hit,source=readings):
+            records=source+[(17,[*signal[1:8],symbol])]
+            return still.contextual_counter(frames,[0,3,17],moving,[signal],records,
+                anchors.copy(),read=lambda *args,**kw:list(wide))
+        self.assertEqual(check(),0)
+        self.assertNotEqual(check(source=readings[:1]),0)
+        for value in ('(9)','2s','+4','-4','$4','4:15','4.3','4m','age4','4%','4/9','25','x4'):
+            self.assertNotEqual(check(value),0,value)
+        self.assertNotEqual(check(wide=[[6,1,2,40,20,17,20,'$']]),0)
+        self.assertNotEqual(check(wide=[[6,2,40,24,30,40,22,'12']]),0)
+        moving[134,112]=True
+        self.assertNotEqual(check(),0)
+
+    def test_dark_block_art_requires_recurring_pose_and_no_second_numeric_detection(self):
+        frames=[np.zeros((300,281,3),np.uint8) for _ in range(18)]
+        moving=np.zeros((150,120),bool)
+        moving[30:71,12:100]=True
+        one=(0,[6,2,38,12,30,86,39,'12'])
+        hit=[2,6,2,38,12,30,86,39,3208]
+        tagged=[(k,[11,3,94,103,122,17,20,'4']) for k in (0,8)]
+        def outcome(source,signals,wide=()):
+            return still.contextual_counter(frames,[0,8,17],moving,signals,source,
+                [[103,122,17,20]],read=lambda *args,**kw:list(wide))
+        self.assertEqual(outcome(tagged+[one],[hit]),0)
+        self.assertNotEqual(outcome([one],[hit]),0)
+        self.assertNotEqual(outcome(tagged+[one,one],[hit,hit]),0)
+        self.assertNotEqual(outcome(tagged+[one],[hit],[[11,3,53,33,33,18,30,'1']]),0)
+        self.assertNotEqual(outcome(tagged+[one],[[*hit[:3],90,*hit[4:]]]),0)
+        frames[8].fill(15)
+        frames[17].fill(25)
+        self.assertNotEqual(outcome(tagged+[one],[hit]),0)
+
     def test_grid_consensus_must_cover_both_temporal_ends(self):
         frames=[scene()]*18
         wrong=[45,378,900,7,5]

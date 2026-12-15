@@ -46,6 +46,7 @@ function clean(data) {
   if(data.faint===true)out.faint=true;
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
+  if(data.contextCode!==undefined)out.contextCode=numbers([data.contextCode],[7])[0];
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
@@ -149,7 +150,8 @@ function checked(frame,left,diagnose) {
 }
 function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=false) {
   const {grid,pair,rect,motion,score,clear,identical,near,zones,pulse}=clean(data);
-  need(data.stage==='ready' && score.length===clear &&
+  need(data.stage==='ready' && (data.contextCode===undefined || (data.contextCode===0 && live && consensus && pulse &&
+      data.anchors?.length>0 && pulse[3]<=66 && zones?.samples>=4)) && score.length===clear &&
     score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && sameLattice(trace.grid,grid) && same(trace.pair,pair) &&
     same(rect,study.detail.bubble) && motion.direction===trace.motion.direction);
   const expected=directed(grid,pair,motion);

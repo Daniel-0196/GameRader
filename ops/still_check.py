@@ -79,15 +79,14 @@ def zones(frames,grid,a,b,rect):
             'bounds':[hull(change>th) for th in (0,2,8,20,32)]}
 
 
-def readings(frame, extra=False, include_word=False):
+def readings(frame, extra=False, include_word=False, *, margin=24, scale=3):
     # Crop only the narrowly measured dim area. A decoded word is transient.
     # Include real surrounding pixels on all sides: cutting a glyph at the
     # measurement boundary can turn it into a false currency indicator.
-    margin = 24
     crop = frame[90-margin:240+margin,88-margin:208+margin]
     gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
     sample = cv.normalize(gray,None,0,255,cv.NORM_MINMAX)
-    sample = cv.resize(sample,None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
+    sample = cv.resize(sample,None,fx=scale,fy=scale,interpolation=cv.INTER_CUBIC)
     if extra:
         sample = cv.threshold(sample,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
         sample = cv.copyMakeBorder(sample,24,24,24,24,cv.BORDER_CONSTANT,value=255)
@@ -108,10 +107,10 @@ def readings(frame, extra=False, include_word=False):
                 4 if conf>=40 and re.search(r'[a-z]{2,}',text) else 0)
             if kind:
                 x,y,w,h=map(int,fields[6:10])
-                pad=margin*3+(24 if extra else 0)
+                pad=margin*scale+(24 if extra else 0)
                 x,y=x-pad,y-pad
-                l,t=max(0,x//3),max(0,y//3)
-                r,b=min(120,(x+w+2)//3),min(150,(y+h+2)//3)
+                l,t=max(0,x//scale),max(0,y//scale)
+                r,b=min(120,(x+w+scale-1)//scale),min(150,(y+h+scale-1)//scale)
                 if l<r and t<b:
                     row=[mode+20*int(extra),kind,max(0,int(conf)),l,t,r-l,b-t]
                     if include_word:
@@ -225,6 +224,112 @@ def stable_text(frames,indices,movable,read=readings,reasons=None,anchors=None):
     return bool(reasons)
 
 
+def numeric_form(word):
+    # Never reinterpret a currency, price, quantity, timer or label as a
+    # decorative mark. Only digits and neutral OCR brackets are admitted.
+    if re.fullmatch('[0-9]{1,2}',word):
+        return 1
+    if re.fullmatch(r'[\(\[\{]?[0-9]{1,2}[\)\]\}]?',word):
+        return 2
+    return 0
+
+
+def contextual_counter(frames,indices,moving,signals,original,anchors,read=readings):
+    """Resolve a clipped reading only by independent, wider context.
+
+    The full-frame guards, repeated trajectory, geometry and actual PNG
+    readback remain mandatory. Return a diagnostic category, never a target.
+    """
+    if not signals or len(signals)>8 or len(set(indices))<3 or len(frames)!=N:
+        return 1
+    # Active controls, text, uncertain pairs and any price are always final.
+    if not original:
+        return 1
+    if any(reason not in (2,3,6) or kind not in (2,3) for reason,_,kind,*_ in signals):
+        return 2
+    if any(kind==1 or (kind in (2,3) and not numeric_form(word))
+            for _,(_,kind,_,x,y,w,h,word) in original):
+        return 3
+    edge=[]
+    interior=[]
+    for reason,mode,kind,conf,x,y,w,h,changed in signals:
+        if x+w==120 and y>=105 and x>=80 and 0<h<=35 and not changed:
+            edge.append((x,y,w,h))
+        elif (reason==2 and kind==2 and mode in (6,26) and conf<45 and
+              w>=2*h and h>=28 and changed*5>=4*w*h and x>1 and x+w<119 and y>1 and y+h<149):
+            # A single, poorly segmented block cannot be classified as an
+            # illustration if any other representation also finds digits.
+            interior.append((x,y,w,h))
+        else:
+            return 4
+    if len(interior)>1:
+        return 4
+    if interior:
+        # Only a dim, recurring pose with a phase measured to within five
+        # colour levels is eligible for a second interpretation of weak text.
+        best=False
+        for a in range(len(indices)):
+            first=frames[indices[a]][90:240,88:208]
+            for i in indices[a+1:]:
+                last=frames[i][90:240,88:208]
+                delta=cv.absdiff(first,last).max(axis=2)
+                if int(delta.max())<=5 and int((delta>0).sum())<=1250:
+                    best=True
+        if not best:
+            return 4
+        x,y,w,h=interior[0]
+        overlaps=[r for _,r in original if r[1] in (2,3) and
+                  x<r[3]+r[5] and r[3]<x+w and y<r[4]+r[6] and r[4]<y+h]
+        if len(overlaps)!=1:
+            return 4
+    # A broader, independently scaled region includes the full right end of
+    # the counter. Demand clean sparse AND block readings on all three images.
+    broad=[]
+    protected=[]
+    def wider(f,extra,raw):
+        k=next(i for i in indices if frames[i] is f)
+        for hit in read(f,extra,raw,margin=60,scale=2):
+            broad.append((k,hit))
+            yield hit
+    if stable_text(frames,indices,moving,read=wider,anchors=protected):
+        return 5
+    if any(kind==1 or (kind in (2,3) and (not numeric_form(token) or
+           [x,y,w,h] not in protected))
+           for _,(_,kind,_,x,y,w,h,token) in broad):
+        return 6
+    # Clipped glyphs must be covered by independently corroborated, byte
+    # invariant counters. A moving digit, unit, sign or suffix is not eligible.
+    witnesses={}
+    for index,(_,kind,confidence,x,y,w,h,token) in [*original,*broad]:
+        key=(x,y,w,h)
+        if kind not in (2,3) or numeric_form(token)!=1 or confidence<60:
+            continue
+        if list(key) not in anchors+protected:
+            continue
+        witnesses.setdefault((key,token),set()).add(index)
+    extra=[]
+    for x,y,w,h in edge:
+        def supports(rect):
+            u,v,a,b=rect
+            return u<=x and u+a>=x+w and v<=y and v+b>=y+h
+        readings_here={t.strip('()[]{}') for _,(_,k,_,l,u,a,b,t) in original
+                       if k in (2,3) and (x,y,w,h)==(l,u,a,b)}
+        if not readings_here or not any(supports(box) and len(phases)>=2 and
+                all(token.endswith(t) for t in readings_here) for (box,token),phases in witnesses.items()):
+            return 7
+        if moving[y:y+h,x:x+w].any():
+            return 7
+    if interior and not any(len(ids)>=2 for ids in witnesses.values()):
+        return 7
+    for box in protected:
+        if box not in anchors and box not in extra:
+            extra.append(box)
+    if len(anchors)+len(extra)>12:
+        return 7
+    anchors.extend(extra)
+    return 0
+
+
 def diagnose(stream):
     frames=[]
     try:
@@ -258,11 +363,22 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
     if not 3<=len(sharp)<=N or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
         return False, tests
     if consensus:
-        reasons,anchors=[],[]
-        tests[4]=int(stable_text(frames,[sharp[0],sharp[len(sharp)//2],sharp[-1]],moving,
+        reasons,anchors,original=[],[],[]
+        indices=[sharp[0],sharp[len(sharp)//2],sharp[-1]]
+        def recorded(f,extra,raw):
+            index=next(k for k in indices if frames[k] is f)
+            for hit in readings(f,extra,raw):
+                original.append((index,hit))
+                yield hit
+        tests[4]=int(stable_text(frames,indices,moving,read=recorded,
                                   reasons=reasons,anchors=anchors if report is not None else None))
         if report is not None:
-            if reasons:
+            if tests[4] and reasons and ink<=66 and len(sharp)>=4:
+                code=contextual_counter(frames,indices,moving,reasons,original,anchors)
+                report['contextCode']=code
+                if code==0:
+                    tests[4]=0
+            if reasons and tests[4]:
                 report['occlusion']={'stage':'measured','signals':reasons[:12]}
             if anchors:
                 report['anchors']=anchors
