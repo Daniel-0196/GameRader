@@ -37,7 +37,10 @@ class Layout(unittest.TestCase):
             with self.assertRaises(ValueError):
                 with model.image_fd(bad):
                     self.fail()
-    def test_untrusted_model_output(self):
+    # A real RUSAGE_CHILDREN contains unrelated previous tests' child peaks,
+    # and the host unit on macOS differs from the Linux target's KiB.
+    @patch.object(model.resource,'getrusage',return_value=SimpleNamespace(ru_maxrss=8192))
+    def test_untrusted_model_output(self,usage):
         with patch.object(model,'headroom',return_value=490),patch.object(model,'image_fd',return_value=nullcontext(5)),patch.object(model.subprocess,'Popen') as popen:
             p=popen.return_value.__enter__.return_value
             for code,out,kind in ((0,b'Yes\n','classified'),(0,b'No','classified'),(0,b'Yes PRIVATE','runtime'),(1,b'Yes','runtime')):

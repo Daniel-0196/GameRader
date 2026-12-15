@@ -6,6 +6,7 @@ import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
+import {studyBoard,studyStatus} from './board-study.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -202,6 +203,8 @@ export function summary() {
     if(data.pilot){
       data.visionTrial=trialStatus();
       data.advisor=advisorStatus();
+      const study=studyStatus();
+      if (study)data.boardStudy=study;
     }
   }
   if (stat(inventoryFile)) {
@@ -353,6 +356,9 @@ async function watchFour(env) {
       const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
       need(valid());
       const advisor=advisorStatus();
+      const study=await studyBoard({device,pilot:pilotStatus(grant),advisor,phone,active:valid,
+        left:remaining,wait,python});
+      if (study)return {boardStudy:study.stage,executed:0,modelCalls:0};
       let firstReview;
       if (advisor.stage==='ready' && advisor.budget?.requests===0) {
         try { firstReview={advisor,last:recent().at(-1)}; }
