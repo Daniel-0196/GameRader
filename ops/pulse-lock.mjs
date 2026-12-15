@@ -31,7 +31,27 @@ function learn(f,lo,hi,sample) {
     }
   }
 }
-function digest(f,lo,hi,sample,sealed) {
+// One temporary normalized reference, never serialized. A change count
+// says *where* a preflight failed. Equality still uses the full digest.
+function changes(data,reference,[x,y,u]) {
+  const a=Math.min(x,u),b=Math.max(x,u);
+  const counts=[0,0,0,0,0];
+  for(let p=0;p<data.length;p+=3) {
+    const delta=Math.max(Math.abs(data[p]-reference[p]),Math.abs(data[p+1]-reference[p+1]),
+      Math.abs(data[p+2]-reference[p+2]));
+    if(!delta)continue;
+    const col=(p/3)%720,row=Math.floor(p/2160);
+    if(row>=y0 && row<y0+height && col>=x0 && col<x0+width){
+      counts[2]++;
+      counts[4]=Math.max(counts[4],delta);
+    } else if(row>=y-42 && row<=y+42 && col>=a-42 && col<=b+42)counts[0]++;
+    else if(row>=y-50 && row<=y+150 && col>=a-65 && col<=b+150)counts[1]++;
+    else counts[3]++;
+  }
+  return counts;
+}
+
+function digest(f,lo,hi,sample,sealed,reference,box,init=false) {
   const data=Buffer.alloc(720*1280*3);
   let miss=0,peak=0;
   try {
@@ -53,7 +73,8 @@ function digest(f,lo,hi,sample,sealed) {
         data[k++]=rgb[2];
       }
     }
-    return {digest:sha(data),miss,peak};
+    if(init)reference.set(data);
+    return {digest:sha(data),miss,peak,...(reference && !init?{diff:changes(data,reference,box)}:{})};
   } finally {data.fill(0);}
 }
 
@@ -140,6 +161,7 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
   need(Array.isArray(anchors) && anchors.length<=12 && (coherent || !anchors.length));
   need(!spotlight || (coherent && anchors.length>0 && slots.length>=4));
   const sealed=anchors.length?Buffer.alloc(capacity):null;
+  const reference=Buffer.alloc(720*1280*3);
   let retained=false;
   try {
     for(const png of frames) {
@@ -176,18 +198,18 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
     for(const index of slots) {
       const f=decode(frames[index],{opaque:true});
       try {
-        const current=digest(f,lo,hi,null,sealed);
+        const current=digest(f,lo,hi,null,sealed,!first?reference:null,box,!first);
         need(current.miss===0 && (!first || first===current.digest));
         first=current.digest;
       } finally {f.clear();}
     }
     const token=Object.freeze({});
-    locks.set(token,{lo,hi,observed,sealed,first,box:[...box],expires:performance.now()+37000,
-      stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0]}});
+    locks.set(token,{lo,hi,observed,sealed,reference,first,box:[...box],expires:performance.now()+37000,
+      stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0],changes:[]}});
     retained=true;
     return {token,first,second:first};
   } finally {
-    if (!retained){lo.fill(0);hi.fill(0);for (const s of observed)s.fill(0);}
+    if (!retained){reference.fill(0);lo.fill(0);hi.fill(0);for (const s of observed)s.fill(0);}
   }
 }
 export function accepts(token,png,expected,box) {
@@ -197,9 +219,13 @@ export function accepts(token,png,expected,box) {
   const f=decode(png,{opaque:true});
   const sample=r.observed.length?Buffer.alloc(capacity):null;
   try {
-    const result=digest(f,r.lo,r.hi,sample,r.sealed);
+    const result=digest(f,r.lo,r.hi,sample,r.sealed,r.reference,box);
     r.stats.reads++;
-    if(result.digest!==expected)return false;
+    r.stats.changes.push(result.diff);
+    // A large new area outside the demonstrated gesture is a new scene.
+    // Even if it disappears, an old proposal cannot become current again.
+    if(result.diff[3]>1024)r.stale=true;
+    if(r.stale || result.digest!==expected)return false;
     r.stats.stable++;
     if(result.miss<r.stats.best) {
       r.stats.best=result.miss;
@@ -211,7 +237,7 @@ export function accepts(token,png,expected,box) {
 export function clearLock(token) {
   const r=locks.get(token);
   if(!r)return;
-  r.lo.fill(0);r.hi.fill(0);r.sealed?.fill(0);
+  r.lo.fill(0);r.hi.fill(0);r.sealed?.fill(0);r.reference.fill(0);
   for (const s of r.observed)s.fill(0);
   locks.delete(token);
   return r.stats;

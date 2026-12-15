@@ -150,6 +150,7 @@ function clean(r) {
     need((!result.tutorial.reservedAt || used>0) && (!result.tutorial.submittedAt || submitted>0) &&
       (!result.tutorial.checkedAt || r.effect));
   }
+  if(game==='tasty' && r.reframed===true)result.reframed=true;
   if(r.deferred===true) {
     need(game==='tasty' && outcome==='guard' && fact==='unknown' && reason==='unknown' && decision==='hold' &&
       !used && !submitted);
@@ -336,7 +337,25 @@ function unfinishedLayout(rows,advisor) {
   return held;
 }
 
-export async function cycle({device,phone,read,active,wait,left,python,verifyTitle=inspectTitle,think=infer,record=()=>{},firstReview,tutorial,postStudy,advisor}) {
+// A preflight which found no matching frame is not a device action.
+// Only one priority re-observation, with the old proposal discarded. A
+// changed foreground, reservation, lost acknowledgement or newer row vetoes it.
+export function stalePreflight(rows,still,now=Date.now()){
+  const r=rows.find(row=>row.game==='tasty'),m=r?.tutorial;
+  if(!r || r.reframed || r.used || r.submitted || r.proof || r.outcome!=='technical' ||
+     r.reason!=='foreground' || r.fact!=='merge' || r.decision!=='merge' ||
+     m?.proposal!=='merge' || m.reservedAt || m.submittedAt || m.checkedAt ||
+     still?.game!=='tasty' || still.stage!=='ready' || m.matchedAt!==still.matchedAt ||
+     m.traceAt!==still.traceAt || still.readback?.[0]!==12 || still.readback[1]!==0 ||
+     still.changes?.some(v=>v[3]>1024) || !(
+       Date.parse(m.matchedAt)<=Date.parse(m.decidedAt) && Date.parse(m.decidedAt)<=Date.parse(r.at) &&
+       Date.parse(r.at)<=Date.parse(still.at) && Date.parse(still.at)-Date.parse(r.at)<2500 &&
+       now>=Date.parse(still.at) && now-Date.parse(still.at)<20*60000) ||
+     rows.some(row=>row.reason==='ledger' || row.at>r.at || ['pending','submitted'].includes(row.outcome)))return;
+  return r;
+}
+
+export async function cycle({device,phone,read,active,wait,left,python,verifyTitle=inspectTitle,think=infer,record=()=>{},firstReview,tutorial,postStudy,advisor,lastStudy}) {
   const rows=ids.map(ledger);
   const evidence=takeProof(tutorial);
   const current=rows.find(r=>r.game==='tasty');
@@ -347,7 +366,8 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
       current.fact!=='unknown' || current.used!==0 || current.submitted!==0 || current.proof ||
       rows.some(r=>r.reason==='ledger' || r.at>current.at || ['pending','submitted'].includes(r.outcome))))
     return {outcome:'held',reason:'unstable'};
-  const revisit=initialView(rows,firstReview)||unfinishedLayout(rows,advisor);
+  const stale=stalePreflight(rows,lastStudy);
+  const revisit=initialView(rows,firstReview)||unfinishedLayout(rows,advisor)||stale;
   const r=evidence?current:revisit||nextTitle(rows);
   if (!r) return {outcome:'review',reason:'ledger'};
   const id=r.game;
@@ -439,6 +459,7 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
     need(a.game===id && a.stage==='screen' && a.proof && a.summary?.layouts?.length===2);
     check();
     const fact=a.summary.kind;
+    if(stale===r)r.reframed=true;
     need(facts.includes(fact) && !['play','observe'].includes(fact));
     r.cues=screenCues(a.summary);
     if(fact==='blocked')r.barrier=barrier(a.summary);
@@ -621,6 +642,12 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
         try {
           const note=await record(id,fact);
           if(canDefer && note?.layoutTimeShort===true)r.deferred=true;
+          // The previous proposal never reached a reservation. Keep its
+          // time in device history; no command or motion survives this turn.
+          if(id==='tasty' && !r.proof && !r.used && !r.submitted && !r.tutorial?.reservedAt &&
+             note?.game===id && note?.source==='foreground' && note.current?.reading==='no-cue' &&
+             note.current?.reason==='unclassified' && !note.current?.guard && note.at>r.at)
+            delete r.tutorial;
         } catch { /* Preserve the original decision. */ }
       } else if (canDefer && active() && left()>1500)r.deferred=true;
       return fact==='loading'?finish('waiting','loading'):finish('guard',why);

@@ -151,3 +151,17 @@ test('a long batch binds the same pixels and can never exceed 30 frames',()=>{
   batch.push(batch[0]);
   assert.throws(()=>lockFrames(batch,[0,1,29],box,zones,true));
 });
+
+test('region feedback reports only differential counts, never clears a mismatch',()=>{
+  const b=[91,92,113,145,10400];
+  const z={...zones,samples:4,parts:[[...b,34]],bounds:Array(5).fill(b),regions:[10400,0,0,0,0,0]};
+  const pictures=[png(30,null,true),png(52,null,true),png(62,null,true),...Array(15).fill(png(48,null,true))];
+  const {token,first}=lockFrames(pictures,[0,1,2,3],box,z,true,[[103,122,17,20]],true);
+  for(const [x,y] of [[270,740],[351,825],[195,216],[140,620]])
+    assert.equal(accepts(token,png(30,[x,y,0,98],true),first,box),false);
+  assert.equal(accepts(token,pictures[1],first,box),true);
+  const summary=clearLock(token);
+  assert.deepEqual(summary.changes,[[1,0,0,0,0],[0,1,0,0,0],[0,0,1,0,2],[0,0,0,1,0],[0,0,0,0,0]]);
+  assert.equal(summary.stable,1);
+  assert.equal(clearLock(token),undefined);
+});

@@ -735,3 +735,31 @@ test('new wide context can nominate a fresh sample once, never authorize it: '+v
   assert.deepEqual([next.view.batches,next.view.replanned,next.view.stage,next.proof],[3,true,'guard',undefined]);
   assert.equal(await gate({live:true}),undefined);
 });
+
+import {stalePreflight} from '../ops/pilot.mjs';
+test('discard an expired plan and refresh once only, without opening or clicking a game',async t=>{
+  const {ctx,gate,work}=batch(t);
+  const proposal=await gate();
+  let inputs=0;
+  ctx.phone.executeProposal=async()=>{inputs++;throw Error('preflight');};
+  const r=await work(proposal.proof);
+  const lastStudy={...proposal.view,at:r.at,readback:[12,0,54000,255]};
+  assert.equal(stalePreflight([r],lastStudy),r);
+  for(const fault of [{reframed:true},{used:1},{submitted:1},{proof:'x'},{outcome:'pending'},
+    {tutorial:{...r.tutorial,reservedAt:r.at}},{reason:'review'}])
+    assert.equal(stalePreflight([{...r,...fault}],lastStudy),undefined);
+  for(const fault of [{readback:[1,0]},{readback:[12,1]},{matchedAt:'earlier'},{changes:[[0,0,0,1428,0]]}])
+    assert.equal(stalePreflight([r],{...lastStudy,...fault}),undefined);
+  assert.equal(stalePreflight([r],lastStudy,Date.parse(r.at)+21*60000),undefined);
+  assert.equal(stalePreflight([r,{game:'gossip',at:r.at,outcome:'submitted'}],lastStudy),undefined);
+  const fresh=await work(undefined,{lastStudy,read:async game=>({game,stage:'screen',proof:'9'.repeat(64),
+    summary:{kind:'unknown',layouts:[{flags:[]},{flags:[]}]}}),
+    think:k=>({stage:'decided',action:k==='unknown'?'hold':k,ms:1}),
+    record:async game=>({game,at:new Date(Date.now()+1).toISOString(),source:'foreground',
+      current:{reading:'no-cue',reason:'unclassified'}})});
+  assert.equal(fresh.outcome,'guard');
+  assert.equal(fresh.tutorial,undefined);
+  assert.ok(fresh.reframed);
+  assert.equal(inputs,1);
+  assert.equal(fresh.used,0);
+});

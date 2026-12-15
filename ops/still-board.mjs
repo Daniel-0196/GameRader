@@ -88,6 +88,11 @@ function clean(data) {
   if(data.pulse)out.pulse=numbers(data.pulse,[size,18000,255,255,2,2]);
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.audit)out.audit=numbers(data.audit,[12,12,12,12,12]);
+  if(data.changes) {
+    out.changes=table(data.changes,[pixels,pixels,18000,pixels,255],12);
+    need(out.readback?.[0]===out.changes.length && out.changes.every(
+      ([a,b,c,d,e])=>a+b+c+d<=pixels && (c>0)===(e>0)));
+  }
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
   if(data.grid) {
     out.grid=numbers(data.grid,[85,410,990,8,6]);
@@ -579,7 +584,7 @@ export function finishStill(still) {
   cleanup.delete(key);
   issued.delete(key);
   if(stats && stillStatus()?.at===still.view.at) {
-    save(still.view.traceAt,{...still.view,audit:stats.audit,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
+    save(still.view.traceAt,{...still.view,audit:stats.audit,changes:stats.changes,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
   }
 }
 
