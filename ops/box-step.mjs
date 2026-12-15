@@ -9,6 +9,7 @@ import {adjacentWorker, supervise} from '../live/stream.mjs';
 import {privatePhone} from '../private-phone.mjs';
 import {localPrompts} from '../prompts.mjs';
 import {markAdvanced, reserveStep} from './tutorial-budget.mjs';
+import {writeReceipt} from './tutorial-receipt.mjs';
 import {sendAdjacent} from './clip.mjs';
 
 const game = games.find(g=>g.id==='yumtopia');
@@ -131,11 +132,21 @@ async function main() {
       } finally {image.fill(0);}
     }
     receipt.after=evaluateAfter(frames);
-    if (receipt.after.status==='advanced' && active()) markAdvanced(dir,1);
   } catch {
     receipt.stopped=receipt.attempted&&!receipt.delivered?'delivery-unknown':stage;
   } finally {
     before?.fill(0);
+    // Publish before marking progress. A crash between these operations must
+    // leave the reservation spent and the next step locked.
+    if (receipt.reserved) {
+      try {
+        writeReceipt(dir,receipt);
+        if (!receipt.stopped && receipt.after?.status==='advanced' && active()) markAdvanced(dir,1);
+      } catch {
+        console.error('Receipt or progress marker unavailable. Do not retry.');
+        process.exitCode=1;
+      }
+    }
     console.log(JSON.stringify(receipt));
     if (receipt.stopped) process.exitCode=1;
   }

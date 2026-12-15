@@ -106,6 +106,14 @@ def after(frame, before):
                 counters=hud(frame,before))
 
 
+def status(frame, ref):
+    # An earlier video can identify the HUD, not the result of a later input.
+    # Only expose what is on screen now. Never recover a lost receipt from it.
+    if min(hud(frame, ref)) < 92:
+        return {'phase': 'hold', 'cost': 'unknown'}
+    return find_hint(cv.cvtColor(frame, cv.COLOR_BGR2GRAY))
+
+
 def main():
     cv.setNumThreads(1)
     raw=sys.stdin.buffer.read(20*1024**2+1)
@@ -113,6 +121,8 @@ def main():
         raise ValueError()
     if sys.argv[1]=='before':
         result=opening(decode(raw),reference(Path('recording/merge1.mp4'),sys.argv[2]))
+    elif sys.argv[1]=='status':
+        result=status(decode(raw),reference(Path('recording/merge1.mp4'),sys.argv[2]))
     elif sys.argv[1]=='after':
         n=int.from_bytes(raw[:4],'big')
         result=after(decode(raw[4+n:]),decode(raw[4:4+n]))

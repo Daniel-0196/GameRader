@@ -60,6 +60,15 @@ nav button{padding:8px 3px;font-size:12px}section{padding:16px}.event{font-size:
 <div id="plot"><i id="cursor"></i><input type="range" id="seek" min="0" step="1" aria-label="定位录像时间"></div>
 <div id="key"></div>
 <hr>
+<div id="agent" hidden>
+<div class="row"><h2>这段录像里的决策</h2><small>仅推演 · 零触控</small></div>
+<div class="stats">
+<div><small>建议合成</small><strong id="plans"></strong></div>
+<div><small>看到升级</small><strong id="upgrades"></strong></div>
+<div><small>忽略重复高亮</small><strong id="duplicates"></strong></div>
+</div>
+<p id="stopReason"></p><hr>
+</div>
 <div class="row"><h2>关键画面</h2><small>选中一行定位到原片</small></div>
 <div id="events"></div>
 <p>格子从左上角开始，行、列均从 1 计数。候选只表示识别到一对物品，升级只表示画面中观察到了变化。回放不执行操作。</p>
@@ -121,6 +130,19 @@ for (const [name,color] of states.values()) {
   label.textContent = name;
   $('key').append(label);
 }
+const reasons = new Map([
+  ['no-candidate','没有看到连续稳定的合成对。'],
+  ['awaiting-upgrade','录像结束时仍缺少上次建议对应的升级画面，停止推演。'],
+  ['awaiting-next-guide','已观察到升级，录像结束时没有下一对候选。'],
+  ['upgrade-timeout','等待升级超过 5 秒，停止推演。'],
+  ['next-guide-timeout','升级后 5 秒内没有看清下一步。'],
+  ['observation-gap','两次观察间隔超过 500 毫秒。'],
+  ['guide-lost','上一步尚未核实，引导已经消失。'],
+  ['missing-stability','没有看到足够长的连续稳定画面。'],
+  ['unmatched-upgrade','升级出现在未提出建议的位置。'],
+  ['changed-without-upgrade','候选已切换，但还没有看到升级。'],
+  ['unrelated-pair','后续候选与原来的目标格不相连。']
+]);
 let clip;
 function sync() {
   const ms = Math.round(video.currentTime * 1000);
@@ -141,6 +163,15 @@ function seek(ms) {
 }
 function select(c) {
   clip = c;
+  const analysis = data.shadow?.clips.find(s => s.id === c.id);
+  $('agent').hidden = !analysis;
+  if (analysis) {
+    $('plans').textContent = analysis.suggestions.length;
+    $('upgrades').textContent = analysis.visualUpgrades;
+    $('duplicates').textContent = analysis.duplicateWindows;
+    $('stopReason').textContent = seconds(analysis.stop.ms) + ' · ' +
+      (reasons.get(analysis.stop.reason) || '证据不足，停止推演。');
+  }
   [...nav.children].forEach((b,i) => b.setAttribute('aria-pressed', clips[i] === c));
   video.pause();
   video.src = c.id + '.mp4';
@@ -160,7 +191,8 @@ function select(c) {
     button.style.setProperty('--tone',color);
     const time = document.createElement('time'), label = document.createElement('b');
     time.textContent = seconds(ev.ms);
-    label.textContent = name;
+    const suggested = analysis?.suggestions.some(s => s.ms === ev.ms);
+    label.textContent = suggested ? '建议合成' : name;
     button.append(time,label,ev.pair.map(cell).join(' → '));
     button.onclick = () => seek(ev.ms);
     $('events').append(button);

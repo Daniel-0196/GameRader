@@ -5,6 +5,13 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {reserveStep, markAdvanced} from '../ops/tutorial-budget.mjs';
 
+import {writeReceipt} from '../ops/tutorial-receipt.mjs';
+
+function report(dir,step) {
+  writeReceipt(dir,{step,reserved:true,attempted:true,delivered:true,ageMs:44,samples:3,guards:3,
+    after:{status:'advanced',phase:'generator',cost:'unknown',changed:true}});
+}
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(),'tutorial-budget-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -46,19 +53,23 @@ test('each of eight reservations and eight verifications is exclusive and durabl
     assert.equal(reserveStep(dir,n),true);
     assert.throws(()=>reserveStep(dir,n));
     assert.throws(()=>reserveStep(dir,n+1));
+    assert.throws(()=>markAdvanced(dir,n));
+    report(dir,n);
+    assert.throws(()=>reserveStep(dir,n+1));
     assert.equal(markAdvanced(dir,n),true);
     assert.throws(()=>markAdvanced(dir,n));
     assert.throws(()=>reserveStep(dir,n));
     assert.equal(statSync(join(dir,'tutorial-'+n+'.reserved')).mode & 0o077,0);
   }
   assert.throws(()=>reserveStep(dir,9));
-  assert.equal(readdirSync(dir).length,17);
+  assert.equal(readdirSync(dir).length,25);
 });
 
 test('broken, out-of-order and partial markers fail closed',t=>{
   const dir = fixture(t);
   writeFileSync(join(dir,'merge2.reserved'),'one-shot\n');
   reserveStep(dir,1);
+  report(dir,1);
   markAdvanced(dir,1);
   writeFileSync(join(dir,'tutorial-1.advanced'),'');
   assert.throws(()=>reserveStep(dir,2));
@@ -66,4 +77,14 @@ test('broken, out-of-order and partial markers fail closed',t=>{
   writeFileSync(join(broken,'merge2.reserved'),'one-shot\n');
   writeFileSync(join(broken,'tutorial-3.advanced'),'tutorial-3.advanced\n');
   assert.throws(()=>reserveStep(broken,1));
+});
+
+test('a legacy advancement marker cannot replace a verified receipt',t=>{
+  const dir=fixture(t);
+  writeFileSync(join(dir,'merge2.reserved'),'one-shot\n');
+  reserveStep(dir,1);
+  writeFileSync(join(dir,'tutorial-1.advanced'),'tutorial-1.advanced\n');
+  assert.throws(()=>reserveStep(dir,2));
+  writeReceipt(dir,{step:1,reserved:true,attempted:true,delivered:false,stopped:'delivery-unknown'});
+  assert.throws(()=>reserveStep(dir,2));
 });

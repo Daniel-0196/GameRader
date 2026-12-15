@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 
-from .tutorial import Adjacent, after, opening
+from .tutorial import Adjacent, after, opening, status
 
 
 def fixture():
@@ -41,3 +41,14 @@ class TutorialTests(unittest.TestCase):
         f=fixture()
         with patch('replay.tutorial.labels',return_value=['Merge items next to the boxes to open them!']*2):
             self.assertFalse(opening(f,f)['ok'])
+
+    def test_status_rejects_unrelated_hud_without_ocr(self):
+        original = fixture()
+        changed = original.copy()
+        changed[47:69, 166:212] = 0
+        cue = {'phase':'generator', 'cost':'unknown'}
+        with patch('replay.tutorial.find_hint', return_value=cue) as detect:
+            self.assertEqual(status(changed, original), {'phase':'hold', 'cost':'unknown'})
+            detect.assert_not_called()
+            self.assertEqual(status(original, original), cue)
+            detect.assert_called_once()

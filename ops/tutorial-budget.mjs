@@ -2,6 +2,7 @@
 // Only the caller can verify an actual transition. A reservation alone never does.
 import {closeSync, fsyncSync, lstatSync, openSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {readReceipt} from './tutorial-receipt.mjs';
 
 const slots = Array.from({length:8}, (_,i) => [
   'tutorial-'+(i+1)+'.reserved', 'tutorial-'+(i+1)+'.advanced',
@@ -19,6 +20,15 @@ function append(dir, step, advanced) {
     if (index >= next) requireValid(!stat);
     else requireValid(stat?.isFile() && stat.size === name.length+1 &&
       readFileSync(path,'utf8') === name+'\n');
+  }
+  // Earlier versions wrote markers without a receipt. Never infer a
+  // verified outcome or authorization to continue from those alone.
+  if (advanced) {
+    const {receipt} = readReceipt(dir,step);
+    requireValid(receipt?.after?.status === 'advanced' && !receipt.stopped);
+  } else {
+    requireValid(readReceipt(dir,step).state === 'absent');
+    for (let n=1;n<step;n++) requireValid(readReceipt(dir,n).advanced);
   }
   const parent = openSync(dir,'r');
   try {
