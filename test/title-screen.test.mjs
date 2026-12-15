@@ -120,3 +120,11 @@ test('charge diagnosis preserves categories only and never grants a Play ticket'
     assert.deepEqual(held,{stage:'price',note:'charge-unit'});
   }
 });
+
+test('extended unit assessment is non-actionable and has a fixed schema',async()=>{
+  const scan=[1,67,1,0,1,2,0,0,0,2,1,88,0,1,0,0,1,0,0];
+  const run=x=>inspectTitle(testCase().context,()=>({stage:'price',note:'charge-unit',scan:x}));
+  assert.deepEqual(await run(scan),{stage:'price',note:'charge-unit',scan});
+  for(const bad of [[...scan,1],scan.slice(1),scan.with(8,'PRIVATE'),scan.with(9,60),scan.with(18,4)])
+    assert.deepEqual(await run(bad),{stage:'price',note:'charge-unit'});
+});

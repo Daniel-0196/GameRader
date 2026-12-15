@@ -286,7 +286,9 @@ export function nextTitle(rows,now=Date.now()) {
   const intro=first.find(titleHint) || first.find(documentHint);
   if(intro)return intro;
   const mark=healthy.find(r=>r.game==='foodstars' && r.outcome==='guard' && r.fact==='blocked' &&
-    r.intro==='price' && r.introNote==='charge-unit' && !r.unit && titleHint(r));
+    r.intro==='price' && r.introNote==='charge-unit' && titleHint(r) &&
+    (!r.unit || (r.unit.length===8 && r.unit[0]===1 && r.unit[2]===1 && r.unit[3]===0 &&
+      r.unit[4]===1 && r.unit[6]===0 && r.unit[7]===0)));
   if(mark)return mark;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
   const ready=sorted.filter(r=>{

@@ -110,7 +110,42 @@ def qualify(p, box, layouts, reasons=None):
     return 'matched'
 
 
-def scan_unit(frame, layouts, box, read):
+def unit_context(frame, words, hit, read):
+    """Do the digits and the suspected unit actually form one price?
+    Only bounded counts and shape flags are retained. This output cannot
+    override price_evidence, even when the enlarged readings disagree.
+    """
+    token,_,rect=hit
+    x,y,w,h=rect
+    neighbors=[(t,c,b) for t,c,b in words if re.search('[0-9]',t) and overlaps(b,rect,110,32)]
+    inline=[(t,c,b) for t,c,b in neighbors if
+            (b==rect or (2*abs(2*b[1]+b[3]-2*y-h)<=max(b[3],h) and
+             b[3]<=h*2 and h<=b[3]*2 and max(x-b[0]-b[2],b[0]-x-w)<=max(18,h)))]
+    # Look specifically at the baseline and the glyph rather than the
+    # larger illustration. The context pass is kept separate.
+    narrow=frame[max(0,y-6):y+h+6,max(0,x-9):x+w+9]
+    gray=cv.cvtColor(narrow,cv.COLOR_BGR2GRAY)
+    gray=cv.resize(gray,None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
+    ink=cv.threshold(gray,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
+    white=cv.resize(255-cv.inRange(narrow,(180,180,180),(255,255,255)),None,fx=3,fy=3,
+                    interpolation=cv.INTER_NEAREST)
+    extra=repeat=numbers=0
+    for plane in (gray,ink,white):
+        padded=cv.copyMakeBorder(plane,24,24,24,24,cv.BORDER_CONSTANT,value=int(np.median(plane)))
+        details,parts=read(cv.imencode('.png',padded)[1].tobytes(),7)
+        text=' '.join(p[0] for p in parts)
+        extra+=int(any(p[1]>=60 for p in parts))
+        repeat+=int(bool(details['tags']) or bool(re.search(UNITS,text)) or
+                    any(re.search(pattern,text) for pattern in MONEY))
+        numbers+=int(bool(re.search(r'[0-9]',text)))
+    return [int(bool(re.search(r'[0-9]',token))),min(30,len(neighbors)),min(30,len(inline)),
+            min(100,max([c for _,c,_ in neighbors] or [0])),
+            int(bool(neighbors) and all(t in ('1.60.0','v1.60.0') for t,_,_ in neighbors)),
+            int(len(token)==1),int(w>2*h or h>2*w or max(w,h)>72),
+            int(y>=1120 or y+h<=135),extra,repeat,numbers]
+
+
+def scan_unit(frame, layouts, box, read, *, context=False):
     """Read only. Revisit the strongest charge signal with four enlarged
     views. The fixed result codes cannot be used to infer a tap coordinate.
     """
@@ -143,7 +178,10 @@ def scan_unit(frame, layouts, box, read):
             digits+=int(bool(re.search('[0-9]',text)))
             votes+=int(bool(set(details['tags'])-{'play'}) or bool(re.search(UNITS,text))
                        or any(re.search(pattern,text) for pattern in MONEY))
-    return [category,min(100,confidence),min(20,len(hits)),location,adjacent,readable,votes,digits]
+    result=[category,min(100,confidence),min(20,len(hits)),location,adjacent,readable,votes,digits]
+    if context:
+        result.extend(unit_context(frame,words,(token,confidence,rect),read))
+    return result
 
 
 def identify(frame, raw, read=notice.run, reasons=None, scan=None):
@@ -158,7 +196,7 @@ def identify(frame, raw, read=notice.run, reasons=None, scan=None):
     p, box = notice.page(frame, raw, collect)
     result = qualify(p, box, layouts, reasons)
     if scan is not None and reasons and reasons[-1]=='charge-unit' and result=='price':
-        detail=scan_unit(frame,layouts,box,read)
+        detail=scan_unit(frame,layouts,box,read,context=True)
         if detail:
             scan.extend(detail)
     return result, box if result == 'matched' else None
@@ -281,7 +319,7 @@ if __name__ == '__main__':
             result = inspect(sys.stdin.buffer, lambda f, raw: document(f, raw, reasons=reasons))
         else:
             result = inspect(sys.stdin.buffer, lambda f, raw: identify(f, raw, reasons=reasons, scan=scan))
-        if len(scan)==8 and result['stage']=='price':
+        if len(scan) in (8,19) and result['stage']=='price':
             result['scan']=scan
         if reasons and result['stage'] != 'matched':
             result['note'] = reasons[0]

@@ -179,3 +179,26 @@ class ChargeScan(unittest.TestCase):
         def alert(*_):
             return {'tags':['store']},[('1.00',65,[110,90,25,17])]
         self.assertEqual(intro.scan_unit(frame,layouts,b,alert),[3,84,2,2,1,4,4,4])
+
+class ChargeContext(unittest.TestCase):
+    def test_adjacent_is_not_necessarily_a_price_but_still_never_unlocks(self):
+        frame=np.zeros((1280,720,3),np.uint8)
+        for token,cost,inline in [('¢',[34,125,30,24],0),('₹',[109,155,36,20],1),('₩99',[10,420,55,55],1)]:
+            p,b,layouts=prompt()
+            layouts[0][1].extend([(token,67,[85,154,21,18]),('199',38,cost)])
+            def read(*_):
+                return {'tags':[]},[('PRIVATE',70,[8,8,70,70])]
+            scan=intro.scan_unit(frame,layouts,b,read,context=True)
+            self.assertEqual(len(scan),19)
+            self.assertEqual(scan[10],inline)
+            self.assertEqual(scan[-3:],[3,0,0])
+            self.assertTrue(all(type(n) is int for n in scan))
+            self.assertEqual(intro.qualify(p,b,layouts),'price')
+    def test_cropped_values_are_not_returned_even_on_repeat(self):
+        p,b,layouts=prompt()
+        layouts[0][1].append(('₱',67,[85,154,21,18]))
+        def read(*_):
+            return {'tags':['symbol']},[('₱12345678',98,[0,0,110,52])]
+        scan=intro.scan_unit(np.zeros((1280,720,3),np.uint8),layouts,b,read,context=True)
+        self.assertEqual(scan[-3:],[3,3,3])
+        self.assertNotIn('12345678',str(scan))

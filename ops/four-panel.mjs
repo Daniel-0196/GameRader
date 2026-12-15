@@ -373,6 +373,11 @@ function reading(g) {
       ['mark-context','货币符号附近仍有疑点。'],
       ['charge-unit','发现币种或收费文字。'],['charge-label','发现可能涉及消费或资源的文字。']
     ]).get(raw.introNote):null;
+    if(g.id==='foodstars' && raw.intro==='price' && raw.introNote==='charge-unit' &&
+       Array.isArray(raw.unit) && raw.unit[0]===1 && raw.unit[3]===0 && raw.unit[4]===1)
+      return ['开始页待核实',raw.unit[10]>0?'疑似币种符号和数字位置接近，未点 Play。':
+        raw.unit[10]===0?'疑似币种符号与附近数字未形成明确金额，继续核实。未点 Play。':
+        '按钮外疑似币种符号，附近有数字，未点 Play。'];
     if(why && ['foodstars','gossip'].includes(g.id))
       return [g.id==='foodstars'?'开始页待核实':'隐私说明页待核实',(detail||why)+'本轮没有点击。'];
   }
