@@ -166,6 +166,7 @@ test('region feedback reports only differential counts, never clears a mismatch'
   assert.equal(summary.distances.length,1);
   assert.deepEqual(summary.distances[0].slice(0,12),Array(12).fill(0));
   assert.equal(summary.holdout[0],18);
+  assert.deepEqual(summary.margin,[[1,0,0,1,2,1]]);
   assert.equal(clearLock(token),undefined);
 });
 
@@ -193,4 +194,35 @@ test('measure a dim one-level miss without treating it as an accepted readback',
   assert.equal(accepts(token,png(30,[100,100,0,29],true),first,box),false);
   const {distances}=clearLock(token);
   assert.deepEqual(distances,[[1,1,0,0,0,0,0,1,0,0,1,1,1]]);
+});
+
+import {returnGap,readbackGap} from '../ops/pulse-lock.mjs';
+test('readback timing keeps the first two windows and improves visibility without additional frames',()=>{
+  const views=[0,0],twice=[0,0],actions=[0,0];
+  for(const period of [1650,1800,2000,2100,2250,2400])for(let phase=0;phase<period;phase+=155)
+    for(const ratio of [.83,1,1.15])for(const interval of [850,1000,1175]){
+      const motion={tracked:5000*20/(period*ratio),votes:[[1,20],[1,20]]};
+      for(const method of [0,1]){
+        const samples=[];
+        let now=phase,left=16500;
+        for(let i=0;i<12;i++){
+          const base=i?[43,129,81,204][i%4]:0;
+          const ms=interval+[-68,23,51,72,-82,45][i%6];
+          const delay=method?returnGap(samples,motion,base,now,left):base;
+          assert.ok(delay>=0 && delay<=900);
+          if(samples.filter(v=>v.visible).length<2 || left<2600)assert.equal(delay,base);
+          if(left<ms+delay)break;
+          now+=ms+delay;left-=ms+delay;
+          samples.push({at:now,ms,visible:now%period<period*.238});
+        }
+        const count=samples.filter(v=>v.visible).length;
+        views[method]+=count;
+        twice[method]+=Number(count>=2);
+        actions[method]+=samples.length;
+      }
+    }
+  assert.ok(views[1]>views[0]*1.25);
+  assert.equal(twice[1],twice[0]);
+  assert.ok(actions[1]<=actions[0]);
+  assert.equal(readbackGap({},129,0,2200),129);
 });

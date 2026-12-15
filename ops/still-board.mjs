@@ -8,7 +8,7 @@ import {qualifiedBoard,studyStatus,title,table,numbers} from './board-study.mjs'
 import {visibilityResult} from './visual-decision.mjs';
 import {cleanTrace,traceStatus} from './hand-motion.mjs';
 import {localDiagnosis} from '../prompts.mjs';
-import {localized,lockFrames,clearLock,likelyClear} from './pulse-lock.mjs';
+import {localized,lockFrames,clearLock,likelyClear,phaseDelay} from './pulse-lock.mjs';
 
 const file='observer/tutorial-still.json';
 const issued=new WeakMap();
@@ -96,6 +96,12 @@ function clean(data) {
         out.distances.every(([n,max,flat,locked,isolated,edge,bright,changed,big,strong])=>
           flat<=n && locked<=flat && isolated+edge<=n && bright<=n && (n>0)===(max>0) &&
           changed>=big && big>=strong));
+  }
+  if(data.margin) {
+    out.margin=table(data.margin,[18000,18000,18000,54000,255,size],12);
+    const edge=data.changes?.filter(c=>!c[0] && !c[1] && c[2] && !c[3]);
+    need(edge?.length===out.margin.length && out.margin.every(
+      ([p,r,o,n,b],i)=>p+r+o===edge[i][2] && n>=p+r+o && b>=edge[i][4]));
   }
   if(data.changes) {
     out.changes=table(data.changes,[pixels,pixels,18000,pixels,255],12);
@@ -223,7 +229,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
       pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
       pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
       checked(frames[i],left,diagnose));
-    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus,data.anchors,!!data.spotlight));
+    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus,data.anchors,!!data.spotlight,motion));
   } else {
     need(identical>=2 && near.every(n=>!n) && frames[i].equals(frames[j]));
     first=hash(frames[i]);second=hash(frames[j]);
@@ -231,45 +237,19 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
   }
   return {game:title.id,at:Date.now(),first,second,lock,grid,pair,box:expected,profiles,direction:motion.direction};
 }
-// Estimate the interval between unobstructed views from this batch only.
-// A timing prediction can postpone a capture but can never authorize input.
-// Include every frame in the subsequent independent decoder and policy.
+// Keep the original capture headroom for the video and independent checks.
 export function captureDelay(samples,motion,base,now,left) {
-  if(left<54000 || samples.length<4 || !motion?.tracked || motion.votes?.length<2)return base;
-  const recent=samples.slice(-12);
-  if(!recent.some(s=>s.visible))return base;
-  const widths=motion.votes.map(v=>v[1]);
-  const initial=5000*widths.reduce((a,b)=>a+b,0)/(motion.tracked*widths.length);
-  if(!(initial>=1300 && initial<=3100))return base;
-  const latencies=recent.slice(-5).map(s=>s.ms).sort((a,b)=>a-b);
-  const latency=latencies[Math.floor(latencies.length/2)];
-  if(latency<90 || latency>1450)return base;
-  const due=now+latency;
-  const weights=new Float64Array(21);
-  let total=0;
-  // Use both clear and obstructed observations. Multiple plausible hand
-  // periods vote on the best point to sample in the next 900 ms.
-  for(let period=Math.max(1350,initial*.74);period<Math.min(3100,initial*1.27);period+=25) {
-    for(let p=0;p<period;p+=65) {
-      let error=2.0*Math.abs((period-initial)/initial);
-      for(const hit of recent){
-        const phase=Math.abs((due+p-hit.at)%period)/period;
-        const dist=Math.min(phase,1-phase);
-        const cost=hit.visible?(dist-.088)*14:(.15-dist)*14;
-        error+=Math.min(1.8,Math.max(0,cost));
-      }
-      const weight=Math.exp(-error*1.8);
-      total+=weight;
-      for(let i=0;i<weights.length;i++){
-        const delta=Math.abs(i*45-p)/period;
-        weights[i]+=weight*Math.max(0,1-6*Math.min(delta,1-delta));
-      }
-    }
-  }
-  let k=0;
-  for(let i=1;i<weights.length;i++)if(weights[i]-.004*i*total>weights[k]-.004*k*total)k=i;
-  if(weights[k]<.26*total || weights[k]-weights[Math.round(base/45)]<.13*total)return base;
-  return k*45;
+  return left<54000?base:phaseDelay(samples,motion,base,now);
+}
+
+// A poor leave-one-out score on an earlier plan can ask for more temporal
+// coverage within the 30-frame cap. Never reuse its proof, geometry or masks.
+export function sampleMore(prior,sourceAt,traceAt){
+  return !!(prior?.game===title.id && prior.stage==='ready' && prior.consensus && prior.isolated &&
+    prior.traceAt!==traceAt && prior.at<sourceAt && Date.parse(sourceAt)-Date.parse(prior.at)<2*3600000 &&
+    prior.frames>=18 && prior.frames<maximum && prior.readback?.[0]===12 &&
+    prior.changes?.length===12 && prior.changes.every(c=>!c[3]) &&
+    prior.holdout?.[0]===prior.frames && prior.holdout[1]*4<prior.frames);
 }
 
 // A new observation may disprove an earlier *hypothesis* about local
@@ -421,6 +401,11 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial;
   const previous=replan || insufficient || recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
+  const extend=live && sampleMore(old,study.sourceAt,trace.at);
+  // After a full study and two videos this tick may be almost spent.
+  // Let the next regular tick measure the larger set independently.
+  if(extend && left()<82000 && Date.now()-Date.parse(trace.at)<60000)return;
+  const desired=extend?maximum:count;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[],times=[],uncovered=[];
   try {
@@ -466,7 +451,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       }
       // Keep all captures. Even a frame with a pointer must pass the
       // temporal and outside-region checks. Never replace a bad sample.
-      if(frames.length>=count && (!target || likely>=6 || left()<48500 || bytes>=32*1024**2))break;
+      if(frames.length>=count && (!target || (frames.length>=desired && likely>=6) ||
+         left()<48500 || bytes>=32*1024**2))break;
     }
     if(!checked(frames.at(-1),left,diagnose)){stage='guard';throw Error();}
     need(active() && await phone.foreground(title) && active() && left()>27000);
@@ -613,7 +599,7 @@ export function finishStill(still) {
   issued.delete(key);
   if(stats && stillStatus()?.at===still.view.at) {
     save(still.view.traceAt,{...still.view,audit:stats.audit,changes:stats.changes,
-      holdout:stats.holdout,distances:stats.distances,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
+      margin:stats.margin,holdout:stats.holdout,distances:stats.distances,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
   }
 }
 

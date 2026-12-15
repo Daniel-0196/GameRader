@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { games } from './history.mjs';
-import {accepts} from './ops/pulse-lock.mjs';
+import {accepts,readbackGap} from './ops/pulse-lock.mjs';
 import {decode} from './kitchen.mjs';
 import {matchTitle} from './ops/title-screen.mjs';
 import { phoneGames, selectedGames } from './phone-catalog.mjs';
@@ -389,7 +389,11 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         let start,matched=false;
         const expiry=performance.now()+18000;
         for(let i=0;i<(animated?12:1);i++) {
-          if(i)await sleep([43,129,81,204][i%4]);
+          if(i){
+            const now=performance.now();
+            await sleep(readbackGap(lock,[43,129,81,204][i%4],now,Math.min(expiry-now,remaining()-6500)));
+          }
+          const begin=performance.now();
           ensure(remaining()>6500 && performance.now()<expiry && await focused()===pkg);
           const image=await adb(['exec-out','screencap','-p'],true);
           start=performance.now();
@@ -398,7 +402,7 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
             ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
             matched=verifiedEntry?matchTitle(ticket,image,second,box,game.id):
               lock===undefined?createHash('sha256').update(image).digest('hex')===second:
-              accepts(lock,image,second,box);
+              accepts(lock,image,second,box,{at:start,ms:start-begin});
           } finally {image.fill(0);}
           ensure(await focused()===pkg);
           if(matched)break;

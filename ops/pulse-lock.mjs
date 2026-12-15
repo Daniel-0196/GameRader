@@ -220,7 +220,7 @@ export function likelyClear(png,box) {
   } finally {f.clear();}
 }
 
-export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spotlight=false) {
+export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spotlight=false,motion) {
   need(localized(zones) && Array.isArray(slots) && slots.length===zones.samples &&
     slots.length<=frames.length && frames.length>=18 && frames.length<=30 && slots.every((v,i)=>Number.isInteger(v) &&
     v>=0 && v<frames.length && (!i || v>slots[i-1])) && box.length===4 &&
@@ -256,7 +256,7 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
       need(diff<=64);
       // When a clipped numeral is protected by the tutorial aperture,
       // seal every static pixel in the surrounding HUD, not only the glyph.
-      if(spotlight && !diff)sealed.fill(1,i,i+3);
+      if(spotlight && !diff && !sealed[i])sealed.fill(2,i,i+3);
       if(diff) {
         varying++;
         need(Math.max(hi[i],hi[i+1],hi[i+2])<=(coherent?66:154));
@@ -273,8 +273,9 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
       } finally {f.clear();}
     }
     const token=Object.freeze({});
-    const evaluation=spotlight?{holdout:holdout(observed),distances:[]}:{};
+    const evaluation=spotlight?{holdout:holdout(observed),distances:[],margin:[]}:{};
     locks.set(token,{lo,hi,observed,sealed,reference,first,box:[...box],expires:performance.now()+37000,
+      timing:[],motion:spotlight?motion:undefined,
       stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0],changes:[],...evaluation}});
     retained=true;
     return {token,first,second:first};
@@ -282,7 +283,7 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spot
     if (!retained){reference.fill(0);lo.fill(0);hi.fill(0);for (const s of observed)s.fill(0);}
   }
 }
-export function accepts(token,png,expected,box) {
+export function accepts(token,png,expected,box,timing) {
   const r=locks.get(token);
   need(r && performance.now()<r.expires && expected===r.first &&
     box?.length===4 && r.box.every((v,i)=>v===box[i]) && r.stats.reads<12);
@@ -292,9 +293,29 @@ export function accepts(token,png,expected,box) {
     const result=digest(f,r.lo,r.hi,sample,r.sealed,r.reference,box);
     r.stats.reads++;
     r.stats.changes.push(result.diff);
+    if(r.motion && Number.isFinite(timing?.at) && Number.isFinite(timing.ms) && timing.ms>0)
+      r.timing.push({at:timing.at,ms:timing.ms,visible:!result.diff[0] && !result.diff[1] && !result.diff[3]});
     // A large new area outside the demonstrated gesture is a new scene.
     // Even if it disappears, an old proposal cannot become current again.
     if(result.diff[3]>1024)r.stale=true;
+    if(r.stats.margin && result.diff[2] && !result.diff[0] && !result.diff[1] && !result.diff[3]) {
+      // Split a failed stationary-pixel check into explicit OCR rectangles,
+      // contacts with the measured moving boundary and remote changes.
+      let pin=0,rim=0,other=0;
+      for(let k=0;k<capacity;k+=3) {
+        if(!r.sealed[k] || (sample[k]===r.lo[k] && sample[k+1]===r.lo[k+1] && sample[k+2]===r.lo[k+2]))continue;
+        if(r.sealed[k]===1){pin++;continue;}
+        const x=(k/3)%width,y=Math.floor(k/(3*width));
+        let adjacent=false;
+        if(x>0 && x<width-1 && y>0 && y<height-1) {
+          for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)
+            if(!r.sealed[k+3*(dx+dy*width)])adjacent=true;
+        }
+        if(adjacent)rim++;else other++;
+      }
+      const probe=residual(sample,r.observed,r.lo,r.hi);
+      r.stats.margin.push([pin,rim,other,probe[0],probe[1],probe[12]]);
+    }
     if(r.stale || result.digest!==expected)return false;
     r.stats.stable++;
     if(result.miss<r.stats.best) {
@@ -312,4 +333,57 @@ export function clearLock(token) {
   for (const s of r.observed)s.fill(0);
   locks.delete(token);
   return r.stats;
+}
+
+// Estimate the interval between unobstructed views from this batch only.
+// A timing prediction can postpone a capture but can never authorize input.
+// Include every frame in the subsequent independent decoder and policy.
+export function phaseDelay(samples,motion,base,now) {
+  if(samples.length<4 || !motion?.tracked || motion.votes?.length<2)return base;
+  const recent=samples.slice(-12);
+  if(!recent.some(s=>s.visible))return base;
+  const widths=motion.votes.map(v=>v[1]);
+  const initial=5000*widths.reduce((a,b)=>a+b,0)/(motion.tracked*widths.length);
+  if(!(initial>=1300 && initial<=3100))return base;
+  const latencies=recent.slice(-5).map(s=>s.ms).sort((a,b)=>a-b);
+  const latency=latencies[Math.floor(latencies.length/2)];
+  if(latency<90 || latency>1450)return base;
+  const due=now+latency;
+  const weights=new Float64Array(21);
+  let total=0;
+  // Use both clear and obstructed observations. Multiple plausible hand
+  // periods vote on the best point to sample in the next 900 ms.
+  for(let period=Math.max(1350,initial*.74);period<Math.min(3100,initial*1.27);period+=25) {
+    for(let p=0;p<period;p+=65) {
+      let error=2.0*Math.abs((period-initial)/initial);
+      for(const hit of recent){
+        const phase=Math.abs((due+p-hit.at)%period)/period;
+        const dist=Math.min(phase,1-phase);
+        const cost=hit.visible?(dist-.088)*14:(.15-dist)*14;
+        error+=Math.min(1.8,Math.max(0,cost));
+      }
+      const weight=Math.exp(-error*1.8);
+      total+=weight;
+      for(let i=0;i<weights.length;i++){
+        const delta=Math.abs(i*45-p)/period;
+        weights[i]+=weight*Math.max(0,1-6*Math.min(delta,1-delta));
+      }
+    }
+  }
+  let k=0;
+  for(let i=1;i<weights.length;i++)if(weights[i]-.004*i*total>weights[k]-.004*k*total)k=i;
+  if(weights[k]<.26*total || weights[k]-weights[Math.round(base/45)]<.13*total)return base;
+  return k*45;
+}
+
+// Timing only. Retain the original cadence until two fully unobstructed
+// views have been seen. All deadlines and input checks remain independent.
+export function returnGap(samples,motion,base,now,left){
+  if(left<2600 || samples.filter(s=>s.visible).length<2)return base;
+  return phaseDelay(samples,motion,base,now);
+}
+export function readbackGap(token,base,now,left) {
+  const r=locks.get(token);
+  if(!r?.motion || r.stale || r.timing.length!==r.stats.reads)return base;
+  return returnGap(r.timing,r.motion,base,now,Math.min(left,r.expires-now));
 }

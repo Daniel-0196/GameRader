@@ -823,3 +823,29 @@ test('retain bounded cross-validation counts only for the exact number of matche
     {changes:[]},{distances:[[1,1,0,0,0,0,0,4400,250,9,12000,33,'X']]}])
     assert.equal(store(invalid),null);
 });
+
+import {sampleMore} from '../ops/still-board.mjs';
+test('an earlier miss can request a fresh, longer batch, never carry a match or extend a deadline',async t=>{
+  const {ctx,data,images,trace,study,gate}=batch(t);
+  const before=ms=>new Date(Date.parse(study.sourceAt)-ms).toISOString();
+  const prior={...data,stage:'ready',game:'tasty',at:before(10000),traceAt:before(35000),consensus:true,
+    frames:18,isolated:true,readback:[12,0,54000,255],holdout:[18,1,8,0,12,0,0],distances:[],
+    changes:Array(12).fill([0,0,3,0,1])};
+  const more=p=>sampleMore({...prior,...p},study.sourceAt,trace.at);
+  assert.equal(more({}),true);
+  for(const variant of [{at:before(7200000)},{at:study.sourceAt},{stage:'guard'},
+    {traceAt:trace.at},{holdout:[18,9]},{readback:[1]},{frames:30},{changes:[]},
+    {changes:Array(12).fill([0,0,3,1,3])}])assert.equal(more(variant),false);
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  ctx.left=()=>68000;
+  assert.equal(await gate({live:true}),undefined);
+  assert.equal(images.length,0);
+  assert.equal(stillStatus().at,prior.at);
+  ctx.left=()=>102000;
+  let n;
+  const result=await gate({live:true,analyze:(stream,py,left,post,pulse,probe,consensus,size)=>{
+    n=size;return {stage:'guard'};
+  }});
+  assert.deepEqual([n,images.length,result.view.batches,result.proof],[30,30,1,undefined]);
+  assert.ok(images.every(b=>b.every(v=>!v)));
+});
