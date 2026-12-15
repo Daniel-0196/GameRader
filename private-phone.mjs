@@ -34,6 +34,9 @@ function ensure(value) {
 const power = "dumpsys power | grep -E '^[[:space:]]*(mWakefulness|(mLast|last)UserActivityTime(NoChangeLights)?)='";
 const lock = "dumpsys window policy | grep -E '^[[:space:]]*(showing|inputRestricted)='";
 const focus = "dumpsys window | grep '^[[:space:]]*mCurrentFocus='";
+// Fixed read-only observations share one round trip. No caller data in
+// this command. Device identity stays in a separate, earlier transaction.
+const studyWindow=[lock,power,focus].map(s=>s+' || exit 1').join('\n');
 
 // Pass the non-empty package filter on every call. The Android filter is a
 // substring, so require one exact match or reject the whole per-app result.
@@ -190,13 +193,28 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     const output = await run('/usr/bin/adb', ['-s', serial, ...args], image ? maxImage : 4096, image ? 12_000 : 5000);
     return image ? output : output.toString('utf8').trim();
   }
-  async function idle() {
+  async function identity() {
     const id = await adb(['shell', 'settings', 'get', 'secure', 'android_id']);
     ensure(/^[a-f0-9]{16}$/i.test(id) && !/^0+$/.test(id) &&
       createHash('sha256').update(id).digest('hex') === digest);
-    const state = await adb(['shell', lock]);
+  }
+  function unlocked(state) {
     ensure(state.split('\n').map(l => l.trim()).sort().join('\n') === 'inputRestricted=false\nshowing=false');
+  }
+  async function idle() {
+    await identity();
+    unlocked(await adb(['shell', lock]));
     checkPower(await adb(['shell', power]));
+  }
+  async function studyGuard(pkg){
+    await identity();
+    const rows=(await adb(['shell',studyWindow])).split('\n').map(s=>s.trim());
+    ensure(rows.length===6);
+    unlocked(rows.slice(0,2).join('\n'));
+    checkPower(rows.slice(2,5).join('\n'));
+    const match=/^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(rows[5]);
+    ensure(match && match[1]===pkg && !sensitive.test(match[2]));
+    return rows[5];
   }
   async function focusClass() {
     await idle();
@@ -298,6 +316,21 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // Only for the independent Tasty measurement batch, never an input
+    // check. Match the exact same foreground window both sides of the PNG.
+    async captureStudy(game) {
+      return guarded(async()=>{
+        const pkg=target(game);
+        ensure(game.id==='tasty' && remaining()>25000);
+        const before=await studyGuard(pkg);
+        const image=await adb(['exec-out','screencap','-p'],true);
+        try {
+          checkPng(image);
+          ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280 && await studyGuard(pkg)===before);
+          return image;
+        } catch(error) { image.fill(0);throw error; }
+      });
+    },
     // Compare a third in-memory frame to the two acknowledged white
     // readings. Never log activity names, image digests or window data.
     async inspectBlankReturn(game,expected) {

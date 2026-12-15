@@ -86,6 +86,11 @@ function clean(data) {
   }
   const size=out.frames??count;
   if(data.pulse)out.pulse=numbers(data.pulse,[size,18000,255,255,2,2]);
+  if(data.latencies){
+    out.latencies=numbers(data.latencies,[30,108000,108000,108000,108000]);
+    const [n,min,median,max,total]=out.latencies;
+    need(n===out.frames && min<=median && median<=max && n*min<=total && total<=n*max);
+  }
   if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.audit)out.audit=numbers(data.audit,[12,12,12,12,12]);
   if(data.holdout || data.distances) {
@@ -414,7 +419,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     need(await phone.launchState(title)==='target' && active());
     const target=live?directed(trace.grid,trace.pair,trace.motion):undefined;
     let likely=0,bytes=0;
-    const samples=[];
+    const samples=[],latencies=[];
+    const grouped=live && typeof phone.captureStudy==='function';
     for(let i=0;i<maximum;++i) {
       if(left()<31000) {stage='timeout';throw Error();}
       if(i) {
@@ -423,8 +429,9 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
       }
       need(active());
       const start=performance.now();
-      const frame=await phone.capture(title);
+      const frame=grouped?await phone.captureStudy(title):await phone.capture(title);
       const at=performance.now();
+      if(grouped)latencies.push(Math.round(at-start));
       frames.push(frame);
       times.push(new Date().toISOString());
       need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
@@ -461,6 +468,11 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     clip.fill(0);
     const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus,frames.length);
     if(live)data.frames=frames.length;
+    if(grouped){
+      latencies.sort((a,b)=>a-b);
+      data.latencies=[latencies.length,latencies[0],latencies[Math.floor(latencies.length/2)],latencies.at(-1),
+        latencies.reduce((a,b)=>a+b,0)];
+    }
     const safe=clean(data);
     if(live)safe.batches=priorBatches+1;
     if(replan || (old?.traceAt===trace?.at && old?.replanned))safe.replanned=true;

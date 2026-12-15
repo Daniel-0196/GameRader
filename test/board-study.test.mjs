@@ -849,3 +849,22 @@ test('an earlier miss can request a fresh, longer batch, never carry a match or 
   assert.deepEqual([n,images.length,result.view.batches,result.proof],[30,30,1,undefined]);
   assert.ok(images.every(b=>b.every(v=>!v)));
 });
+
+test('measure the pinned batch through grouped checks only, never fall back after a mismatch',async t=>{
+  const {ctx,gate,images}=batch(t);
+  ctx.phone.captureStudy=ctx.phone.capture;
+  ctx.phone.capture=()=>assert.fail();
+  const result=await gate({live:true,analyze:()=>({stage:'guard'})});
+  assert.equal(result.proof,undefined);
+  assert.equal(result.view.latencies[0],18);
+  assert.deepEqual(stillStatus().latencies,result.view.latencies);
+  assert.ok(images.every(b=>b.every(v=>!v)));
+});
+test('a failed grouped measurement cannot take a second unverified path',async t=>{
+  const {ctx,gate,images}=batch(t);
+  ctx.phone.captureStudy=async()=>{throw Error('focus');};
+  const answer=await gate({live:true});
+  assert.equal(answer.view.stage,'foreground');
+  assert.equal(answer.proof,undefined);
+  assert.equal(images.length,0);
+});

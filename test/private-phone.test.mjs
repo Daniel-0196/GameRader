@@ -49,6 +49,7 @@ function setup(data = {}) {
       : args[0] === 'connect' ? 'connect'
       : args[2] === 'exec-out' ? 'capture'
       : cmd === 'android_id' ? 'id'
+      : cmd.startsWith('dumpsys window policy') && cmd.includes('dumpsys power') ? 'studyWindow'
       : cmd.startsWith('dumpsys window policy') ? 'lock'
       : cmd.startsWith('dumpsys power') ? 'power'
       : cmd.startsWith('dumpsys window') ? 'focus'
@@ -628,4 +629,44 @@ test('blank return check binds an exact third frame and never changes the game o
   const a=setup(settings);
   await assert.rejects(a.adapter.inspectBlankReturn(other,sha(image)),denied);
   assert.equal(a.calls.length,0);
+});
+
+test('batch measurement keeps every identity, lock, power, and window check around each frame',async()=>{
+  const g=phoneGames.find(g=>g.id==='tasty'),other=phoneGames.find(g=>g.id==='gossip');
+  const owner=focus.replace(game.pkg,g.pkg);
+  const valid=lock+power+owner;
+  const sample={...listingPage,capture:fixture(720,1280),studyWindow:valid};
+  const {adapter,calls}=setup(sample);
+  assert.deepEqual(await adapter.captureStudy(g),sample.capture);
+  assert.deepEqual(calls.map(r=>r.kind),['route','id','route','studyWindow','route','capture','route','id','route','studyWindow']);
+  const batch=calls.find(r=>r.kind==='studyWindow').args.at(-1);
+  assert.doesNotMatch(batch,/settings|start|input tap|input swipe|package|activity |\$\(/);
+  const old=setup({focus:focus.replace('com.cola.game',game.pkg),capture:sample.capture});
+  await old.adapter.capture(game);
+  assert.equal(old.calls.filter(r=>r.kind!=='route').length,9);
+  const filters=old.calls.filter(c=>['lock','power','focus'].includes(c.kind)).slice(0,3).map(r=>r.args.at(-1));
+  assert.equal(filters.length,3);
+  assert.equal(batch,filters.map(f=>f+' || exit 1').join('\n'));
+  assert.equal(old.adapter.captureStudy,undefined);
+  for(const bad of [valid+'\nPRIVATE',valid.replace('showing=false','showing=true'),
+    valid.replace('inputRestricted=false','inputRestricted=true'),valid.replace('60000 ms','59999 ms'),
+    valid.replace('Awake','Asleep'),valid.replace('mLastUserActivityTimeNoChangeLights','mLastUserActivityTime'),
+    valid.replace(g.pkg,other.pkg),valid.replace('GameActivity','PurchaseActivity'),valid.replace(' u0 ',' u1 '),
+    valid.replace('GameActivity','LoginActivity'),lock+owner,power+lock+owner]){
+    for(const phase of [1,2]){
+      const f=setup({...sample,studyWindow:n=>n===phase?bad:valid});
+      await assert.rejects(f.adapter.captureStudy(g),denied);
+      assert.equal(f.calls.filter(v=>v.kind==='capture').length,phase-1);
+    }
+  }
+  for(const bad of [valid.replace('ba33','ba32'),valid.replace('GameActivity','SecondActivity')]){
+    const f=setup({...sample,studyWindow:n=>n===2?bad:valid});
+    await assert.rejects(f.adapter.captureStudy(g),denied);
+  }
+  const foreign=setup({...sample,id:'1234567890abcdef'});
+  await assert.rejects(foreign.adapter.captureStudy(g),denied);
+  assert.deepEqual(foreign.calls.map(x=>x.kind),['route','id']);
+  for(const opts of [{capture:png},{remaining:()=>24000},{route:'wrong'},{active:()=>false}])
+    await assert.rejects(setup({...sample,...opts}).adapter.captureStudy(g),denied);
+  await assert.rejects(adapter.captureStudy(other),denied);
 });
