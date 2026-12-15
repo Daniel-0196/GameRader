@@ -31,7 +31,7 @@ function learn(f,lo,hi,sample) {
     }
   }
 }
-function digest(f,lo,hi,sample) {
+function digest(f,lo,hi,sample,sealed) {
   const data=Buffer.alloc(720*1280*3);
   let miss=0,peak=0;
   try {
@@ -45,7 +45,7 @@ function digest(f,lo,hi,sample) {
           const delta=Math.max(0,lo[off]-rgb[ch],rgb[ch]-hi[off]);
           miss+=Number(delta>0);
           peak=Math.max(peak,delta);
-          data[k++]=lo[off];
+          data[k++]=sealed?.[off]?rgb[ch]:lo[off];
         }
       } else {
         data[k++]=rgb[0];
@@ -98,13 +98,15 @@ export function nearPose(sample,observed,lo,hi,audit=[]) {
   return miss(4);
 }
 
-export function lockFrames(frames,slots,box,zones,coherent=false) {
+export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[]) {
   need(localized(zones) && Array.isArray(slots) && slots.length===zones.samples &&
     slots.length<=18 && frames.length===18 && slots.every((v,i)=>Number.isInteger(v) &&
     v>=0 && v<frames.length && (!i || v>slots[i-1])) && box.length===4 &&
     box.every(Number.isSafeInteger) && box[1]===box[3] && box[1]>300 &&
     Math.abs(box[0]-box[2])>=80 && Math.abs(box[0]-box[2])<=99);
   const lo=Buffer.alloc(capacity,255),hi=Buffer.alloc(capacity),observed=[];
+  need(Array.isArray(anchors) && anchors.length<=12 && (coherent || !anchors.length));
+  const sealed=anchors.length?Buffer.alloc(capacity):null;
   let retained=false;
   try {
     for(const png of frames) {
@@ -112,6 +114,17 @@ export function lockFrames(frames,slots,box,zones,coherent=false) {
       const sample=coherent?Buffer.alloc(capacity):null;
       if(sample)observed.push(sample);
       try{learn(f,lo,hi,sample);} finally {f.clear();}
+    }
+    // Re-evaluate stationary counters directly from the input PNGs.
+    // Keep them in the digest so no later pose can alter even one channel.
+    for(const rect of anchors) {
+      need(rect.length===4 && rect.every(Number.isSafeInteger));
+      const [x,y,w,h]=rect;
+      need(x>=80 && x+w===width && w>0 && y>=105 && h>0 && h<=35 && y+h<=height);
+      for(let r=y;r<y+h;r++)for(let i=(r*width+x)*3;i<(r+1)*width*3;i++) {
+        need(lo[i]===hi[i]);
+        sealed[i]=1;
+      }
     }
     let varying=0;
     for(let i=0;i<capacity;i+=3) {
@@ -127,13 +140,13 @@ export function lockFrames(frames,slots,box,zones,coherent=false) {
     for(const index of slots) {
       const f=decode(frames[index],{opaque:true});
       try {
-        const current=digest(f,lo,hi);
+        const current=digest(f,lo,hi,null,sealed);
         need(current.miss===0 && (!first || first===current.digest));
         first=current.digest;
       } finally {f.clear();}
     }
     const token=Object.freeze({});
-    locks.set(token,{lo,hi,observed,first,box:[...box],expires:performance.now()+37000,
+    locks.set(token,{lo,hi,observed,sealed,first,box:[...box],expires:performance.now()+37000,
       stats:{reads:0,stable:0,best:capacity,peak:255,audit:[0,0,0,0,0]}});
     retained=true;
     return {token,first,second:first};
@@ -148,7 +161,7 @@ export function accepts(token,png,expected,box) {
   const f=decode(png,{opaque:true});
   const sample=r.observed.length?Buffer.alloc(capacity):null;
   try {
-    const result=digest(f,r.lo,r.hi,sample);
+    const result=digest(f,r.lo,r.hi,sample,r.sealed);
     r.stats.reads++;
     if(result.digest!==expected)return false;
     r.stats.stable++;
@@ -162,7 +175,7 @@ export function accepts(token,png,expected,box) {
 export function clearLock(token) {
   const r=locks.get(token);
   if(!r)return;
-  r.lo.fill(0);r.hi.fill(0);
+  r.lo.fill(0);r.hi.fill(0);r.sealed?.fill(0);
   for (const s of r.observed)s.fill(0);
   locks.delete(token);
   return r.stats;

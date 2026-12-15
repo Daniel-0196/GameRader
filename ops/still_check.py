@@ -146,7 +146,7 @@ def decoration_survey(frames,read=readings):
     return {'total':min(len(hits),999),'hits':hits[:12],'withheld':withheld}
 
 
-def stable_text(frames,indices,movable,read=readings,reasons=None):
+def stable_text(frames,indices,movable,read=readings,reasons=None,anchors=None):
     # Borders of a dark illustration can form spurious tokens in block mode.
     # Protect all purchase/choice strings and multi-digit readings, a confident
     # digit, repeated overlapping digits, and stable text. Never output words.
@@ -159,6 +159,17 @@ def stable_text(frames,indices,movable,read=readings,reasons=None):
             for mode,kind,conf,x,y,w,h,word in read(frames[k],extra,True):
                 overlap=int(movable[y:y+h,x:x+w].sum())
                 hit=[mode,kind,conf,x,y,w,h,overlap]
+                # Enlarging the crop can include a static counter outside
+                # the animation. Only an isolated one- or two-digit read at
+                # this edge can be protected, and only if its entire overlap
+                # is unchanged in all frames. Price marks are always kind 1.
+                if (anchors is not None and kind in (2,3) and not overlap and
+                        x>=80 and x+w==120 and y>=105 and h<=35 and
+                        re.fullmatch(r'[0-9]{1,2}',word)):
+                    box=[x,y,w,h]
+                    if box not in anchors:
+                        anchors.append(box)
+                    continue
                 if kind in (1,2) or (kind==3 and conf>=65):
                     explain(kind,hit)
                     if reasons is None:
@@ -212,7 +223,7 @@ def diagnose(stream):
             f.fill(0)
 
 
-def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False):
+def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False, report=None):
     stack = np.stack([f[90:240,88:208] for f in frames])
     hi,lo=stack.max(axis=0),stack.min(axis=0)
     delta=(hi-lo).max(axis=2)
@@ -225,7 +236,14 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
     if not 3<=len(sharp)<=N or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
         return False, tests
     if consensus:
-        tests[4]=int(stable_text(frames,[sharp[0],sharp[len(sharp)//2],sharp[-1]],moving))
+        reasons,anchors=[],[]
+        tests[4]=int(stable_text(frames,[sharp[0],sharp[len(sharp)//2],sharp[-1]],moving,
+                                  reasons=reasons,anchors=anchors if report is not None else None))
+        if report is not None:
+            if reasons:
+                report['occlusion']={'stage':'measured','signals':reasons[:12]}
+            if anchors:
+                report['anchors']=anchors
     for k in (sharp[0],sharp[-1]):
         f=frames[k]
         if not consensus:
@@ -335,8 +353,10 @@ def analyze(stream, pulse=False, survey=False, consensus=False):
                 return {'stage':'guard'}
         video = stream.read(4*1024**2+1)
         require(len(video)<=4*1024**2)
+        report={}
         result=clear_match(frames,video,hashes,pulse=pulse,
-            verify=lambda batch,sharp:pulse_test(batch,sharp,consensus=consensus))
+            verify=lambda batch,sharp:pulse_test(batch,sharp,consensus=consensus,report=report))
+        result.update(report)
         if survey:
             result['probe']=decoration_survey(frames)
         if result['stage']=='ready':

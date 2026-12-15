@@ -41,6 +41,8 @@ function clean(data) {
   if(data.calibrated===true)out.calibrated=true;
   if(data.probed===true)out.probed=true;
   if(data.consensus===true)out.consensus=true;
+  if(data.rechecked===true)out.rechecked=true;
+  if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
     const {total,hits,withheld}=data.probe;
@@ -164,7 +166,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
       pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
       pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
       checked(frames[i],left,diagnose));
-    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus));
+    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus,data.anchors));
   } else {
     need(identical>=2 && near.every(n=>!n) && frames[i].equals(frames[j]));
     first=hash(frames[i]);second=hash(frames[j]);
@@ -190,7 +192,19 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   const consensus=live || old?.traceAt===trace?.at && old?.probed && old?.calibrated && !!old.probe &&
     !old.consensus && ['grid','decoration','motion','animation','pair'].includes(old.stage) &&
     Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=!live && (spatial||pulse||probe||consensus)?null:old;
+  // One independent sample may resolve a fixed edge counter. Nothing
+  // previously matched, submitted, or flagged as a payment can enter here.
+  const signals=old?.occlusion?.signals;
+  const recheck=live && old?.traceAt===trace?.at && old?.stage==='decoration' &&
+    old.consensus && !old.rechecked && !old.readback && old.occlusion?.stage==='measured' &&
+    old.pulse?.[4]===1 && old.pulse[5]===0 && localized(old.zones) &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    signals?.length>0 && signals.length<12 &&
+    signals.every(([why,,kind,,x,y,w,h,n])=>[2,3,6].includes(why) && [2,3].includes(kind) &&
+      x>=72 && x+w===120 && y>=105 && h<=35 && n<w*h*.1) &&
+    signals.some(r=>r[8]===0) && Date.parse(old.at)>=Date.parse(trace.at) &&
+    Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
+  const previous=recheck || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
@@ -223,6 +237,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     clip.fill(0);
     const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
     const safe=clean(data);
+    if(recheck)safe.rechecked=true;
+    if(data.anchors?.length)safe.protectedCounters=data.anchors.length;
     if(probe)safe.probed=true;
     if(consensus)safe.consensus=true;
     if(pulse||probe||consensus)safe.calibrated=true;
@@ -239,7 +255,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

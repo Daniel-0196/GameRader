@@ -9,14 +9,15 @@ function chunk(type,bytes) {
   b.writeUInt32BE(crc32(b.subarray(4,-4)),b.length-4);
   return b;
 }
-function png(level,change) {
+function png(level,change,fixed=false) {
   const header=Buffer.alloc(13);
   header.writeUInt32BE(720);header.writeUInt32BE(1280,4);
   header[8]=8;header[9]=6;
   const stride=720*4+1,raw=Buffer.alloc(stride*1280);
   for(let y=0;y<1280;y++)for(let x=0;x<720;x++) {
     const p=y*stride+4*x+1;
-    const moving=x>=91 && x<204 && y>=92 && y<237 && ((x+y)%3!==0);
+    const moving=x>=91 && x<204 && y>=92 && y<237 && ((x+y)%3!==0) &&
+      !(fixed && x>=191 && y>=212 && y<232);
     raw[p]=moving?level:96;
     raw[p+1]=moving?level+2:138;
     raw[p+2]=52;raw[p+3]=255;
@@ -87,4 +88,19 @@ test('compare one actual dim pose, never a new button or a collage of different 
   assert.equal(nearPose(sample,observed,lo,hi),true);
   sample[1900]=68;
   assert.equal(nearPose(sample,observed,lo,hi),false);
+});
+
+test('reading a static marginal counter requires equality over the full batch and on device readback',()=>{
+  const pictures=[png(32,null,true),png(52,null,true),png(62,null,true),...Array(15).fill(png(48,null,true))];
+  const b=[91,92,113,145,10400];
+  const z={...zones,parts:[[...b,34]],bounds:Array(5).fill(b),regions:[10400,0,0,0,0,0]};
+  const options=[[103,122,17,20]];
+  const lock=()=>lockFrames(pictures,[0,1,2],box,z,true,options);
+  const {first,token}=lock();
+  assert.ok(accepts(token,pictures[0],first,box));
+  assert.equal(accepts(token,png(32,[193,216,0,95],true),first,box),false);
+  assert.equal(clearLock(token).stable,1);
+  assert.throws(()=>lockFrames(pictures,[0,1,2],box,z,true,[[102,122,17,20]]));
+  pictures[17]=png(48,[193,216,0,95],true);
+  assert.throws(lock);
 });

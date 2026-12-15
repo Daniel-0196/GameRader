@@ -383,3 +383,22 @@ test('line counts may vary, but both fits and every coordinate remain mandatory'
   const batchResult=await gate({analyze:()=>({...data,grid:[46,338,894,8,5]})});
   assert.ok(batchResult.proof);
 });
+
+for(const risk of [false,true])test('resample a stationary edge only once, purchase evidence blocks '+risk,async t=>{
+  const {gate,data}=batch(t);
+  const b=[91,92,113,145,10400];
+  const zones={samples:3,regions:[10400,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[3,11,3,70,103,122,17,20,0],[2,26,2,60,77,113,43,29,69]];
+  if(risk)signals.push([1,26,1,1,103,110,17,20,0]);
+  const work=()=>gate({live:true,analyze:()=>({...data,zones,identical:1,pulse:[3,10400,46,64,1,0],
+    stage:'decoration',occlusion:{stage:'measured',signals}})});
+  assert.equal((await work()).proof,undefined);
+  const next=await work();
+  if(risk)assert.equal(next,undefined);
+  else {
+    assert.equal(next.view.rechecked,true);
+    assert.equal(next.proof,undefined);
+    assert.ok(stillStatus().rechecked);
+  }
+  assert.equal(await work(),undefined);
+});

@@ -247,6 +247,21 @@ class ClearBatch(unittest.TestCase):
         self.assertFalse(test([[weak],[],[local]]))
         self.assertTrue(test([[[6,1,10,42,9,25,12,'sale']]],np.zeros_like(motion)))
 
+    def test_only_fixed_numeric_edge_counters_can_be_locked(self):
+        moving=np.zeros((150,120),dtype=bool)
+        def check(hit):
+            anchors=[]
+            v=still.stable_text([None],[0],moving,lambda *_:[hit],anchors=anchors)
+            return v,anchors
+        number=[11,3,71,103,122,17,20,'5']
+        self.assertEqual(check(number),(False,[[103,122,17,20]]))
+        for hit in ([11,1,3,103,122,17,20,'$5'],[26,2,78,92,120,28,24,'123'],
+                    [6,3,84,103,122,17,20,'5s'],[6,3,71,100,122,17,20,'5'],
+                    [6,2,5,90,83,30,20,'13'],[6,2,85,98,124,22,20,'1:03']):
+            self.assertEqual(check(hit),(True,[]))
+        moving[128,107]=True
+        self.assertEqual(check(number),(True,[]))
+
     def test_grid_consensus_must_cover_both_temporal_ends(self):
         frames=[scene()]*18
         wrong=[45,378,900,7,5]
