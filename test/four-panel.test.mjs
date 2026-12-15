@@ -81,3 +81,34 @@ test('reports only linked measurements and balances from the trusted projection'
   assert.doesNotMatch(next,/背景读数待核|预算余额|向右|PRIVATE/);
   assert.match(next,/上一轮的测量未计入本轮/);
 });
+
+import {deflateSync} from 'node:zlib';
+test('piped status shows just the linked private board with clear credit, no decorative graphics or tracking',t=>{
+  const base=mkdtempSync(join(tmpdir(),'gr-picture-'));
+  t.after(()=>rmSync(base,{force:true,recursive:true}));
+  const s=join(base,'store.json'),h=join(base,'four.html'),m=join(base,'photos.json');
+  writeFileSync(s,'[]');
+  writeFileSync(m,JSON.stringify({tasty:[{index:0,b64:'<script>PRIVATE',src:'https://PRIVATE.com'}]}));
+  const at='2026-12-15T09:01:09.010Z',game='tasty';
+  const snapshot={device:{apps:[{game,playInstalled:true,version:'70.0.0'}]},
+    pilot:{model:'SmolLM2-135M-Instruct-Q8_0',enabled:true,mode:'autonomous',games:[]},
+    advisor:{stage:'ready',last:{game,scene:'board',at},review:{game,stage:'success',at}},
+    privateBoard:{game,at,sub:deflateSync(Buffer.alloc((1+432*3)*456,1)).toString('base64')}};
+  function render(){
+    const r=spawnSync(process.execPath,[fileURLToPath(new URL('../ops/four-panel.mjs',import.meta.url)),'-',s,h,m],
+      {input:JSON.stringify(snapshot),encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    assert.doesNotMatch(r.stdout,/privateBoard|base64|PRIVATE/);
+    return readFileSync(h,'utf8');
+  }
+  const first=render();
+  assert.match(first,/云手机实拍 · 17:01 · 已脱敏/);
+  assert.match(first,/src="data:image\/png;base64,/);
+  assert.match(first,/img-src data:/);
+  assert.doesNotMatch(first,/<svg|<meter|<script|PRIVATE|<img[^>]+src="http|↗/);
+  assert.equal((first.match(/<article id=/g)||[]).length,4);
+  assert.ok(first.indexOf('云手机实拍')<first.indexOf('查看运行记录'));
+  snapshot.advisor.last.at='2026-12-15T09:06:01.010Z';
+  const next=render();
+  assert.doesNotMatch(next,/云手机实拍|data:image|<img/);
+});

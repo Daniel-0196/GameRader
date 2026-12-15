@@ -61,12 +61,18 @@
 
 ## 查看结果
 
-用项目受限 SSH 的 `status` 输出作为第一份 JSON。下列命令只需 Node.js 24。第一条读取四款公开商店页面，第二条用已有文件离线生成面板。面板不会自动刷新，也不会发送到群里。
+使用 Node.js 24 和已配置的受限 SSH。先取得四款游戏的公开活动、Logo 和玩法截图，再把手机状态直接传给本地离线渲染器。将示例输出目录换成自己的私有目录。不要在仓库下保存面板或临时数据。
 
 ```sh
-node ops/four-store.mjs > store.json
-node ops/four-panel.mjs phone.json store.json /absolute/private/four.html
+umask 077
+node ops/four-store.mjs > /absolute/private/store.json
+node ops/four-media.mjs > /absolute/private/media.json
+ssh -T -F ~/.ssh/gamerader-hk/config gamerader-hk status | node ops/four-panel.mjs - /absolute/private/store.json /absolute/private/four.html /absolute/private/media.json
 ```
+
+图片优先使用本轮云手机的脱敏棋盘局部。没有符合条件的截图时，展示标明来源的 Google Play 官方截图。点击图片可放大对照。官方截图与 Logo 固定来自 [绯闻港口](https://play.google.com/store/apps/details?id=com.mergegames.gossipharbor&hl=en&gl=US)、[Tasty Travels](https://play.google.com/store/apps/details?id=com.fatmerge.global&hl=en&gl=US)、[Travel Town](https://play.google.com/store/apps/details?id=io.randomco.travel&hl=en&gl=US) 和 [Foodstars](https://play.google.com/store/apps/details?id=com.merge.game.foodstars&hl=en&gl=US) 的美国商店页，下载和展示时都校验 SHA-256。素材缺失或校验失败时保留文字和链接。渲染器也兼容本机的状态 JSON 路径，最后一个公开素材参数可选。打开页面不会联网或推送消息。
+
+只有已授权设备的观察服务可以留下最近一张局部。使用与分类相同的脱敏像素，裁去顶部和底部，并遮掉两次文字检测覆盖的区域。只在本地检查通过、模型回执为棋盘时原子替换服务私有目录下的 `latest-masked-board.v1`，权限为 0600。原始帧、登录、协议和支付页面不留图。文字检测可能漏检，须把脱敏图和页面视作私有资料。通过受限 SSH 管道读取的 `status` 可能包含 `privateBoard`，只在对应游戏、版本、分类时间和成功回执均匹配时显示。不要把原始状态输出到日志、工单、群或仓库。日报、队列、GameLab 复测和模型输入不会加入这个局部。
 
 `device.apps` 给出安装来源核实结果，`focus.state` 保留普通安装及观察流程的最后阶段，`coverage` 统计普通观察的前台检查、取得画面和两帧提示一致次数。自主运行只看 `pilot`。使用 [play-cli 复核流程](play.md) 处理观察队列，不能将其他项目中的进度计算成云手机进度。
 
@@ -92,7 +98,7 @@ node ops/four-panel.mjs phone.json store.json /absolute/private/four.html
 
 1. 服务器从六张无损截图中查找七列棋盘、唯一相邻物品对和说明气泡。三种局部文字读法必须一致，屏幕其他部分另行检测敏感信息。
 2. 再取六张图和一段五秒视频。用多个独立的指示手势判断方向。只有匹配同一对格子的重复动作才可继续。
-3. 在独立的第二段视频和十八张截图中再次核对。图案相似度和模型分类均不足以代替这一步。录像和截图留在服务内存，服务器状态只含固定枚举和有限数字。
+3. 在独立的第二段视频和十八张截图中再次核对。图案相似度和模型分类均不足以代替这一步。这批录像和截图留在服务内存，这一步的状态只含固定枚举和有限数字。
 4. 对静止画面，核对相同的 PNG 摘要。对特定版本的暗色背景动画，检查变化范围、文字、按钮和整块图案与实测帧的差异。区域外的所有可见像素必须完全一致。执行前重新检查前台、空闲、时限和画面。最多等待十二次取帧，发送动作前只预留一次。
 5. 设备收到手势后，下轮独立检查原来的两个格子。只有多帧显示源格接近空白、目标出现稳定的新图案，才标记 `source-clear-target-changed`。这项观察无法独立确定产物等级或资源差值。未能判断时该游戏只保留观察，其他游戏继续轮转。
 
