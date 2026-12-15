@@ -98,7 +98,7 @@ export function nearPose(sample,observed,lo,hi,audit=[]) {
   return miss(4);
 }
 
-export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[]) {
+export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[],spotlight=false) {
   need(localized(zones) && Array.isArray(slots) && slots.length===zones.samples &&
     slots.length<=18 && frames.length===18 && slots.every((v,i)=>Number.isInteger(v) &&
     v>=0 && v<frames.length && (!i || v>slots[i-1])) && box.length===4 &&
@@ -106,6 +106,7 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[]) {
     Math.abs(box[0]-box[2])>=80 && Math.abs(box[0]-box[2])<=99);
   const lo=Buffer.alloc(capacity,255),hi=Buffer.alloc(capacity),observed=[];
   need(Array.isArray(anchors) && anchors.length<=12 && (coherent || !anchors.length));
+  need(!spotlight || (coherent && anchors.length>0 && slots.length>=4));
   const sealed=anchors.length?Buffer.alloc(capacity):null;
   let retained=false;
   try {
@@ -130,6 +131,9 @@ export function lockFrames(frames,slots,box,zones,coherent=false,anchors=[]) {
     for(let i=0;i<capacity;i+=3) {
       const diff=Math.max(hi[i]-lo[i],hi[i+1]-lo[i+1],hi[i+2]-lo[i+2]);
       need(diff<=64);
+      // When a clipped numeral is protected by the tutorial aperture,
+      // seal every static pixel in the surrounding HUD, not only the glyph.
+      if(spotlight && !diff)sealed.fill(1,i,i+3);
       if(diff) {
         varying++;
         need(Math.max(hi[i],hi[i+1],hi[i+2])<=(coherent?66:154));

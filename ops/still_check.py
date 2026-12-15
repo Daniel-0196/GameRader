@@ -350,6 +350,100 @@ def diagnose(stream):
             f.fill(0)
 
 
+def spotlight(frames, sharp, grid, a, b):
+    """Verify a single tutorial aperture independently of text or hand position.
+
+    Measure rings around the actual two detected cell centres. A bright panel,
+    a second bright control, or a shifted highlight fails. No absolute target
+    location is accepted from configuration or from a model.
+    """
+    pitch=grid[2]/10
+    if not (len(frames)==N and len(set(sharp))>=4 and 80<=pitch<=99 and
+            abs(a[1]-b[1])<=2 and abs(b[0]-a[0]-pitch)<3 and min(a[1],b[1])>450):
+        return
+    x,y=(a[0]+b[0])/2,(a[1]+b[1])/2
+    if not (x>1.6*pitch and x+1.6*pitch<720 and y-1.6*pitch>300 and y+1.6*pitch<1040):
+        return
+    angle=np.arange(96)*np.pi/48
+    def ring(r):
+        return np.rint(y+pitch*r*np.sin(angle)).astype(int),np.rint(x+pitch*r*np.cos(angle)).astype(int)
+    inner,outer=ring(1.18),ring(1.43)
+    rows,cols=np.ogrid[0:1280,0:720]
+    arena=(rows>=grid[1]) & (rows<round(y+1.5*pitch)) & ((rows-y)**2+(cols-x)**2>(1.54*pitch)**2)
+    good=96
+    peak=0
+    for k in sharp:
+        f=frames[k]
+        light=f[inner].max(axis=1)
+        dark=f[outer].max(axis=1)
+        contrast=(light>=135) & (dark<=72)
+        if min(int(section.sum()) for section in np.split(contrast,4))<15:
+            return
+        good=min(good,int(contrast.sum()))
+        peak=max(peak,int(f[arena].max()))
+    if good>=76 and peak<=72:
+        return [good,peak]
+
+
+def protected_background(frames,sharp,moving,reasons,original,anchors,read=readings):
+    """Treat clipped, stationary background glyphs as immutable pixels.
+
+    This applies only to an unambiguous, isolated tutorial spotlight. It cannot
+    overrule a payment, account, energy, moving numeral, action or text flag.
+    A cropped OCR result is not used to infer a count or calculate a cost.
+    """
+    if (len(frames)!=N or len(set(sharp))<4 or not 2<=len(reasons)<=10 or
+            not original or any(f.shape!=(1280,720,3) for f in frames)):
+        return 1
+    rects=[]
+    for why,mode,kind,confidence,x,y,w,h,changed in reasons:
+        if not (why==3 and kind==3 and mode in (6,11,26,31) and 40<=confidence<=100 and
+                80<=x and x+w==120 and 105<=y and y+h<=150 and 0<h<=35 and not changed):
+            return 2
+        rect=[x,y,w,h]
+        if rect not in rects:
+            rects.append(rect)
+    # Check the actual written token and its uncut surroundings for
+    # actionable words or signs, amounts and times. No text is persisted.
+    risk=re.compile(r'[$€£¥₹₩%:@+=\-]|[0-9][.,][0-9]|buy|pay|price|cost|sell|watch|coin|diamond|gem|claim|refill|energy|stamina|shop|bonus|agree|accept|sign|confirm|login|reward|offer|purchase|free|spend|collect|subscription|\bads?\b')
+    def text_risk(hit):
+        _,kind,_,x,y,w,h,word=hit
+        if kind==1 or risk.search(word.lower()):
+            return True
+        if kind not in (2,3):
+            return False
+        return not (kind==3 and x>=80 and x+w==120 and y>=105 and h<=35 and
+            y+h<=150 and not moving[y:y+h,x:x+w].any() and len(word)<=7 and
+            len(re.findall('[0-9]',word))<=2 and not re.search('[a-z]{3,}',word.lower()))
+    if any(text_risk(hit) for _,hit in original):
+        return 3
+    for x,y,w,h in rects:
+        patch=frames[0][90+y:90+y+h,88+x:88+x+w]
+        if (moving[y:y+h,x:x+w].any() or int(patch.max())>68 or
+                any(not np.array_equal(patch,f[90+y:90+y+h,88+x:88+x+w]) for f in frames[1:])):
+            return 4
+    f=frames[sharp[-1]]
+    grid=hand.geometry(f)
+    found=hand.locate([f],grid) if grid else []
+    if len(found)!=1:
+        return 5
+    first,second,a,b,_=found[0]
+    if first[0]!=second[0] or first[1]+1!=second[1]:
+        return 5
+    ring=spotlight(frames,sharp,grid,a,b)
+    if not ring:
+        return 6
+    for i in (sharp[0],sharp[-1]):
+        for hit in read(frames[i],False,True,margin=60,scale=2):
+            if text_risk(hit):
+                return 7
+    extra=[r for r in rects if r not in anchors]
+    if len(anchors)+len(extra)>12:
+        return 8
+    anchors.extend(extra)
+    return [*first,*second,*ring]
+
+
 def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, consensus=False, report=None):
     stack = np.stack([f[90:240,88:208] for f in frames])
     hi,lo=stack.max(axis=0),stack.min(axis=0)
@@ -375,6 +469,13 @@ def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons, conse
         if report is not None:
             if tests[4] and reasons and ink<=66 and len(sharp)>=4:
                 code=contextual_counter(frames,indices,moving,reasons,original,anchors)
+                if code==3:
+                    evidence=protected_background(frames,sharp,moving,reasons,original,anchors)
+                    if isinstance(evidence,list):
+                        report['spotlight']=evidence
+                        code=0
+                    else:
+                        report['edgeHold']=evidence
                 report['contextCode']=code
                 if code==0:
                     tests[4]=0

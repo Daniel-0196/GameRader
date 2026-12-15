@@ -47,6 +47,8 @@ function clean(data) {
   if(data.faint===true)out.faint=true;
   if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
+  if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
+  if(data.spotlight!==undefined)out.spotlight=numbers(data.spotlight,[6,7,6,7,96,72]);
   if(data.contextCode!==undefined)out.contextCode=numbers([data.contextCode],[7])[0];
   if(data.visibility && data.stage==='decoration')out.visibility=visibilityResult(data.visibility);
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
@@ -156,6 +158,12 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
       data.anchors?.length>0 && pulse[3]<=66 && zones?.samples>=4)) && score.length===clear &&
     score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && sameLattice(trace.grid,grid) && same(trace.pair,pair) &&
     same(rect,study.detail.bubble) && motion.direction===trace.motion.direction);
+  if(data.spotlight!==undefined){
+    const spot=numbers(data.spotlight,[6,7,6,7,96,72]);
+    need(live && consensus && data.contextCode===0 && data.edgeHold===undefined &&
+      !data.occlusion && same(spot.slice(0,4),pair) && spot[4]>=76 && spot[5]>0 &&
+      motion.votes.length>=2 && zones?.samples>=4 && pulse?.[3]<=66 && data.anchors?.length>0);
+  }
   const expected=directed(grid,pair,motion);
   need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
   const [i,j]=numbers(data.indices,[count-1,count-1]);
@@ -173,7 +181,7 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
       pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
       pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
       checked(frames[i],left,diagnose));
-    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus,data.anchors));
+    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones,consensus,data.anchors,!!data.spotlight));
   } else {
     need(identical>=2 && near.every(n=>!n) && frames[i].equals(frames[j]));
     first=hash(frames[i]);second=hash(frames[j]);
@@ -234,7 +242,20 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) && old.motion?.direction===trace.motion?.direction &&
     !!directed(old.grid,old.pair,old.motion) && Date.parse(old.at)>=Date.parse(trace.at) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=recheck || edge || (!live && (spatial||pulse||probe||consensus))?null:old;
+  // A previous detector could not inspect a clipped static numeral in
+  // context. Permit one fresh, independent batch with the new aperture test.
+  // No old row can be used to issue a proof. Do not re-enter after input.
+  const aperture=live && old?.traceAt===trace?.at && old.stage==='decoration' &&
+    old.consensus && old.rechecked && !old.readback && !old.spotlight && !old.edgeHold &&
+    old.contextCode===3 && priorBatches===2 && localized(old.zones) &&
+    old.pulse?.[3]<=66 && old.pulse[4]===1 && old.pulse[5]===0 &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
+    signals?.length>=2 && signals.length<=10 &&
+    signals.every(([reason,,kind,,x,y,w,h,n])=>reason===3 && kind===3 && !n &&
+      x>=80 && x+w===120 && y>=105 && h<=35 && y+h<=150) &&
+    Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
+  const previous=recheck || edge || aperture || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
@@ -268,7 +289,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
     const safe=clean(data);
     if(live)safe.batches=priorBatches+1;
-    if(recheck || (edge && old.rechecked))safe.rechecked=true;
+    if(recheck || aperture || (edge && old.rechecked))safe.rechecked=true;
     if(edge || (recheck && old.resolvedEdges))safe.resolvedEdges=true;
     if(data.anchors?.length)safe.protectedCounters=data.anchors.length;
     if(probe)safe.probed=true;

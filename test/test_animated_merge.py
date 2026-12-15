@@ -379,3 +379,52 @@ class ClearBatch(unittest.TestCase):
         self.assertEqual(len(hits),2)
         self.assertEqual(hits[0],[11,1,30,99,16,21,14])
         self.assertEqual(hits[1][0],6)
+
+class TutorialSpotlight(unittest.TestCase):
+    def setUp(self):
+        frame=np.full((1280,720,3),42,np.uint8)
+        cv.circle(frame,(315,743),118,(183,203,196),-1)
+        self.frames=[frame.copy() for _ in range(18)]
+        self.sharp=[0,4,10,17]
+        self.moving=np.zeros((150,120),bool)
+        self.reasons=[[3,11,3,70,103,122,17,20,0],[3,31,3,96,109,122,11,20,0]]
+        self.hits=[(0,[11,3,70,103,122,17,20,'(4)']),(17,[31,3,96,109,122,11,20,'4)'])]
+    def proof(self,wide=(),pair=None):
+        anchors=[]
+        pair=[((5,3),(5,4),A,B,[])] if pair is None else pair
+        with patch.object(m,'geometry',return_value=GRID),patch.object(m,'locate',return_value=pair):
+            result=still.protected_background(self.frames,self.sharp,self.moving,self.reasons,self.hits,anchors,
+                read=lambda *args,**kw:wide)
+        return result,anchors
+
+    def test_highlight_requires_unique_pair_dim_surround_and_static_clipped_glyphs(self):
+        self.assertEqual(self.proof(),([5,3,5,4,96,42],[[103,122,17,20],[109,122,11,20]]))
+        self.assertEqual(self.proof(pair=[]),(5,[]))
+        self.frames[10][500,620]=200
+        self.assertEqual(self.proof(),(6,[]))
+        self.frames[10][500,620]=42
+        self.frames[8][225,200]=41
+        self.assertEqual(self.proof(),(4,[]))
+        self.frames[8][225,200]=42
+        self.moving[125,110]=True
+        self.assertEqual(self.proof(),(3,[]))
+
+    def test_no_partial_or_displaced_circle(self):
+        for x,radius in [(315,94),(316,149),(380,120)]:
+            f=np.full_like(self.frames[0],42)
+            cv.circle(f,(x,743),radius,(177,199,249),-1)
+            self.assertIsNone(still.spotlight([f]*18,self.sharp,GRID,A,B))
+        self.assertIsNone(still.spotlight(self.frames,self.sharp[:3],GRID,A,B))
+
+    def test_sensitive_or_moving_text_is_always_final(self):
+        for label in ['buy','coin4','shop','pay','sale','4:12','+4','-4','4.5','$4','4%','refill','login','energy','free']:
+            risk=[11,3,90,103,122,17,20,label]
+            self.assertEqual(self.proof(wide=[risk]),(7,[]))
+            self.hits.append((4,risk))
+            self.assertEqual(self.proof(),(3,[]))
+            self.hits.pop()
+        for j,v in [(0,7),(2,1),(4,88),(7,38),(8,2)]:
+            orig=self.reasons[1][j]
+            self.reasons[1][j]=v
+            self.assertEqual(self.proof(),(2,[]))
+            self.reasons[1][j]=orig

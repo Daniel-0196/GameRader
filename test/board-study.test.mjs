@@ -458,3 +458,24 @@ test('visibility assessment after a held study neither promotes a gesture nor ex
   assert.ok(!video.some(Boolean) && !still.some(Boolean) && images.every(x=>!x.some(Boolean)));
   assert.doesNotMatch(JSON.stringify(next.view),/PRIVATE|detail/);
 });
+
+for(const risk of [false,true])test('one new aperture check only after repeated clipped static edge evidence '+risk,async t=>{
+  const {gate,data,trace}=batch(t);
+  const b=[91,92,113,145,10400];
+  const zones={samples:3,regions:[10400,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[3,11,3,70,103,122,17,20,0],[3,31,3,96,109,122,11,20,0]];
+  const prior={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    rechecked:true,batches:2,contextCode:3,zones,pulse:[3,10400,46,64,1,0]};
+  if(risk)signals[1][8]=1;
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  const work=()=>gate({live:true,analyze:()=>({...prior,edgeHold:5})});
+  const next=await work();
+  if(risk)assert.equal(next,undefined);
+  else {
+    assert.equal(next.view.batches,3);
+    assert.equal(next.view.edgeHold,5);
+    assert.equal(next.proof,undefined);
+  }
+  assert.equal(await work(),undefined);
+});

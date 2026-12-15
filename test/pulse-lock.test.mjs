@@ -104,3 +104,17 @@ test('reading a static marginal counter requires equality over the full batch an
   pictures[17]=png(48,[193,216,0,95],true);
   assert.throws(lock);
 });
+
+test('aperture proof seals every unchanged component of the dim area and requires four distinct captures',()=>{
+  const data=[png(32,null,true),png(52,null,true),png(62,null,true),...Array(15).fill(png(48,null,true))];
+  const b=[91,92,113,145,10400];
+  const z={...zones,samples:4,parts:[[...b,34]],bounds:Array(5).fill(b),regions:[10400,0,0,0,0,0]};
+  const anchor=[[103,122,17,20]];
+  const {token,first}=lockFrames(data,[0,1,2,3],box,z,true,anchor,true);
+  assert.ok(accepts(token,data[0],first,box));
+  assert.equal(accepts(token,png(32,[193,216,0,95],true),first,box),false);
+  assert.equal(accepts(token,png(32,[109,101,0,95],true),first,box),false);
+  assert.equal(clearLock(token).stable,1);
+  assert.throws(()=>lockFrames(data,[0,1,2,3],box,z,true,[],true));
+  assert.throws(()=>lockFrames(data,[0,1,2],box,{...z,samples:3},true,anchor,true));
+});
