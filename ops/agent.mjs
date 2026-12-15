@@ -1,6 +1,6 @@
 // Default: foreground only. The sealed pilot can act only in the scheduled
 // observer after checking the selected device and the per-title reservations.
-import {DatabaseSync} from 'node:sqlite';
+import {closeSync,openSync,fstatSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
@@ -292,21 +292,23 @@ function inspectEntry(input) {
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
 
-// SQLite holds the write reservation on our file descriptor. A process exit,
-// including SIGKILL, releases it without a stale-lock cleanup race.
+// The worker inherits its private cwd under a non-traversable systemd parent.
+// Open relative to that directory. flock attaches to the shared open file
+// description, so the parent's descriptor retains it after the helper exits.
 export function observerLock() {
   access();
-  const path=directory+'/observer-lock.sqlite';
-  let db;
+  let fd;
   try {
-    if (!stat(path)) writeFileSync(path,'',{flag:'wx',mode:0o600});
-    const st=stat(path);
+    fd=openSync(directory+'/observer.flock',constants.O_NOFOLLOW|constants.O_RDWR|
+      constants.O_CREAT|constants.O_NONBLOCK,0o600);
+    const st=fstatSync(fd);
     need(st?.isFile() && st.uid===process.getuid() && st.nlink===1 && !(st.mode&0o077));
-    db=new DatabaseSync(path);
-    db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
-    return ()=>db.close();
+    execFileSync('/usr/bin/python3',['-I','-S','-B','-c',
+      'import fcntl; fcntl.flock(3,fcntl.LOCK_EX|fcntl.LOCK_NB)'],{
+      stdio:['ignore','ignore','ignore',fd],timeout:3000,env:{PATH:'/usr/bin:/bin'}});
+    return ()=>closeSync(fd);
   } catch {
-    db?.close();
+    if (fd!==undefined) closeSync(fd);
     return null;
   }
 }

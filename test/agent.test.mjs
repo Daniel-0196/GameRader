@@ -784,3 +784,20 @@ test('a missing post-action frame cannot be reported as a newly observed story',
   await assertOtherTitlesRotate(timer);
   assert.deepEqual(timer.inputs,['gossip']);
 });
+
+test('observer locking stays relative to a private inherited working directory',t=>{
+  folder(t);enroll(cfg);
+  const cwd=process.cwd;
+  process.cwd=()=>{throw Error('no absolute paths');};
+  try {
+    const release=observerLock();
+    assert.equal(typeof release,'function');
+    assert.equal(observerLock(),null);
+    release();
+  } finally {process.cwd=cwd;}
+});
+test('observer locking refuses a symlink',t=>{
+  folder(t);enroll(cfg);
+  symlinkSync('device.conf','observer/observer.flock');
+  assert.equal(observerLock(),null);
+});
