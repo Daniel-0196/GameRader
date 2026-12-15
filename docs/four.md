@@ -61,16 +61,17 @@
 
 ## 查看结果
 
-使用 Node.js 24 和已配置的受限 SSH。先取得四款游戏的公开活动、Logo 和玩法截图，再把手机状态直接传给本地离线渲染器。将示例输出目录换成自己的私有目录。不要在仓库下保存面板或临时数据。
+看板只展示云手机回执和实机截图。公开活动保留独立的数据源。没有实拍时仅显示原因，不会使用商店截图、宣传图或生成图片。
+
+使用 Node.js 24 和项目受限 SSH。将输出目录换成自己的私有目录，避免把状态保存到仓库。
 
 ```sh
 umask 077
-node ops/four-store.mjs > /absolute/private/store.json
-node ops/four-media.mjs > /absolute/private/media.json
-ssh -T -F ~/.ssh/gamerader-hk/config gamerader-hk status | node ops/four-panel.mjs - /absolute/private/store.json /absolute/private/four.html /absolute/private/media.json
+node ops/four-media.mjs > /absolute/private/logos.json
+ssh -T -F ~/.ssh/gamerader-hk/config gamerader-hk status | node ops/four-panel.mjs - /absolute/private/four.html /absolute/private/logos.json
 ```
 
-图片优先使用本轮云手机的脱敏棋盘局部。没有符合条件的截图时，展示标明来源的 Google Play 官方截图。点击图片可放大对照。官方截图与 Logo 固定来自 [绯闻港口](https://play.google.com/store/apps/details?id=com.mergegames.gossipharbor&hl=en&gl=US)、[Tasty Travels](https://play.google.com/store/apps/details?id=com.fatmerge.global&hl=en&gl=US)、[Travel Town](https://play.google.com/store/apps/details?id=io.randomco.travel&hl=en&gl=US) 和 [Foodstars](https://play.google.com/store/apps/details?id=com.merge.game.foodstars&hl=en&gl=US) 的美国商店页，下载和展示时都校验 SHA-256。素材缺失或校验失败时保留文字和链接。渲染器也兼容本机的状态 JSON 路径，最后一个公开素材参数可选。打开页面不会联网或推送消息。
+输入为状态管道或本地状态文件，最后的 Logo 文件可选。旧命令中的商店活动参数会被忽略。只有 Logo 使用 [绯闻港口](https://play.google.com/store/apps/details?id=com.mergegames.gossipharbor&hl=en&gl=US)、[Tasty Travels](https://play.google.com/store/apps/details?id=com.fatmerge.global&hl=en&gl=US)、[Travel Town](https://play.google.com/store/apps/details?id=io.randomco.travel&hl=en&gl=US) 和 [Foodstars](https://play.google.com/store/apps/details?id=com.merge.game.foodstars&hl=en&gl=US) 的官方应用标识，下载和显示前均校验 SHA-256。校验失败时保留名称。页面在本机离线生成，打开时不联网或推送消息。
 
 只有已授权设备的观察服务可以留下最近一张局部。使用与分类相同的脱敏像素，裁去顶部和底部，并遮掉两次文字检测覆盖的区域。只在本地检查通过、模型回执为棋盘时原子替换服务私有目录下的 `latest-masked-board.v1`，权限为 0600。原始帧、登录、协议和支付页面不留图。文字检测可能漏检，须把脱敏图和页面视作私有资料。通过受限 SSH 管道读取的 `status` 可能包含 `privateBoard`，只在对应游戏、版本、分类时间和成功回执均匹配时显示。不要把原始状态输出到日志、工单、群或仓库。日报、队列、GameLab 复测和模型输入不会加入这个局部。
 

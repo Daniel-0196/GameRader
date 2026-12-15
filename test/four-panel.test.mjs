@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {selectedIds} from '../phone-catalog.mjs';
 
-test('separate selected phone coverage and US store evidence, even after activity names change',t=>{
+test('device report ignores even valid legacy store metadata and contains no public screenshot or activity',t=>{
   const base=mkdtempSync(join(tmpdir(),'gr-four-'));
   t.after(()=>rmSync(base,{force:true,recursive:true}));
   const p=join(base,'phone.json'),s=join(base,'store.json'),h=join(base,'four.html');
@@ -21,11 +21,11 @@ test('separate selected phone coverage and US store evidence, even after activit
   const run=output=>spawnSync(process.execPath,[fileURLToPath(new URL('../ops/four-panel.mjs',import.meta.url)),p,s,output],{encoding:'utf8'});
   const result=run(h);
   assert.equal(result.status,0);
-  assert.deepEqual(JSON.parse(result.stdout),{games:4,publicActivities:1,verifiedInstallations:1,checks:3,frames:2,stable:1,paused:0});
+  assert.deepEqual(JSON.parse(result.stdout),{games:4,deviceScreenshots:0,verifiedInstallations:1,checks:3,frames:2,stable:1,paused:0});
   const html=readFileSync(h,'utf8');
-  assert.match(html,/Future activity/);
+  assert.doesNotMatch(html,/Future activity|官方截图|公开活动|play\.google\.com|eventdetails|<img/);
   assert.match(html,/实机记录曾出现相册提示/);
-  assert.equal((html.match(/store\/apps\/details\?id=/g)||[]).length,4);
+  assert.match(html,/暂无实机截图/);
   assert.doesNotMatch(html,/PRIVATE|bad-link|<script/);
   assert.notEqual(run(s).status,0);
 });
@@ -104,6 +104,7 @@ test('piped status shows just the linked private board with clear credit, no dec
   const first=render();
   assert.match(first,/云手机实拍 · 17:01 · 已脱敏/);
   assert.match(first,/src="data:image\/png;base64,/);
+  assert.doesNotMatch(first,/Google Play 官方|商店截图|官方截图|公开活动|eventdetails|图中玩法|参考图/);
   assert.match(first,/img-src data:/);
   assert.doesNotMatch(first,/<svg|<meter|<script|PRIVATE|<img[^>]+src="http|↗/);
   assert.equal((first.match(/<article id=/g)||[]).length,4);

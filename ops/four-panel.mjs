@@ -1,16 +1,19 @@
 // Offline renderer. Pipe the private status or supply an owner-only file.
-// node ops/four-panel.mjs - store.json /absolute/panel.html [four-media.json]
+// node ops/four-panel.mjs - /absolute/panel.html [logos.json]
 import {panelPhoto} from './panel-crop.mjs';
-import {selectedMedia} from './four-media.mjs';
+import {selectedLogo} from './four-media.mjs';
 import {readFileSync, writeFileSync, lstatSync, constants, openSync, closeSync, fstatSync, ftruncateSync, fchmodSync, readSync} from 'node:fs';
 import {isAbsolute,resolve} from 'node:path';
 import {timeline} from './session-view.mjs';
 import {selectedGames} from '../phone-catalog.mjs';
 
-const [input,storePath,output,assetsPath]=process.argv.slice(2);
+const [input,second,third,fourth]=process.argv.slice(2);
+// Keep old scripts usable but never read the former public feed argument.
+const legacy=!!third && /\.html?$/i.test(third);
+const output=legacy?third:second,assetsPath=legacy?fourth:third;
 const valid=b=>{if(!b)throw Error('无法核对本次观察数据');};
-valid([5,6].includes(process.argv.length) && isAbsolute(output) && /\.html?$/i.test(output) &&
-  [input,storePath,assetsPath].filter(Boolean).every(path=>resolve(path)!==resolve(output)));
+valid([4,5,6].includes(process.argv.length) && (legacy||!fourth) && isAbsolute(output) && /\.html?$/i.test(output) &&
+  [input,legacy?second:null,assetsPath].filter(Boolean).every(path=>resolve(path)!==resolve(output)));
 function load(path,limit=1024*1024) {
   if(path==='-' && path===input){
     const bytes=Buffer.alloc(limit+1);
@@ -25,20 +28,11 @@ function load(path,limit=1024*1024) {
   valid(stat.isFile() && stat.size<=limit);
   return JSON.parse(readFileSync(path,{encoding:'utf8',flag:constants.O_NOFOLLOW|constants.O_RDONLY}));
 }
-let data,store,art;
-try {data=load(input);store=load(storePath);art=assetsPath?load(assetsPath,5*1024*1024):{};}
-catch {throw Error('无法核对本地快照或公开素材');}
-valid(data && typeof data==='object' && !Array.isArray(data) && Array.isArray(store));
+let data,art;
+try {data=load(input);art=assetsPath?load(assetsPath,5*1024*1024):{};}
+catch {throw Error('无法核对本地快照或游戏 Logo');}
+valid(data && typeof data==='object' && !Array.isArray(data));
 const games=selectedGames.map(({id,name,pkg})=>({id,name,pkg,cn:id==='gossip'?'绯闻港口':''}));
-const translated=new Map([
-  ['Take a bite and save the holiday season!','尝一口美食，拯救这个假日季！'],
-  ['New Album: Winter Gathering','全新相册《冬日欢聚》'],
-  ['New: Christmas Workshop','全新活动「圣诞工坊」'],
-  ['Which Christmas gift will you merge first?','你想先合成哪份圣诞礼物？'],
-  ['Light up the Christmas spirit! Collect winter cards and win holiday rewards!','点亮圣诞，收集冬日卡片赢节日奖励！'],
-  ['Thanksgiving gifts are on the way! Complete orders to unlock awesome rewards!','感恩节好礼将至，完成订单解锁奖励！'],
-  ['Put on fluffy PJs! Make Christmas crafts and a custom scrapbook to win gifts!','穿上毛绒睡衣，做圣诞手工和专属剪贴簿赢礼物！']
-]);
 const phases=new Map(Object.entries({
   'hint-feature':'玩法提示','hint-event':'活动提示','hint-merge':'合成提示','hint-order':'订单提示','hint-continue':'继续提示','hint-instruction':'操作提示',
   'cost-or-guard':'安全暂停 · 消耗待核实','screen-guard':'安全暂停 · 需复核界面','energy-hint':'安全暂停 · 体力提示',
@@ -137,7 +131,7 @@ const fmt=(t,year=false)=>{
   const d=new Date(t+8*3600e3);
   return (year?d.getUTCFullYear()+' 年 ':'')+two(d.getUTCMonth()+1)+' 月 '+two(d.getUTCDate())+' 日 '+two(d.getUTCHours())+':'+two(d.getUTCMinutes());
 };
-const publicAt=lstatSync(storePath).mtimeMs;
+
 const get=(rows,id)=>Array.isArray(rows) && rows.filter(r=>r?.game===id).length===1?rows.find(r=>r?.game===id):null;
 // The pilot's ledger is independent of the earlier observer and manual entry
 // receipts. Never pass model output, OCR, URLs or diagnostics into the page.
@@ -203,7 +197,7 @@ const posted=when(step?.at);
 const enabled=focus && !focus.unavailable && Array.isArray(focus.selected) && games.every(g=>focus.selected.includes(g.id));
 const okCount=n=>Number.isSafeInteger(n) && n>=0 && n<=96;
 for (const g of games) {
-  g.media=selectedMedia(g.id,art);
+  g.logo=selectedLogo(g.id,art);
   g.photo=panelPhoto(data,g.id);
   g.pilot=pilotView(g.id);
   g.entry=entryStatus.get(get(data.entry,g.id)?.terms);
@@ -282,19 +276,14 @@ for (const g of games) {
     g.context='商店兼容性';
     g.detail='本机不可安装';
     g.signal='attention';
-    g.next='商店在这台设备上未提供安装入口。保留公开活动供对照，实机体验需另用兼容设备。';
+    g.next='未能在这台设备上安装，暂无实机记录。';
   }
   if (!counts[2]) g.features='';
-  const events=get(store,g.id)?.events;
-  g.events=(Array.isArray(events)?events:[]).filter(e=>typeof e?.id==='string' && /^\d{1,24}$/.test(e.id)
-      && typeof e.title==='string' && e.title.length<=300 && e.title.trim() &&
-      !/[<>@]|https?:|www[.]|[\u0000-\u001f\u202a-\u202e]/i.test(e.title) &&
-      e.url==='https://play.google.com/store/apps/eventdetails/'+e.id+'?hl=en&gl=US');
 }
 const total=k=>games.every(g=>g.counts[k]!=null)?games.reduce((sum,g)=>sum+g.counts[k],0):'—';
 const invKnown=Array.isArray(roster);
 const installed=invKnown?games.filter(g=>g.installed).length:'—';
-const publicCount=games.reduce((n,g)=>n+g.events.length,0);
+
 const paused=games.filter(g=>g.paused).length;
 // Recalculate the links from the source records. Never interpolate supplied
 // free text or an unverified "session" object, even from an offline snapshot.
@@ -351,33 +340,6 @@ const noticeTime=g=>{
     utc(n.at)>=g.pilot.at && utc(n.at)-g.pilot.at<22*60000?utc(n.at):0;
 };
 const last=Math.max(posted,inventoryAt,refreshed,evidenceAt,...games.flatMap(g=>[g.checkAt,g.pilot?.at||0,noticeTime(g)]));
-const period=s=>{
-  if(typeof s!=='string')return '';
-  const m=/^(Ends|Starts|Begins) (on|in) (.+)$/.exec(s);
-  if(!m)return '';
-  const action=m[1]==='Ends'?'结束':'开始';
-  if(m[2]==='on' && /^(?:0[1-9]|1[0-2])\/(?:0[1-9]|[12]\d|3[01])$/.test(m[3])) {
-    const [month,day]=m[3].split('/');
-    return Number(month)+' 月 '+Number(day)+' 日'+action;
-  }
-  const n=/^(\d{1,3}) (days?|hours?|minutes?)$/.exec(m[3]);
-  return n ? n[1]+(n[2][0]==='d'?' 天':n[2][0]==='h'?' 小时':' 分钟')+'后'+action:'';
-};
-const link=(part,id,title,style,tip='')=>'<a target="_blank" rel="noopener noreferrer" class="'+style+'" href="https://play.google.com/store/apps/'+part+esc(id)+(part.includes('?')?'&amp;':'?')+'hl=en&amp;gl=US"'+(tip?' title="'+esc(tip)+'"':'')+'>'+title+'</a>';
-const compact=new Map([
-  ['Take a bite and save the holiday season!','拯救假日季'],
-  ['New Album: Winter Gathering','冬日欢聚相册'],
-  ['New: Christmas Workshop','圣诞工坊'],
-  ['Which Christmas gift will you merge first?','合成圣诞礼物'],
-  ['Light up the Christmas spirit! Collect winter cards and win holiday rewards!','冬日集卡'],
-  ['Thanksgiving gifts are on the way! Complete orders to unlock awesome rewards!','感恩节订单'],
-  ['Put on fluffy PJs! Make Christmas crafts and a custom scrapbook to win gifts!','圣诞剪贴簿']
-]);
-function event(e) {
-  const label=compact.get(e.title)||translated.get(e.title)||e.title;
-  const time=[period(e.start),period(e.end)].filter(Boolean).join(' · ');
-  return '<li>'+link('eventdetails/',e.id,esc(label),'event',e.title)+(time?'<small>'+time+'</small>':'')+'</li>';
-}
 function handSummary(){
   const m=data.handTrace?.motion;
   if(!latest?.hand || !['tracked','animation'].includes(latest.hand.stage) ||
@@ -389,7 +351,7 @@ function handSummary(){
 function reading(g) {
   const a=g.pilot;
   const raw=identified && a?.counts && a.at?get(pilot.games,g.id):null;
-  if(g.install==='设备不兼容')return ['这台云手机无法安装','商店未提供适配版本。目前只能对照官方截图和公开活动。'];
+  if(g.install==='设备不兼容')return ['这台云手机无法安装','没有进入游戏，暂无游玩和活动记录。'];
   if(!g.installed)return [g.install,g.detail+'。'];
   if(raw?.outcome==='changed' && a.confirmed>0 && a.submitted>0)
     return ['操作后画面已变化',g.id==='tasty' && latest?.effect?.stage==='source-clear-target-changed'?
@@ -401,8 +363,8 @@ function reading(g) {
     if(latest.reservedAt)return ['等待设备回执','服务器已预留一次操作，尚未确认是否发送成功。'];
     if(latest.model)return ['已识别引导','服务器没有发出合成动作。'];
     const desc=handSummary();
-    return [desc?'出现合成引导':'已识别棋盘',desc+(latest.batch?.stage==='decoration'?
-      '背景仍有变化，尚未执行合成。':latest.batch && latest.batch.stage!=='ready'?
+    return [desc?'出现合成引导':'已进入棋盘',desc+(latest.batch?.stage==='decoration'?
+      '棋盘外的读数仍待确认，尚未执行合成。':latest.batch && latest.batch.stage!=='ready'?
       (stageName.get(latest.batch.stage)??'本轮待核实')+'，尚未操作。':'还在核对棋盘和操作目标。')];
   }
   if(raw?.outcome==='guard'){
@@ -423,34 +385,26 @@ function reading(g) {
   if(raw)return [a.outcome,[a.fact,a.decision,a.reason].filter(Boolean).join('，')+'。'];
   return [g.detail,g.features?'实机记录曾出现'+g.features+'提示。':g.next];
 }
-const photoFor=g=>g.photo?{...g.photo,device:true,note:'已裁去上下栏，并遮挡识别到的文字。'}:g.media.shots[0];
 const shortTime=t=>fmt(t).slice(0,9)===fmt(last).slice(0,9)?fmt(t).slice(-5):fmt(t);
-const credit=(g,p)=>p.device?'云手机实拍 · '+shortTime(utc(p.at))+' · 已脱敏':'Google Play 官方截图';
-function gallery(g,p){
-  const sequence=g.photo?[p,...g.media.shots]:g.media.shots;
-  return '<div class="gallery" id="images-'+g.id+'" popover="auto" aria-label="'+g.name+' 截图"><div class="gallerytop"><strong>'+g.name+
-    '</strong><button type="button" popovertarget="images-'+g.id+'" popovertargetaction="hide">关闭</button></div>'+
-    '<div class="photos">'+sequence.map(i=>'<figure><img src="'+i.src+'" alt="'+esc(i.note)+'"><figcaption><b>'+
-      credit(g,i)+'</b>'+esc(i.note)+'</figcaption></figure>').join('')+'</div></div>';
-}
-function card(g){
-  const p=photoFor(g);
+function credits(p) {return '云手机实拍 · '+shortTime(utc(p.at))+' · 已脱敏';}
+function card(g) {
+  const p=g.photo;
   const [state,copy]=reading(g);
   const title=g.cn?g.cn:g.name;
   const at=Math.max(noticeTime(g),g.id==='tasty' && latest?evidenceAt:0,g.pilot?.at||g.checkAt);
-  const version=g.version?'v'+esc(g.version):'';
-  const logo=g.media.logo?'<img class="logo" width="48" height="48" src="'+g.media.logo.src+'" alt="">':'';
-  const record=g.install==='设备不兼容'?'仅商店资料':g.pilot?.at || (latest && g.id==='tasty')?'实机记录 '+shortTime(at):g.install;
-  const events=g.events.length?'<section class="events"><h4>公开活动</h4><ul>'+g.events.map(event).join('')+'</ul></section>':'';
-  const illustration=p?'<figure class="lead"><button type="button" class="shot" popovertarget="images-'+g.id+'" aria-label="放大查看 '+title+' 截图"><img alt="'+esc(p.note)+'" src="'+p.src+'"></button><figcaption>'+
-    credit(g,p)+'</figcaption></figure>':'';
-  return '<article id="'+g.id+'" class="game'+(g.photo?' real':'')+(!p?' textonly':'')+'">'+
-    '<div class="identity">'+logo+'<div><h2>'+title+'</h2><small>'+[g.cn?g.name:'',record].filter(Boolean).join(' · ')+'</small></div></div>'+
-    illustration+'<div class="body"><h3>'+state+'</h3><p class="summary">'+copy+'</p>'+
-    (p&&!p.device?'<p class="caption"><b>图中玩法</b>'+esc(p.note)+'</p>':'')+events+'</div>'+
-    '<div class="links">'+(p?'<button type="button" popovertarget="images-'+g.id+'">'+(g.media.shots.length>1?'查看大图和更多截图':'放大截图')+'</button>':'')+
-    link('details?id=',g.pkg,'Google Play','store',g.name+' '+version)+'</div>'+
-    (p?gallery(g,p):'')+'</article>';
+  const logo=g.logo?'<img class="logo" width="48" height="48" src="'+g.logo+'" alt="">':'';
+  const time=at?shortTime(at):'';
+  const label=g.install==='设备不兼容'?'未安装':g.pilot?.at?'最近观察 '+time:g.install;
+  const caption=p?credits(p):'';
+  const illustration=p?'<figure class="lead"><button type="button" class="shot" popovertarget="images-'+g.id+'" aria-label="放大查看 '+title+' 实机截图"><img alt="'+title+' 云手机棋盘局部" src="'+p.src+'"></button><figcaption>'+caption+
+     '</figcaption></figure><div class="gallery" id="images-'+g.id+'" popover="auto" aria-label="'+title+' 实机截图"><div class="gallerytop"><strong>'+title+'</strong><button type="button" popovertarget="images-'+g.id+'" popovertargetaction="hide">关闭</button></div><figure><img src="'+p.src+'" alt="实机画面"><figcaption>'+caption+'</figcaption></figure></div>':'';
+  const action=g.pilot?.counts?'已发送 '+g.pilot.submitted+' 次操作，确认 '+g.pilot.confirmed+' 次画面变化。':'';
+  const step=latest?.batch?.stage==='ready'?'棋盘和引导已通过独立检查。':'';
+  const record=p?'<div class="trace"><h4>游玩进度</h4><p>'+action+(g.id==='tasty'?step:'')+'</p><h4>游戏内活动</h4><p>本次画面未能确认活动名称或排期。</p></div>':'';
+  return '<article id="'+g.id+'" class="game '+(p?'real':'textonly')+'">'+
+    '<div class="identity">'+logo+'<div><h2>'+title+'</h2><small>'+[g.cn?g.name:'',label].filter(Boolean).join(' · ')+'</small></div></div>'+
+    illustration+'<div class="body"><h3>'+state+'</h3><p class="summary">'+copy+'</p>'+record+'</div>'+
+    (p?'<div class="links"><button type="button" popovertarget="images-'+g.id+'">放大实机截图</button></div>':'')+'</article>';
 }
 const ordered=['tasty','gossip','foodstars','travel'].map(byId).sort((a,b)=>Number(!!b.photo)-Number(!!a.photo));
 const rows=ordered.map(g=>{
@@ -461,12 +415,13 @@ const rows=ordered.map(g=>{
     '<span>'+(a?.counts?'共 '+a.rounds+' 轮，已发送 '+a.submitted+' 次，确认画面变化 '+a.confirmed+' 次。免费引导 '+a.used+' / '+budget+' 步。':'')+
     (view||g.detail)+(g.entry?'。此前单独授权的'+g.entry+'。':'')+'</span></div>';
 }).join('');
-const day=last?fmt(last,true):fmt(publicAt,true);
+const countPhotos=ordered.filter(g=>g.photo).length;
+const day=last?fmt(last,true):'等待设备回执';
 const html=`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-<title>GameRader · 二合游戏观察</title>
+<title>GameRader · 云手机游玩实录</title>
 <style>
 *{box-sizing:border-box}
 :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#192228;background:#fafaf8;line-height:1.64;--muted:#59676e;--line:#dfe4e3;--ink:#173630;--link:#096458;font-variant-numeric:tabular-nums}
@@ -492,10 +447,6 @@ small,figcaption{color:var(--muted);font-size:12px;line-height:1.55}.identity sm
 .body{grid-area:body;font-size:14px;line-height:1.7}
 h3{font-size:17px;font-weight:650;line-height:1.5;letter-spacing:-.15px;margin:3px 0 5px}
 .summary{font-size:15px;color:#313f46}.caption{margin-top:11px;color:var(--muted)}.caption b{font-weight:600;color:#34464c;margin-right:8px}
-.events{margin-top:15px;padding-top:11px;border-top:1px solid #e8ebea}
-.events h4{font-size:13px;font-weight:500;color:var(--muted);margin-bottom:3px}
-.events li{display:flex;gap:3px 9px;align-items:baseline;flex-wrap:wrap;line-height:1.5;padding:2px 0}
-.event{font-weight:530;text-decoration:none}
 .links{grid-area:links;display:flex;gap:6px 16px;align-items:center;align-self:end;flex-wrap:wrap;font-size:13px;line-height:1.8}
 .links a,.links button{text-decoration:underline;text-underline-offset:3px;text-decoration-color:#7ca99e}
 .real{grid-template-columns:51% minmax(0,1fr);align-content:start}
@@ -517,22 +468,38 @@ summary span:last-child,details[open] summary span:first-child{display:none}deta
 .session ol{margin:10px 0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:16px;line-height:1.55}
 .session li b,.session time{display:block;font-weight:500}.session b{color:#1e3641}.session time{font-size:12px}
 @media(max-width:1220px){.game{padding:17px;gap:12px 17px}.real{grid-template-columns:46% minmax(0,1fr)}.grid{gap:16px}h2{font-size:20px}.identity small{font-size:12px}.summary{font-size:14px}.logo{width:43px;height:43px}}
-@media(min-width:985px) and (max-width:1110px){main{width:96%}.game{gap:10px 14px;padding:15px}.body{font-size:13px}.events{margin-top:10px;padding-top:8px}.events li{gap:1px 6px}.identity{gap:8px}.identity small{font-size:11px}.logo{width:38px;height:38px}.real{grid-template-columns:43% minmax(0,1fr)}}
-@media(max-width:984px){main{width:min(730px,93%)}.grid{grid-template-columns:minmax(0,1fr)}.game{grid-template-columns:min(34%,204px) minmax(0,1fr);gap:16px 22px;padding:20px}
-.real{grid-template-columns:46% minmax(0,1fr)}.summary{font-size:15px}.session ol{grid-template-columns:repeat(4,minmax(0,1fr))}header{margin-bottom:20px}.photos{flex-wrap:nowrap}.photos figure{flex-basis:0}}
-@media(max-width:660px){main{padding:20px 0}header p{text-align:left;font-size:13px}header p span{font-size:12px}
-h1{font-size:26px}.game{grid-template-columns:40% minmax(0,1fr);gap:13px 15px;padding:16px}.summary,.body{font-size:14px}.record{grid-template-columns:1fr;gap:3px}
-.photos{display:grid;grid-template-columns:1fr}.photos figure{width:100%;max-width:400px}.gallery{width:min(430px,94vw);padding:14px 17px}.session ol{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:520px){.game,.game.real{grid-template-columns:1fr;grid-template-areas:"identity" "lead" "body" "links";gap:15px;padding:18px;border-radius:13px}
-.lead{width:min(100%,250px);margin:auto}.real .lead{width:100%}.real .shot img{width:100%}.shot img{width:auto;max-width:100%;margin:auto;max-height:56vh}.identity small{font-size:13px}h2{font-size:21px}.body,.summary{font-size:15px}.caption{font-size:14px}
-.events li{padding:4px 0}.links{font-size:14px}.gallerytop{top:-14px}.foot{font-size:12px}.logo{width:46px;height:46px}}
-@media print{body{background:white}main{width:100%;padding:0}.grid{display:block}.game{break-inside:avoid;margin:0 0 18px}.gallery,.links button,summary{display:none}.shot img{max-height:360px;max-width:100%;object-fit:contain}}
+
+main{width:min(1070px,91%)}.grid{display:block}
+.game{gap:22px 34px;padding:25px 30px 25px 25px}
+.game.real{grid-template-columns:min(44%,432px) minmax(0,1fr);align-items:start}
+.real .identity{padding-top:12px}.real .body{font-size:16px}.real .summary{font-size:16px}
+.real h2{font-size:26px}.real h3{font-size:20px}
+.real .links{padding-bottom:26px}.trace{border-top:1px solid var(--line);margin-top:20px}
+.trace h4{margin:16px 0 4px;font-size:15px;color:var(--muted);font-weight:500}
+.trace p{font-size:15px}.gallery img{display:block;width:min(620px,85vw,67vh);height:auto}.gallery figcaption{text-align:center}
+.list{margin-top:26px}.list>h2{font-size:18px;color:#34454b;font-weight:600;margin-bottom:7px}
+.textonly.game{padding:19px 0;grid-template-areas:"identity body";grid-template-columns: minmax(226px,31%) 1fr;align-items:center;border:0;border-radius:0;border-top:1px solid var(--line);background:none}
+.textonly h2{font-size:18px;letter-spacing:-.25px}.textonly .logo{width:42px;height:42px}
+.textonly h3{font-size:15px;margin:0 0 2px}.textonly .summary{font-size:14px;color:var(--muted)}
+@media(max-width:820px){
+header{gap:9px}header p{text-align:left}h1{font-size:27px}
+.game{gap:15px 19px;padding:18px}.real .identity{padding:0}.real .links{padding:0}
+.real h2{font-size:23px}.real h3{font-size:18px}.real .summary,.trace p{font-size:14px}
+.game.real{grid-template-columns:45% minmax(0,1fr)}.session ol{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:610px){
+main{padding:18px 0}header p{font-size:13px}header{margin-bottom:20px}
+.game.real{grid-template-columns:1fr;grid-template-areas:"identity" "lead" "body" "links";gap:15px;padding:17px}
+.real .lead{width:100%}.real .summary,.trace p{font-size:15px}.textonly.game{align-items:start;grid-template-columns:1fr;grid-template-areas:"identity" "body";gap:11px}
+.textonly .body{margin-left:54px}.textonly h3{margin-bottom:4px}.record{grid-template-columns:1fr;gap:4px}
+.session ol{grid-template-columns:repeat(2,minmax(0,1fr))}.gallery{padding:14px}.gallery img{width:min(80vw,68vh)}}
+@media print{body{background:white}main{width:100%;padding:0}.game{break-inside:avoid}.gallery,.links button,summary{display:none}}
 </style></head>
 <body><main>
-<header><div><div class="brand">GameRader</div><h1>二合游戏观察</h1></div>
-<p>香港云手机已安装 ${installed} 款　·　美区商店 ${publicCount} 条公开活动<span>${day}　北京时间</span></p></header>
-<div class="grid">${ordered.map(card).join('')}</div>
-<p class="foot"><span>点击截图可放大。</span>官方截图用于说明玩法，游戏内开放情况以实机为准。活动时间来自美区 Google Play，倒计时取自 ${fmt(publicAt)} 的商店页面。</p>
+<header><div><div class="brand">GameRader</div><h1>云手机游玩实录</h1></div>
+<p>香港云手机已安装 ${installed} 款　·　${countPhotos} 张实机截图<span>${day}　北京时间</span></p></header>
+<div class="grid">${ordered.filter(g=>g.photo).map(card).join('')}</div>
+${countPhotos<games.length?'<section class="list"><h2>暂无实机截图</h2>'+ordered.filter(g=>!g.photo).map(card).join('')+'</section>':''}
+<p class="foot">只展示服务器取得并通过安全检查的游戏画面。登录、协议、支付页面不留图。没有实机证据时，不推断活动开放时间。</p>
 <details><summary><span>查看运行记录和模型费用</span><span>收起运行记录和模型费用</span></summary>
 <div class="details"><p>${identified?modelName+'　·　':''}${agentStatus}</p>${visualBudget()}
 <p>费用按应用账本统计。已发送表示设备收到操作，画面变化不能单独证明游戏目标已完成。</p>
@@ -546,4 +513,4 @@ try {
   ftruncateSync(fd,0);
   writeFileSync(fd,html+'\n','utf8');
 } finally { closeSync(fd); }
-console.log(JSON.stringify({games:games.length,publicActivities:publicCount,verifiedInstallations:installed,checks:total(0),frames:total(1),stable:total(2),paused}));
+console.log(JSON.stringify({games:games.length,deviceScreenshots:countPhotos,verifiedInstallations:installed,checks:total(0),frames:total(1),stable:total(2),paused}));
