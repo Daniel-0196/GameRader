@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {available,daily,enroll,sample,save,summary,queue} from '../ops/agent.mjs';
 import {triage,fromPlay} from '../play.mjs';
+import {snapshot} from '../ops/daily-status.mjs';
 
 const pin='a'.repeat(64);
 const cfg=['RADAR_PRIVATE_WINDOW=unattended','RADAR_PHONE_TRANSPORT=private-adb',
@@ -137,6 +138,52 @@ test('history rotates only files owned by the observer',async t=>{
   assert.equal(readFileSync('observer/local.json','utf8'),'{}');
   assert.ok(statSync('observer/device.conf').isFile());
   assert.equal(queue().repeated,95);
+});
+
+test('separate an OCR guard from an energy hint without storing the text',async()=>{
+  for (const [tag,reason] of [['hold','screen-guard'],['energy','energy-hint']]) {
+    const f=fixture('seaside');
+    f.prompts=()=>[tag];
+    const row=await sample(f);
+    assert.deepEqual(row.current,{observed:false,reason});
+    assert.equal(row.executed,0);
+    assert.equal(f.images.length,1);
+  }
+});
+
+test('private snapshot reads committed WAL entries only and leaves no files',t=>{
+  folder(t);
+  const day='2026-12-15';
+  const db=new DatabaseSync('radar.sqlite');
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;"+
+      "CREATE TABLE observations(source,day,error,payload); CREATE TABLE delivery(day,state);"+
+      "PRAGMA wal_checkpoint(TRUNCATE);"+
+      "INSERT INTO observations VALUES ('store','2026-12-15','','private');"+
+      "INSERT INTO delivery VALUES ('2026-12-15','sent'); BEGIN IMMEDIATE;"+
+      "INSERT INTO observations VALUES ('screen','2026-12-15','','uncommitted')");
+    const files=()=>['radar.sqlite','radar.sqlite-wal'].map(f=>readFileSync(f));
+    const before=files();
+    assert.ok(before[1].length>32);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot(day,process.cwd()+'/recording'))),
+      {day,rows:[{source:'store',total:1,ok:1}],delivery:['sent']});
+    assert.deepEqual(files(),before);
+    assert.deepEqual(readdirSync('recording'),[]);
+  } finally { db.close(); }
+});
+
+test('snapshot rejects linked WALs, rollback journals and damaged data',t=>{
+  folder(t);
+  const day='2026-12-15', root=process.cwd()+'/recording';
+  writeFileSync('radar.sqlite','bad data');
+  assert.throws(()=>snapshot(day,root));
+  assert.deepEqual(readdirSync('recording'),[]);
+  writeFileSync('radar.sqlite-journal','');
+  assert.throws(()=>snapshot(day,root),/unavailable/);
+  rmSync('radar.sqlite-journal');
+  symlinkSync('radar.sqlite','radar.sqlite-wal');
+  assert.throws(()=>snapshot(day,root),/unavailable/);
+  assert.equal(daily(day).unavailable,true);
 });
 
 test('cloud cues nominate specific lab retests without claiming a successful gesture',async t=>{

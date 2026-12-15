@@ -2,7 +2,8 @@
 import {randomUUID} from 'node:crypto';
 import {constants, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
   unlinkSync, writeFileSync} from 'node:fs';
-import {DatabaseSync} from 'node:sqlite';
+import {daily} from './daily-status.mjs';
+export {daily} from './daily-status.mjs';
 import {fileURLToPath} from 'node:url';
 import {clock, games} from '../history.mjs';
 import {privatePhone} from '../private-phone.mjs';
@@ -102,7 +103,7 @@ function redact({game,current:c,executed,modelCalls,source}) {
         c.cost==='unknown'));
     current={observed:true,phase:c.phase,cost:c.cost};
   } else {
-    need(['idle','paused','foreground','capture','screen','loading','cost-or-guard',
+    need(['idle','paused','foreground','capture','screen','loading','cost-or-guard','screen-guard','energy-hint',
       'detector','unclassified','disagreement'].includes(c.reason));
     current={observed:false,reason:c.reason};
   }
@@ -116,17 +117,6 @@ export function save(row,date=new Date()) {
   renameSync(name+'.tmp',name);
   for (const old of records().slice(0,-96)) unlinkSync(directory+'/'+old);
   return data;
-}
-
-export function daily(day) {
-  let db;
-  try {
-    db=new DatabaseSync('radar.sqlite',{readOnly:true});
-    const rows=db.prepare("SELECT source,count(*) total,sum(error='') ok FROM observations WHERE day=? AND source IN ('screen','store') GROUP BY source").all(day);
-    const states=db.prepare("SELECT state FROM delivery WHERE day=?").all(day);
-    return {day,rows,delivery:states.map(({state})=>['pending','sent','uncertain'].includes(state)?state:'other')};
-  } catch {return {day,unavailable:true};}
-  finally { db?.close(); }
 }
 
 // Compact the same cue across consecutive checks so that waiting on one

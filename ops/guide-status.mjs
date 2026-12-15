@@ -50,8 +50,9 @@ export async function observe({phone,active,inspect,prompts=localPrompts,sleep=w
         stage='screen';
         need(active() && image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
         const tags = prompts(image);
+        if (tags.includes('hold')) return stop('screen-guard');
+        if (tags.includes('energy')) return stop('energy-hint');
         if (tags.includes('loading')) return stop('loading');
-        if (tags.some(t=>['hold','energy'].includes(t))) return stop('cost-or-guard');
         need(active());
         if (target.id===game.id) {
           need(target.pkg===game.pkg);

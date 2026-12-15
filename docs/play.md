@@ -107,7 +107,9 @@ sudo -n "${observer[@]}" watch
 sudo -n "${observer[@]}" status
 ```
 
-`status` 的 `windowOpen` 只表示时段和暂停状态允许尝试，`enrolled` 只表示已验证观察配置。日报数据库使用只读模式，仅返回北京时间当天的聚合数据。若系统无法从隔离目录打开 SQLite，`daily.unavailable` 表示没有查询结果，日报服务可能仍正常。`previous` 的 `reserved-unknown` 表示旧的手势已预留而结果未知，不能补写成功、重放或继续后续动作。
+`status` 的 `windowOpen` 只表示时段和暂停状态允许尝试，`enrolled` 只表示已验证观察配置。`previous` 的 `reserved-unknown` 表示旧的手势已预留而结果未知，不能补写成功、重放或继续后续动作。识别时 `screen-guard` 表示全屏文字触发拦截，`energy-hint` 表示识别到体力相关提示。两者都不能证明发生了扣费。
+
+日报查询以只读事务汇总北京时间当天的记录。若 Linux 上 SQLite 无法打开隔离目录中的库，程序尝试在本机 `/dev/shm` 私有临时目录中核对主库及 WAL。每个文件上限 16 MiB，复制前后检测到写入或校验失败时放弃，结束时清理副本。只输出计数和发送状态。`daily.unavailable` 表示没有查询结果，日报服务可能仍正常。
 
 ### 独立定时运行
 
