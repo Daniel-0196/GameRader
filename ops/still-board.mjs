@@ -530,9 +530,26 @@ export function postResult(raw) {
     samples.every(([empty,changed,sd,sat,td,col,diff,score])=>empty && changed && sd<=12 && sat<=4 &&
       td>=20 && col>=9 && diff>=14 && score<65) &&
     Math.max(...samples.map(s=>s[5]))-Math.min(...samples.map(s=>s[5]))<=6);
-  return {stage,samples};
+  return {stage,samples,...(raw.rechecked===true?{rechecked:true}:{})};
 }
-export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnosis,onFrame}={}) {
+
+// Wait for a reaction, never resend. A second window is allowed only if
+// all six views contained the same board with the pointer covering the
+// cells. Never replace contrary evidence, one clear view or a guarded view.
+export async function postStudy(ctx,prior,options={}) {
+  const first=await postWindow(ctx,prior,options);
+  const {pointerOnly,...result}=first;
+  if(!pointerOnly || !ctx.active() || ctx.left()<51500)return result;
+  try {
+    await ctx.wait(745);
+    if(!ctx.active() || ctx.left()<49000 || await ctx.phone.checkIdle()!==true ||
+        !ctx.active() || await ctx.phone.visibleGame()!==title.id ||
+        !ctx.active() || ctx.left()<44000)return result;
+    const next=await postWindow(ctx,prior,options);
+    return postResult({...next,rechecked:true});
+  } catch { return result; }
+}
+async function postWindow(ctx,prior,{analyze=inspect,diagnose=localDiagnosis,onFrame}={}) {
   const {active,left,phone,wait,python}=ctx;
   const pieces=[],times=[];
   let stream;
@@ -560,8 +577,10 @@ export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnos
     need(active() && await phone.foreground(title) && active());
     stream=Buffer.concat(pieces);
     const inspected=analyze(stream,python,left,true);
-    const result=postResult(inspected);
+    const result=postResult({stage:inspected.stage,samples:inspected.samples});
     need(active() && await phone.foreground(title) && active());
+    if(result.stage==='obscured' && !result.samples.length && inspected.pointerOnly===true)
+      return {...result,pointerOnly:true};
     // Only expose the exact pointer-free frame included by the cell
     // examiner. This optional panel path cannot affect a postcondition.
     const k=inspected.frame;

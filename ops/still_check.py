@@ -1023,6 +1023,7 @@ def post_view(prior, frames):
     points = [[round(grid[0]+(col-.5)*grid[2]/10), round(grid[1]+(row-.5)*grid[2]/10)]
               for row,col in positions]
     samples=[]
+    covered=0
     last=None
     for i,f in enumerate(frames):
         if not hand.equivalent(grid,hand.geometry(f)):
@@ -1030,6 +1031,7 @@ def post_view(prior, frames):
         x,y = points[0]
         u,v = points[1]
         if hand.pointer(f,[min(x,u),y],[max(x,u),v]) is not None:
+            covered+=1
             continue
         last=i
         source,target = [signature(f,p) for p in points]
@@ -1040,7 +1042,10 @@ def post_view(prior, frames):
         fresh=(target[1]>=20 and target[2]>=9 and dist>=14 and similar<65)
         samples.append([int(vacant),int(fresh),source[1],source[2],target[1],target[2],dist,similar])
     if len(samples)<2:
-        return {'stage':'obscured','samples':samples}
+        # Only an uninterrupted view of this lattice under the moving
+        # pointer warrants a second passive look. No votes to cherry-pick.
+        return {'stage':'obscured','samples':samples,
+                'pointerOnly':covered==len(frames)==6}
     stable=max(s[5] for s in samples)-min(s[5] for s in samples)<=6
     if stable and all(s[0] and s[1] for s in samples):
         stage='source-clear-target-changed'

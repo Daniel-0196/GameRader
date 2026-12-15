@@ -763,3 +763,44 @@ test('discard an expired plan and refresh once only, without opening or clicking
   assert.equal(inputs,1);
   assert.equal(fresh.used,0);
 });
+
+for(const variant of ['clear','covered','mixed','missing-grid','guard','unchanged','guard-next','changed-focus','busy','deadline']){
+  test('pointer-only postcondition gets at most one new passive window / '+variant,async t=>{
+    const {ctx,images,data}=batch(t);
+    const prior={...data,direction:1};
+    const sample=[1,1,5,0,34,20,17,40];
+    const covered={stage:'obscured',samples:[],pointerOnly:true};
+    let passes=0,waits=0,preview;
+    ctx.phone.executeProposal=()=>assert.fail('never send input during verification');
+    ctx.phone.checkIdle=async()=>variant!=='busy';
+    ctx.phone.visibleGame=async()=>variant==='changed-focus'?'gossip':'tasty';
+    ctx.left=()=>variant==='deadline'?48000:80000;
+    ctx.wait=async ms=>{if(ms===745){
+      waits++;
+      assert.ok(images.length===6 && images.every(b=>b.every(n=>!n)));
+    }};
+    const result=await postStudy(ctx,prior,{diagnose,onFrame:f=>{preview=f;},
+      analyze:()=>{
+        passes++;
+        if(passes===1)return ({
+          mixed:{...covered,samples:[sample]},
+          'missing-grid':{stage:'obscured',samples:[]},
+          guard:{...covered,stage:'guard'},
+          unchanged:{...covered,stage:'same-pair',samples:[sample,sample]}
+        })[variant]??covered;
+        if(variant==='guard-next')return {stage:'guard',samples:[]};
+        if(variant==='covered')return covered;
+        return {stage:'source-clear-target-changed',samples:[sample,sample],frame:5};
+      }});
+    const again=['clear','covered','guard-next'].includes(variant);
+    assert.equal(passes,again?2:1);
+    assert.equal(images.length,6*passes);
+    assert.equal(waits,Number(again || ['changed-focus','busy'].includes(variant)));
+    assert.equal(result.rechecked,again?true:undefined);
+    assert.equal(result.stage,({clear:'source-clear-target-changed',guard:'guard','guard-next':'guard',
+      unchanged:'same-pair'})[variant]??'obscured');
+    assert.equal(preview,variant==='clear'?images.at(-1):undefined);
+    assert.ok(images.every(b=>b.every(n=>!n)));
+    assert.ok(!Object.hasOwn(result,'pointerOnly'));
+  });
+}

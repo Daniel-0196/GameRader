@@ -212,8 +212,14 @@ class ClearBatch(unittest.TestCase):
             self.assertNotIn('frame',still.post_view(prior,[after]))
             self.assertEqual(still.post_view(prior,[after,orig,after])['stage'],'uncertain')
             self.assertEqual(still.post_view({**prior,'direction':-1},[after]*6)['stage'],'uncertain')
+            with patch.object(m,'pointer',return_value=(300,740)):
+                self.assertTrue(still.post_view(prior,[after]*6)['pointerOnly'])
+                self.assertFalse(still.post_view(prior,[after]*5)['pointerOnly'])
+            with patch.object(m,'pointer',side_effect=[(300,740)]*5+[None]):
+                self.assertFalse(still.post_view(prior,[after]*6)['pointerOnly'])
         with patch.object(m,'geometry',return_value=[]):
             self.assertEqual(still.post_view(prior,[after]*6)['stage'],'obscured')
+            self.assertFalse(still.post_view(prior,[after]*6)['pointerOnly'])
 
     def test_motion_bands_keep_the_board_and_hud_separate(self):
         orig = scene()
