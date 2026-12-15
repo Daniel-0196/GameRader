@@ -1,5 +1,6 @@
-// Default: foreground only. A separate operator opt-in allows four named
-// Google Play installations and rotation. No gameplay, model, or messages.
+// Default: foreground only. The sealed pilot can act only in the scheduled
+// observer after checking the selected device and the per-title reservations.
+import {DatabaseSync} from 'node:sqlite';
 import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
@@ -291,8 +292,26 @@ function inspectEntry(input) {
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
 
+// SQLite holds the write reservation on our file descriptor. A process exit,
+// including SIGKILL, releases it without a stale-lock cleanup race.
+export function observerLock() {
+  access();
+  const path=directory+'/observer-lock.sqlite';
+  let db;
+  try {
+    if (!stat(path)) writeFileSync(path,'',{flag:'wx',mode:0o600});
+    const st=stat(path);
+    need(st?.isFile() && st.uid===process.getuid() && st.nlink===1 && !(st.mode&0o077));
+    db=new DatabaseSync(path);
+    db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+    return ()=>db.close();
+  } catch {
+    db?.close();
+    return null;
+  }
+}
+
 async function watchFour(env) {
-  const lock=directory+'/focus.lock';
   const end=performance.now()+108000;
   const remaining=()=>end-performance.now();
   const wait=async ms=>{
@@ -302,8 +321,8 @@ async function watchFour(env) {
   };
   const active=()=>performance.now()<end && available() && enabled();
   if (!active()) return {stage:'pause'};
-  try {writeFileSync(lock,'busy\n',{flag:'wx',mode:0o600});}
-  catch {return {stage:'busy'};}
+  const release=observerLock();
+  if (!release) return {stage:'busy'};
   try {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
     const pilot=enabledFor(focusStatus());
@@ -347,7 +366,7 @@ async function watchFour(env) {
     }
     return output;
   } catch {return {stage:'check-device'};}
-  finally {unlinkSync(lock);}
+  finally {release();}
 }
 
 async function main(op) {

@@ -12,8 +12,15 @@ const limit=20;
 const actions=['terms','google-login','story','merge'];
 const facts=[...actions,'observe','blocked','unknown','loading'];
 const decisions=[...actions,'hold','observe','wait'];
+const cues=['agree','accept','sign','play','start','continue','tap','merge','privacy','terms','age','tracking','settings','data','connect','purchase','verify','loading','resource','spend','privacy-risk'];
+function screenCues({layouts}) {
+  const sets=layouts.map(p=>new Set([...(p.flags||[]),...(p.labels||[]).map(label=>label[0]),
+    ...(p.spend?['spend']:[]),...(['drag','same'].includes(p.mergeCue)?['merge']:[])]));
+  return {both:cues.filter(k=>sets.every(set=>set.has(k))),one:cues.filter(k=>sets[0].has(k)!==sets[1].has(k))};
+}
 const outcomes=['pending','submitted','changed','unchanged','held','waiting','unavailable','budget','guard','observed','mismatch','review','technical'];
-const reasons=['consent','login','energy','purchase','verification','account','ambiguous','unknown','loading','foreground','idle','same-screen','unsupported','unsafe','model','review','none'];
+const reasons=['consent','login','energy','purchase','verification','account','ambiguous','unknown','loading','foreground','idle','same-screen','unsupported','unsafe','model','review','none',
+  'age','settings','tracking','data','profile','permission','recognition','unstable'];
 const code='SmolLM2-135M-Instruct-Q8_0';
 const dir='observer/';
 const info=p=>lstatSync(p,{throwIfNoEntry:false});
@@ -45,28 +52,44 @@ function clean(r) {
   need(ids.includes(game) && typeof at==='string' && new Date(at).toISOString()===at &&
     [rounds,used,submitted,confirmed,calls,ms].every(count) && used<=limit && submitted<=limit+2 &&
     confirmed<=submitted && facts.includes(fact) && decisions.includes(decision) && outcomes.includes(outcome) && reasons.includes(reason));
-  return {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
+  const result={game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms};
+  if (r.cues && fact!=='observe') {
+    const {both,one}=r.cues;
+    need([both,one].every(list=>Array.isArray(list) && list.length<=cues.length && list.every(k=>cues.includes(k))));
+    result.cues={both,one};
+  }
+  return result;
 }
 function row(id) {
   const name=path(id)+'.json',s=info(name);
   const existing=Array.from({length:limit},(_,i)=>!!info(slot(id,i+1)));
   const used=existing.filter(Boolean).length;
+  const reserved=used+Number(!!info(slot(id,'terms')))+Number(!!info(slot(id,'google-login')));
   need(existing.slice(0,used).every(Boolean));
   if(!s) {
-    need(!used);
+    need(!reserved);
     return {game:id,at:new Date(0).toISOString(),rounds:0,used,submitted:0,confirmed:0,
       fact:'observe',decision:'hold',outcome:'waiting',reason:'none',calls:0,ms:0};
   }
   need(s.isFile() && s.size<=2048 && !(s.mode&0o077) && s.uid===process.getuid() && s.nlink===1);
   const data=JSON.parse(readFileSync(name,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
   const result=clean(data);
-  need(result.game===id && result.used<=used);
-  result.used=used;
+  need(result.game===id && result.used===used);
+  // A crash can leave a slot on disk before the journal is replaced. Neither
+  // ignore the reservation nor manufacture a fresh state for that title.
+  const unsettled=reserved-result.submitted;
+  need(unsettled===0 || (unsettled===1 && ['pending','review'].includes(result.outcome)));
+  need(result.outcome!=='pending' || unsettled===1);
+  need(!reserved || data.proof!==undefined);
   if (data.proof!==undefined) {
     need(typeof data.proof==='string' && /^[a-f0-9]{64}$/.test(data.proof));
     result.proof=data.proof;
   }
   return result;
+}
+function ledger(id) {
+  try {return row(id);}
+  catch {return {game:id,outcome:'review',reason:'ledger'};}
 }
 function persist(r) {
   const file=path(r.game)+'.json',tmp=file+'.'+randomUUID()+'.tmp';
@@ -80,7 +103,7 @@ export function pilotStatus(grant) {
   const enabled=enabledFor(grant);
   if (!enabled) return null;
   try {
-    const games=ids.map(row).map(clean);
+    const games=ids.map(ledger).map(r=>r.reason==='ledger'?r:clean(r));
     const updated=games.filter(g=>g.rounds).map(g=>g.at).sort().at(-1)??null;
     return {model:code,enabled,mode:'autonomous',updated,limit,games};
   } catch {return {model:code,enabled:false,mode:'review'};}
@@ -88,7 +111,7 @@ export function pilotStatus(grant) {
 export function describe(s) {
   const flags=new Set(s?.layouts?.flatMap(p=>p.flags||[])||[]);
   for (const [tag,why] of [['purchase','purchase'],['verify','verification'],['privacy-risk','account'],
-    ['tracking','unsafe'],['age','unsafe'],['settings','unsafe'],['data','unsafe']])
+    ['tracking','tracking'],['age','age'],['settings','settings'],['data','data']])
     if (flags.has(tag)) return 'blocked'===s.kind?why:'unsafe';
   if (s?.layouts?.some(p=>p.spend)) return 'energy';
   if (flags.has('connect')) return 'login';
@@ -110,15 +133,30 @@ function reserve(r) {
 
 export function nextTitle(rows) {
   // Verify the last input before switching titles. Never replay it.
-  return rows.find(r=>['submitted','pending'].includes(r.outcome))||
-    rows.slice().sort((a,b)=>a.at.localeCompare(b.at))[0];
+  const healthy=rows.filter(r=>r.reason!=='ledger');
+  return healthy.find(r=>['submitted','pending'].includes(r.outcome))||
+    healthy.sort((a,b)=>a.at.localeCompare(b.at))[0];
 }
 
 export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{}}) {
-  const r=nextTitle(ids.map(row)), id=r.game;
+  const r=nextTitle(ids.map(ledger));
+  if (!r) return {outcome:'review',reason:'ledger'};
+  const id=r.game;
   const target=selectedGames.find(g=>g.id===id);
   const post=['submitted','pending'].includes(r.outcome);
-  const finish=(outcome,reason='none')=>{r.outcome=outcome;r.reason=reason;return persist(r);};
+  if (post && Date.now()-Date.parse(r.at)<65000) return {...clean(r),outcome:'waiting'};
+  // Do not let a changing animation or a later transient error clear an
+  // ambiguous input. Keep reading this title while others remain actionable.
+  const readOnly=['review','unchanged','pending'].includes(r.outcome);
+  const lastFact=r.fact;
+  r.fact='observe';
+  r.decision='hold';
+  delete r.cues;
+  const finish=(outcome,reason='none')=>{
+    r.outcome=readOnly?'review':outcome;
+    r.reason=readOnly?'review':reason;
+    return persist(r);
+  };
   const check=()=>need(active() && left()>1500);
   const ask=fact=>{
     check();
@@ -135,8 +173,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
   try {
     check();
     const app=device.apps.find(a=>a.game===id);
-    if (!app?.playInstalled || app.version!==versions[id]) return finish('unavailable','unsupported');
-    if (post && Date.now()-Date.parse(r.at)<65000) return clean(r);
+    if (!app?.playInstalled || app.version!==versions[id]) return finish(post?'review':'unavailable','unsupported');
     if (!post && ask('observe')!=='observe') return finish('mismatch','model');
     reason='foreground';
     const visible=await phone.visibleGame();
@@ -147,16 +184,22 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       await wait(68500);
     }
     check();
-    if (await phone.launchState(target)!=='target') return finish('held','foreground');
+    const state=await phone.launchState(target);
+    if (state!=='target') {
+      const kind=({'games-profile':'profile','google-service':'account',permissions:'permission','idle-check':'idle'})[state];
+      return finish(post?'review':'held',kind||'foreground');
+    }
+    reason='recognition';
     const a=await read(id);
     need(a.game===id && a.stage==='screen' && a.proof && a.summary?.layouts?.length===2);
     check();
     const fact=a.summary.kind;
     need(facts.includes(fact) && fact!=='observe');
+    r.cues=screenCues(a.summary);
     const why=describe(a.summary);
     const unchanged=r.proof===a.proof;
     if (post) {
-      const changed=!unchanged && r.fact!==fact;
+      const changed=!unchanged && lastFact!==fact;
       if (changed && r.outcome==='submitted') r.confirmed++;
       r.fact=fact;
       record(id,a.summary);
@@ -165,6 +208,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     reason='model';
     const proposal=ask(fact);
     record(id,a.summary);
+    if (readOnly) return finish('review','review');
     if (['unknown','blocked'].includes(fact)) return finish('guard',why);
     if (fact==='loading') return finish('waiting','loading');
     if (why!==({terms:'consent','google-login':'login',story:'none',merge:'none'})[fact])
@@ -178,7 +222,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     const b=await read(id);
     check();
     if (b.game!==id || b.stage!=='screen' || b.summary?.kind!==fact || a.proof!==b.proof ||
-        JSON.stringify(a.summary.box)!==JSON.stringify(b.summary.box)) return finish('held','ambiguous');
+        JSON.stringify(a.summary.box)!==JSON.stringify(b.summary.box)) return finish('held','unstable');
     const sent=await phone.executeProposal(target,{decision:proposal,kind:fact,box:b.summary.box,
       first:a.proof,second:b.proof},()=>{
       check();

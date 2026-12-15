@@ -357,3 +357,99 @@ test('device CLI is offline and returns only a manual summary or a redacted erro
   assert.equal(bad.stdout, '');
   assert.ok(!bad.stderr.includes(privateText) && !bad.stderr.includes(path));
 });
+
+// Synthetic public status rows. No device, ledger files, model or network.
+function pilotLabStatus() {
+  const before='2026-01-02T00:00:00.000Z',at='2026-01-02T00:02:00.000Z';
+  const apps=selectedIds.map(game=>({game,version:'1.0',playInstalled:true}));
+  const coverage=selectedIds.map(game=>({game,at:before,checks:1,withFrame:1,stable:0,last:'loading'}));
+  const base={at,rounds:1,used:0,submitted:0,confirmed:0,calls:2,ms:18};
+  const receipts=[
+    {...base,game:'gossip',fact:'blocked',decision:'hold',outcome:'guard',reason:'purchase',
+      cues:{both:['purchase'],one:[]}},
+    {...base,game:'tasty',fact:'merge',decision:'hold',outcome:'changed',reason:'none',
+      cues:{both:['merge'],one:[]},
+      rounds:2,used:1,submitted:1,confirmed:1},
+    {...base,game:'foodstars',fact:'story',decision:'story',outcome:'submitted',reason:'none',
+      cues:{both:['continue'],one:[]},used:1,submitted:1},
+  ];
+  return {device:{apps},focus:{selected:selectedIds},coverage,pilot:{enabled:true,
+    model:'SmolLM2-135M-Instruct-Q8_0',mode:'autonomous',updated:at,limit:20,games:receipts}};
+}
+
+test('newer pilot evidence creates independent pending lab questions, never gameplay proofs',()=>{
+  const trace=fromPlay(lab([observed]));
+  const status=pilotLabStatus();
+  const legacy=focusReview(trace,{...status,pilot:null});
+  Object.assign(status.pilot.games[1],{box:[76543,76543],proof:privateText,raw:privateText,screenshot:privateText});
+  const {pilotCases,...rest}=focusReview(trace,status);
+  assert.deepEqual(rest,legacy);
+  assert.deepEqual(pilotCases.map(r=>[r.game,r.retest,r.labCheck,r.labPrimitiveEvidence,r.checkStatus]),[
+    ['gossip','uiSnapshot','verifyOverlayBlocksInput','confirmed','pending'],
+    ['tasty','mergeBestPair','verifyConsumptionAndUpgrade','missing','pending'],
+    ['foodstars','uiSnapshot','verifyStableFrames','confirmed','pending']]);
+  assert.equal(rest.executed,0);
+  assert.equal(rest.modelCalls,0);
+  assert.doesNotMatch(JSON.stringify(pilotCases),/DO_NOT_EXPORT|76543|proof|box|screenshot|decision|\"confirmed\":/);
+  const verified=focusReview(fromPlay(lab([merging])),status).pilotCases[1];
+  assert.equal(verified.labPrimitiveEvidence,'confirmed');
+  assert.equal(verified.checkStatus,'pending');
+});
+
+test('latest official observations only, with no shadowing by a bad sibling ledger or a stale pilot',()=>{
+  const trace=fromPlay(lab([observed]));
+  const s=pilotLabStatus();
+  const [first,second,third]=s.pilot.games;
+  s.pilot.games[0]={game:'gossip',outcome:'review',reason:'ledger'};
+  s.pilot.games.push({...first,game:'travel'});
+  s.coverage.find(x=>x.game==='tasty').at=second.at;
+  assert.deepEqual(focusReview(trace,s).pilotCases.map(r=>r.game),['foodstars']);
+  s.coverage.find(x=>x.game==='foodstars').at='2026-01-02T00:03:00.000Z';
+  assert.deepEqual(focusReview(trace,s),focusReview(trace,{...s,pilot:undefined}));
+  s.coverage=[];
+  s.device.apps.find(x=>x.game==='tasty').playInstalled=false;
+  assert.deepEqual(focusReview(trace,s).pilotCases.map(r=>r.game),['foodstars']);
+  s.pilot.games.push({...third});
+  assert.ok(!Object.hasOwn(focusReview(trace,s),'pilotCases'));
+});
+
+test('screen review and guard take precedence over a merge and consent prompts never imply success',()=>{
+  const trace=fromPlay(lab([observed]));
+  const s=pilotLabStatus();
+  const initial=s.pilot.games[0];
+  for (const [fact,decision,outcome,reason,expected] of [
+    ['merge','merge','review','review','verifyOverlayBlocksInput'],
+    ['merge','merge','guard','energy','verifyOverlayBlocksInput'],
+    ['terms','terms','submitted','none','verifyOverlayBlocksInput'],
+    ['google-login','google-login','submitted','none','verifyOverlayBlocksInput'],
+    ['loading','wait','waiting','loading','verifyStableFrames'],
+    ['unknown','hold','changed','unknown','verifyStableFrames'],
+  ]) {
+    const sent=['submitted','changed'].includes(outcome);
+    s.pilot.games=[{...initial,fact,decision,outcome,reason,cues:{both:[],one:[]},submitted:Number(sent),
+      used:Number(['review','changed'].includes(outcome)),confirmed:Number(outcome==='changed'),
+      rounds:outcome==='changed'?2:1}];
+    const [question]=focusReview(trace,s).pilotCases;
+    assert.deepEqual([question.labCheck,question.checkStatus],[expected,'pending']);
+  }
+});
+
+test('no pilot questions from technical errors, preflight, invalid counters or untrusted values',()=>{
+  const trace=fromPlay(lab([observed]));
+  const s=pilotLabStatus();
+  const base=s.pilot.games[0];
+  const legacy=focusReview(trace,{...s,pilot:null});
+  for (const patch of [{fact:'observe',decision:'hold',outcome:'review',reason:'review'},
+    {outcome:'technical',reason:'recognition'},{outcome:'unavailable',reason:'unsupported'},
+    {outcome:'held',reason:'foreground'},{outcome:'waiting',reason:'none'},
+    {at:'2026-01-02T00:03:00.000Z'},{at:'2026-02-30T00:00:00.000Z'},
+    {game:'travel'},{fact:privateText},{decision:privateText},{outcome:privateText},{reason:privateText},
+    {calls:0},{calls:-1},{rounds:0},{ms:1.5},{confirmed:1},{submitted:3},{used:21},
+    {outcome:'changed',confirmed:0},{outcome:'submitted',submitted:0}]) {
+    s.pilot.games=[{...base,...patch}];
+    assert.deepEqual(focusReview(trace,s),legacy);
+  }
+  s.pilot.games=[base];
+  for (const patch of [{enabled:false},{mode:privateText},{model:privateText},{limit:21},{updated:null}])
+    assert.deepEqual(focusReview(trace,{...s,pilot:{...s.pilot,...patch}}),legacy);
+});

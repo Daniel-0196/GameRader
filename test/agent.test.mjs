@@ -645,3 +645,142 @@ test('the second classification cannot shift the action target',async t=>{
     summary:{kind:'story',box:[230,900+i++,90,25],layouts:[{flags:['play']},{flags:['play']}]}})});
   assert.equal(row.outcome,'held');assert.equal(row.used,0);
 });
+
+// Recreate the timer each tick via runPilot. Only the simulated foreground,
+// clock and receipts survive. Frames agree within a tick, but their hashes
+// vary between ticks even if the action and target are identical.
+function pilotTimer(t,{lost=false}={}) {
+  folder(t);enroll(cfg);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-15T04:00:00.000Z')});
+  let foreground='gossip',sequence=0;
+  const inputs=[],reads=[];
+  const phone={
+    visibleGame:async()=>foreground,
+    launch:async game=>{foreground=game.id;return true;},
+    launchState:async game=>game.id===foreground?'target':'other-window',
+    executeProposal:async(game,proposal,reserve)=>{
+      reserve();
+      inputs.push(game.id);
+      if (lost && inputs.length===1) throw Error('receipt lost');
+      return true;
+    }
+  };
+  async function tick(ms=90000,gossip='story') {
+    t.mock.timers.tick(ms);
+    const proof=(++sequence).toString(16).padStart(64,'0');
+    return runPilot({phone,
+      think:fact=>({stage:'decided',action:fact==='loading'?'wait':fact,ms:12}),
+      read:async game=>{
+        reads.push(game);
+        const kind=game==='gossip'?gossip:'loading';
+        return {game,stage:'screen',proof,summary:{kind,
+          box:kind==='merge'?[180,510,310,510]:[210,821,180,31],
+          layouts:[{flags:['play']},{flags:['play']}]}};
+      }});
+  }
+  return {tick,inputs,reads};
+}
+
+async function assertOtherTitlesRotate({tick,reads}) {
+  const start=reads.length;
+  for (let i=0;i<8;i++) await tick();
+  for (const id of ['tasty','foodstars']) {
+    assert.ok(reads.slice(start).filter(game=>game===id).length>=2,id+' must keep receiving observations');
+  }
+}
+
+test('a lost receipt cannot trigger another input after rotation, even with fresh frame hashes',async t=>{
+  const timer=pilotTimer(t,{lost:true});
+  const first=await timer.tick();
+  assert.deepEqual([first.used,first.submitted,first.confirmed],[1,0,0]);
+  await assertOtherTitlesRotate(timer);
+  assert.deepEqual(timer.inputs,['gossip']);
+});
+
+test('the same story target after input is not evidence of progress and cannot be replayed',async t=>{
+  const timer=pilotTimer(t);
+  const sent=await timer.tick();
+  assert.equal(sent.outcome,'submitted');
+  const checked=await timer.tick();
+  assert.deepEqual([checked.game,checked.used,checked.submitted,checked.confirmed],['gossip',1,1,0]);
+  assert.notEqual(checked.outcome,'changed');
+  await assertOtherTitlesRotate(timer);
+  assert.deepEqual(timer.inputs,['gossip']);
+});
+
+for (const [fault,file,bytes] of [
+  ['orphaned reservation','pilot-gossip-1.reserved','reserved\n'],
+  ['truncated ledger','pilot-gossip.json','{"game":"gossip",']
+]) {
+  test('pilot keeps both healthy titles active after a ledger failure ('+fault+')',async t=>{
+    const timer=pilotTimer(t);
+    writeFileSync('observer/'+file,bytes,{mode:0o600,flag:'wx'});
+    await assertOtherTitlesRotate(timer);
+    assert.deepEqual(timer.inputs,[]);
+  });
+}
+
+test('cooldown ticks do not count a submission or round and do not delay the first post-check',async t=>{
+  const timer=pilotTimer(t);
+  const first=await timer.tick();
+  assert.equal(first.outcome,'submitted');
+  const before=timer.reads.length;
+  for (const ms of [0,5000,59999]) {
+    const waiting=await timer.tick(ms,'merge');
+    assert.deepEqual([waiting.game,waiting.outcome,waiting.rounds,waiting.used,waiting.submitted,waiting.confirmed],
+      ['gossip','waiting',first.rounds,1,1,0]);
+    assert.equal(timer.reads.length,before);
+  }
+  const checked=await timer.tick(1,'merge');
+  assert.deepEqual([checked.game,checked.outcome,checked.rounds,checked.used,checked.submitted,checked.confirmed],
+    ['gossip','changed',first.rounds+1,1,1,1]);
+  assert.ok(timer.reads.length>before);
+  assert.deepEqual(timer.inputs,['gossip']);
+});
+
+import {observerLock} from '../ops/agent.mjs';
+import {spawnSync} from 'node:child_process';
+test('observer lock excludes a second tick and is automatically released on process death',t=>{
+  folder(t);enroll(cfg);
+  const release=observerLock();
+  assert.equal(typeof release,'function');
+  assert.equal(observerLock(),null);
+  release();
+  const url=new URL('../ops/agent.mjs',import.meta.url);
+  const result=spawnSync(process.execPath,['--input-type=module','-e',
+    "import {observerLock} from "+JSON.stringify(url.href)+";if(!observerLock())process.exit(2);process.kill(process.pid,'SIGKILL');"],{timeout:4000});
+  assert.equal(result.signal,'SIGKILL');
+  const again=observerLock();
+  assert.equal(typeof again,'function');
+  again();
+});
+test('interrupted consent and login writes do not reset their individual slots',async t=>{
+  const timer=pilotTimer(t);
+  writeFileSync('observer/pilot-gossip-terms.reserved','reserved\n',{mode:0o600,flag:'wx'});
+  await assertOtherTitlesRotate(timer);
+  assert.deepEqual(timer.inputs,[]);
+});
+
+test('a guard reports only known shared and mismatched signals, never OCR or coordinates',async t=>{
+  folder(t);enroll(cfg);
+  const result=await runPilot({think:k=>({stage:'decided',action:k==='observe'?k:'hold',ms:10}),
+    read:async game=>({game,proof:'d'.repeat(64),stage:'screen',summary:{kind:'blocked',
+      layouts:[{flags:['terms','age','PRIVATE'],labels:[['agree',468,565],['PRIVATE']]},
+        {flags:['terms'],labels:[['agree',458,565]]}]}})});
+  assert.deepEqual(result.cues,{both:['agree','terms'],one:['age']});
+  assert.equal(result.reason,'age');
+  assert.equal(result.submitted,0);
+  assert.doesNotMatch(JSON.stringify(result.cues),/PRIVATE|468|565/);
+});
+test('a missing post-action frame cannot be reported as a newly observed story',async t=>{
+  const timer=pilotTimer(t);
+  await timer.tick();
+  t.mock.timers.tick(66000);
+  const result=await runPilot({phone:{visibleGame:async()=>'tasty'}});
+  assert.equal(result.outcome,'review');
+  assert.equal(result.fact,'observe');
+  assert.equal(result.cues,undefined);
+  assert.equal(result.confirmed,0);
+  await assertOtherTitlesRotate(timer);
+  assert.deepEqual(timer.inputs,['gossip']);
+});

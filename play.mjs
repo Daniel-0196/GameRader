@@ -340,6 +340,58 @@ export function triage(lab, queue) {
   return {source:'review',labVerdict:trace.verdict,review};
 }
 
+// A pilot receipt contributes at most one lab question per installed title.
+// Ignore partial ledgers and stale rounds. Never use the proposed action or
+// changed-screen count as proof of a merge, consent or progress.
+function pilotSamples({pilot,focus,device,coverage}) {
+  const utc=s=>typeof s==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s) &&
+    Number.isFinite(Date.parse(s)) && new Date(s).toISOString()===s;
+  if (!record(pilot) || pilot.enabled!==true || pilot.mode!=='autonomous' || pilot.unavailable ||
+      pilot.model!=='SmolLM2-135M-Instruct-Q8_0' || pilot.limit!==20 || !utc(pilot.updated) ||
+      !Array.isArray(pilot.games) || device.unavailable || focus.unavailable) return [];
+  const count=n=>Number.isSafeInteger(n) && n>=0 && n<1e8;
+  const actions=['terms','google-login','story','merge'];
+  const overlays=['consent','login','energy','purchase','verification','account','unsafe','age','settings','tracking','data'];
+  const batch=[];
+  for (const game of ['gossip','tasty','foodstars']) {
+    const app=device.apps.find(x=>x.game===game);
+    if (app?.playInstalled!==true || typeof app.version!=='string' || app.version.length>48 ||
+        !/^\d+(?:\.\d+)*$/.test(app.version) || (Array.isArray(focus.unsupported) && focus.unsupported.includes(game))) continue;
+    const rows=pilot.games.filter(r=>r?.game===game);
+    if (rows.length!==1) continue;
+    const {at,fact,decision,outcome,reason,rounds,used,submitted,confirmed,calls,ms}=rows[0];
+    const prior=coverage.find(c=>c.game===game);
+    if (!utc(at) || at>pilot.updated || (prior && at<=prior.at) ||
+        ![rounds,used,submitted,confirmed,calls,ms].every(count) || !rounds || !calls ||
+        used>pilot.limit || submitted>used+2 || confirmed>submitted ||
+        ![...actions,'blocked','unknown','loading'].includes(fact) ||
+        ![...actions,'observe','hold','wait'].includes(decision) ||
+        !['pending','submitted','changed','unchanged','guard','review','waiting','held','budget','observed','mismatch'].includes(outcome) ||
+        ![...overlays,'ambiguous','unknown','loading','same-screen','model','review','none','unstable'].includes(reason)) continue;
+    // 'observe' and technical/foreground failures carry no fresh screen.
+    // A waiting copy of an earlier submission is not another observation.
+    if ((outcome==='waiting' && (fact!=='loading' || reason!=='loading')) ||
+        (['submitted','changed','unchanged'].includes(outcome) && !submitted) ||
+        (outcome==='changed' && !confirmed) ||
+        (outcome==='held' && !['same-screen','unstable'].includes(reason))) continue;
+    const overlay=['guard','review'].includes(outcome) || ['terms','google-login','blocked'].includes(fact) ||
+      overlays.includes(reason);
+    const merge=!overlay && fact==='merge';
+    batch.push({game,at,fact,outcome,retest:merge?'mergeBestPair':'uiSnapshot',
+      labCheck:overlay?'verifyOverlayBlocksInput':merge?'verifyConsumptionAndUpgrade':'verifyStableFrames',
+      blocked:Number(overlay)});
+  }
+  return batch;
+}
+
+function focusCases(lab,sample) {
+  const q={schema:'observer-review/v1',samples:sample.length,repeated:0,skipped:0,
+    entries:sample.map(({game,retest,blocked})=>({game,retest,segments:1,blocked}))};
+  const result=triage(lab,q);
+  return {labVerdict:result.labVerdict,
+    cases:sample.map((s,i)=>({...s,labPrimitiveEvidence:result.review[i].labEvidence,checkStatus:'pending'}))};
+}
+
 // The status-only observer exposes a last reading per title. Keep this
 // separate from the full history queue. The local lab report can attest to
 // an observation primitive, never the cloud prompt or dismissal of a dialog.
@@ -379,12 +431,9 @@ export function focusReview(lab,status) {
     check(blocked || stable>0);
     sample.push({game,at,last,retest,labCheck,blocked});
   }
-  const q={schema:'observer-review/v1',samples:sample.length,repeated:0,skipped:0,
-    entries:sample.map(({game,retest,blocked})=>({game,retest,segments:1,blocked}))};
-  const result=triage(lab,q);
-  return {schema:'focus-review/v1',source:'latest-per-game',labVerdict:result.labVerdict,
-    cases:sample.map((s,i)=>({...s,labPrimitiveEvidence:result.review[i].labEvidence,
-      checkStatus:'pending'})),executed:0,modelCalls:0};
+  const pilot=pilotSamples(status);
+  return {schema:'focus-review/v1',source:'latest-per-game',...focusCases(lab,sample),
+    ...(pilot.length?{pilotCases:focusCases(lab,pilot).cases}:{}),executed:0,modelCalls:0};
 }
 
 // This manual checklist deliberately has no play-evidence schema, verdict or steps.

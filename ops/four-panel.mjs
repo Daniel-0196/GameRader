@@ -156,6 +156,8 @@ const reasons=new Map(Object.entries({
   consent:'协议提示待核',login:'登录提示待核',energy:'可能消耗体力',purchase:'疑似购买提示',
   verification:'验证提示待核',account:'账号提示待核',ambiguous:'操作目标不明确',unknown:'原因待核',
   loading:'游戏加载中',foreground:'前台未确认',idle:'设备空闲状态待核','same-screen':'与上次画面相同',
+  age:'疑似年龄声明',settings:'发现设置选项',tracking:'发现跟踪或可选授权提示',data:'发现数据处理提示',
+  profile:'需选择游戏档案',permission:'系统权限提示',recognition:'未取得有效识别结果',unstable:'两次画面不一致',
   unsupported:'暂不支持',unsafe:'未通过安全检查',model:'模型结果待核',review:'需要复核',none:''
 }));
 const pilot=data.pilot;
@@ -171,6 +173,7 @@ const agentStatus=!present?'暂无模型记录':!identified?'模型状态待核�
 function pilotView(id) {
   const row=identified?get(pilot.games,id):null;
   if (!row) return null;
+  if (row.reason==='ledger' && row.outcome==='review') return {outcome:'计数异常，已隔离',tone:'attention'};
   const at=utc(row.at);
   const {rounds,used,submitted,confirmed}=row;
   const counts=[rounds,used,submitted,confirmed].every(numeric) && budget!==null &&
@@ -320,10 +323,10 @@ const gamePanel=g=>{
   const time=a?.at?fmt(a.at):'';
   return '<section class="agentgame '+g.id+'"><div class="agenttop"><a href="#'+g.id+'">'+title(g)+'</a><small>'+time+'</small></div>'+
     '<div class="tallies">'+tally('轮次',a?.rounds)+tally('已发送',a?.submitted)+tally('确认画面变化',a?.confirmed)+'</div>'+
-    '<div class="allowance"><span>动作预算</span><meter min="0" max="'+(budget??1)+'" value="'+(a?.used??0)+'" aria-label="已用动作额度"'+
+    '<div class="allowance"><span>剧情与合成步数</span><meter min="0" max="'+(budget??1)+'" value="'+(a?.used??0)+'" aria-label="已用剧情与合成额度"'+
       (a?.counts?'':' hidden')+'></meter><b>'+(a?.used??'—')+' / '+(budget??'—')+'</b></div>'+
     '<div class="steps">'+stepCell('画面线索',a?.fact??'—')+stepCell('模型提议',a?.decision??'—')+
-    stepCell('后验结果',a?.outcome??fallback,a?.tone??'neutral')+'</div>'+
+    stepCell('本轮结果',a?.outcome??fallback,a?.tone??'neutral')+'</div>'+
     (a?.reason?'<p class="reason">本轮原因 · '+a.reason+'</p>':'')+'</section>';
 };
 const receipt=entries.length?'<div class="receipts"><b>早前人工授权记录</b>'+
