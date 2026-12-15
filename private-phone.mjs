@@ -277,8 +277,8 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
       const m=/^mCurrentFocus=Window\{[\da-fA-F]+ u0 com\.android\.vending\/([\w.$]+)\}$/.exec(await adb(['shell',focus]));
       if (!m || sensitive.test(m[1])) return null;
       const name=expand(m[1]);
-      const publicClass=s=>/^(?:com\.android\.vending|com\.google\.android\.(?:finsky|play))\.(?:[a-zA-Z_]+\.){0,10}[a-zA-Z_]+Activity$/.test(s) &&
-        s.length<=144 && !sensitive.test(s) ? s : null;
+      const publicClass=s=>/^(?:com\.android\.vending|com\.google\.android\.(?:finsky|play))\.(?:[A-Za-z_][\w$]*\.){0,12}[a-zA-Z_][\w$]*$/.test(s) &&
+        s.length<=144 && !/\d{3}/.test(s) && !sensitive.test(s) ? s : null;
       const info={activity:publicClass(name),link:null,launcher:null,screen:'unavailable'};
       for (const [key,intent] of [['link','-a android.intent.action.VIEW -d market://details?id='+pkg],
           ['launcher',launcher]]) {
@@ -288,7 +288,15 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           if (component) info[key]=publicClass(expand(component[1]));
         } catch {}
       }
-      if (!info.activity || /dialog|onboard|overlay|optin|setup|parent|challenge/i.test(name)) return info;
+      if (!info.activity) {
+        // A vendor may obfuscate its class name. Classify it without ever
+        // exporting a non-Play namespace. Verify the resumed activity locally.
+        if (/\d{3}/.test(name)) return info;
+        const top=await adb(['shell',"dumpsys activity activities | sed -nE 's/^[[:space:]]*(mResumedActivity|topResumedActivity): ActivityRecord\\{[^ ]+ u0 com[.]android[.]vending\\/([a-zA-Z0-9_.$]+) .*/\\2/p'"]);
+        if (!top || !top.split('\n').every(c=>expand(c)===name)) return info;
+        info.activity='play-resumed';
+      }
+      if (/dialog|onboard|overlay|optin|setup|parent|challenge/i.test(name)) return info;
       // No navigation or input on a window we do not yet recognize. Only
       // report an enum from the local checker, never coordinates or XML.
       try {

@@ -447,3 +447,13 @@ test('Play metadata never surfaces unrelated windows, activity arguments or acco
     assert.ok(!f.calls.some(c=>['page','listing','tap'].includes(c.kind)));
   }
 });
+
+test('a nonstandard public store class is diagnostic data only, never a grant to tap',async()=>{
+  const f=setup({...listingPage,focus:listingPage.focus(2).replace('MainActivity','MainActivityV2'),
+    resolve:'com.android.vending/.AssetBrowserActivity'});
+  const info=await f.adapter.storeInfo(phoneGames[0]);
+  assert.equal(info.screen,'details');
+  assert.equal(info.activity,'com.google.android.finsky.activities.MainActivityV2');
+  assert.equal(await f.adapter.inspectListing(phoneGames[0]),'store-window');
+  assert.equal(f.calls.some(c=>c.kind==='tap'),false);
+});
