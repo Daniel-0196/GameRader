@@ -36,7 +36,9 @@ function clean({game,stage,at,detail}) {
   if (typeof detail==='string' && pageStates.includes(detail)) result.detail=detail;
   return result;
 }
-export const pageStates=['package','blocked','button','obscured','detail','unavailable','ambiguous','guard','title','publisher','install','invalid',
+export const pageStates=['idle-check','page-read','focus-changed','page-ready','not-store','focus-invalid','store-window',
+  'blocked-account','blocked-subscription','blocked-payment','blocked-safety','blocked-overlay','blocked-disclosure','blocked-other',
+  'package','blocked','button','obscured','detail','unavailable','ambiguous','guard','title','publisher','install','invalid',
   'layout','unstable','window','bounds','metadata','loading','identity','dialog','anchor','action','size',
   'wrong-app','developer','no-install','sensitive','wrong-size','no-page','invalid-xml','no-button'];
 export function focusStatus() {
@@ -85,6 +87,13 @@ export async function rotate({phone,device,rows,active,observe,sleep,now=()=>Dat
   };
   check();fresh();
   const previous=auth.state;
+  if (previous?.stage==='check-focus' && !auth.reserved.includes(previous.game) &&
+      device.apps.some(a=>a.game===previous.game && a.playInstalled===false && a.version===null) &&
+      typeof phone.inspectListing==='function' && now()<auth.installUntil) {
+    const detail=await phone.inspectListing(selectedGames.find(g=>g.id===previous.game));
+    check();
+    return put(previous.game,'check-focus',detail);
+  }
   // A rejected store screen or a pending/ambiguous installation is never retried.
   if (previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
       !device.apps.some(a=>a.game===previous.game && a.playInstalled===true)) return previous;

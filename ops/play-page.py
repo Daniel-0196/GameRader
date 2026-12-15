@@ -31,6 +31,38 @@ def fail(code):
     return {'status': code}
 
 
+# Diagnostics run only AFTER the unchanged blocking decision. Priority is
+# deterministic even when a dialog exposes several labels in different nodes.
+ACCOUNT = re.compile(r'\b(?:sign[ -]?in|log[ -]?in|account[s]?|password|passkey|pin|verif\w+|authenticat\w+|captcha)\b|登录|账号|帐号|密码|验证|驗證|賬戶|登入', re.I)
+SUBSCRIPTION = re.compile(r'\b(?:subscribe|subscription|free trial|play pass)\b|订阅', re.I)
+PAYMENT = re.compile(r'[$€£¥￥₹₩₽₫₺฿₱₦₪₴]|\b(?:USD|HKD|CAD|AUD|EUR|GBP|CNY|JPY|INR|SGD|pay(?:ment|ments)?|billing|buy|purchase[sd]?|redeem)\b|\b\d+[.,]\d{2}\b|支付|付款|购买|付费|購買', re.I)
+SAFETY = re.compile(r'\b(?:confirm\w*|permission[s]?|terms|accept|agree|approve|allow|deny)\b|确认|同意|許可', re.I)
+PRIORITY = ('account', 'subscription', 'payment', 'safety', 'overlay', 'disclosure', 'other')
+
+
+def blocked(nodes):
+    categories = {'other'}
+    for n in nodes:
+        if n.get('password') == 'true':
+            categories.add('account')
+        if OVERLAY.search(n.get('class', '') + ' ' + n.get('resource-id', '')):
+            categories.add('overlay')
+        for key in ('text', 'content-desc', 'hint'):
+            word = ' '.join(n.get(key, '').split())
+            if not BLOCK.search(word) or DISCLOSURE.fullmatch(word):
+                continue
+            # A longer disclosure stays blocked. Do not mislabel it as an
+            # actual purchase unless the remaining words contain a payment cue.
+            rest = DISCLOSURE.sub(' ', word)
+            if word != rest:
+                categories.add('disclosure')
+            for tag, pattern in (('account', ACCOUNT), ('subscription', SUBSCRIPTION),
+                                 ('payment', PAYMENT), ('safety', SAFETY)):
+                if pattern.search(rest):
+                    categories.add(tag)
+    return {'status': 'blocked', 'detail': next(tag for tag in PRIORITY if tag in categories)}
+
+
 def rect(node):
     m = RECT.fullmatch(node.get('bounds', ''))
     if not m:
@@ -68,11 +100,11 @@ def classify(game, data):
     labels = {}
     for n in nodes:
         if OVERLAY.search(n.get('class', '') + ' ' + n.get('resource-id', '')) or n.get('password') == 'true':
-            return fail('blocked')
+            return blocked(nodes)
         words = {' '.join(n.get(k, '').split()) for k in ('text', 'content-desc', 'hint')} - {''}
         labels[n] = words
         if any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words):
-            return fail('blocked')
+            return blocked(nodes)
         if any(s in titles for s in words):
             title_nodes.append(n)
         if developer in words:

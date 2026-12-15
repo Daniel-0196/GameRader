@@ -51,7 +51,12 @@ def invoke(root, game='gossip'):
 class PlayPage(unittest.TestCase):
     def rejected(self, root, code=None, game='gossip'):
         response = invoke(root, game)
-        self.assertEqual(set(response), {'status'})
+        if response['status'] == 'blocked':
+            self.assertEqual(set(response), {'status', 'detail'})
+            self.assertIn(response['detail'], {'safety', 'disclosure', 'account', 'payment',
+                                               'subscription', 'overlay', 'other'})
+        else:
+            self.assertEqual(set(response), {'status'})
         self.assertNotEqual(response['status'], 'ready')
         if code:
             self.assertEqual(response['status'], code)
@@ -111,6 +116,38 @@ class PlayPage(unittest.TestCase):
         root = sample()
         node(root[0], 'Install', '[10,840][672,950]', click=True)
         self.rejected(root, 'install')
+
+    def test_blocked_detail_only(self):
+        for tag, words in {
+            'safety': ['Accept terms', 'Allow', 'Confirm', 'permission', '同意'],
+            'disclosure': ['Contains ads. In-app purchases', 'Offers in-app purchases'],
+            'account': ['Verify your identity', 'account private-value', '输入密码'],
+            'payment': ['Buy now', '$4.99', 'In-app purchases $0.99', '付款'],
+            'subscription': ['Google Play Pass', 'In-app purchases · Subscribe', 'Free trial', '订阅'],
+            'other': ['Cancel', 'Sponsored', 'Try again', 'Open'],
+        }.items():
+            for word in words:
+                for key in ('text', 'content-desc', 'hint'):
+                    root = sample()
+                    node(root[0], rect='[3,893][700,950]').set(key, word)
+                    self.assertEqual(invoke(root), {'status': 'blocked', 'detail': tag})
+        for password, tag in [('true', 'account'), ('false', 'overlay')]:
+            root = sample()
+            node(root[0], cls='Dialog').set('password', password)
+            self.assertEqual(invoke(root), {'status': 'blocked', 'detail': tag})
+
+    def test_diagnostics_do_not_decide_and_do_not_echo(self):
+        root = sample()
+        self.assertEqual(invoke(root), {'status': 'ready', 'x': 360, 'y': 492})
+        modal = node(root[0], cls='BottomSheet', desc='private-value')
+        for text, tag in [('Cancel', 'overlay'), ('Accept', 'safety'), ('HKD 4', 'payment'),
+                          ('Subscribe', 'subscription'), ('Sign in', 'account')]:
+            node(modal, text)
+            self.assertEqual(invoke(root), {'status': 'blocked', 'detail': tag})
+        result = subprocess.run([sys.executable, '-B', str(SCRIPT), 'gossip'],
+                                input=ET.tostring(root, encoding='utf-8'), capture_output=True, check=True)
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual(json.loads(result.stdout), {'status': 'blocked', 'detail': 'account'})
 
     def test_button_state(self):
         for prop, val in [('enabled', 'false'), ('clickable', 'false'), ('visible-to-user', 'false'),

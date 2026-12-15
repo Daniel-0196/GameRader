@@ -388,3 +388,23 @@ test('wrong store, unconfirmed page, changed layout, invalid reservation or new 
     assert.equal(attempted,Object.keys(patch).length===0?1:0);
   }
 });
+
+test('inspect a held Play page without launching, tapping or exporting coordinates',async()=>{
+  for(const [patch,expected] of [
+    [{},'page-ready'],[{focus},'not-store'],[{focus:listingPage.focus(2).replace('MainActivity','LoginActivity')},'sensitive'],
+    [{focus:listingPage.focus(2).replace('MainActivity','Unknown')},'store-window'],
+    [{reviewPage:()=>({status:'blocked',detail:'payment'})},'blocked-payment'],
+    [{reviewPage:()=>({status:'blocked',detail:'PRIVATE'})},'blocked'],
+    [{page:'PRIVATE'},'invalid-xml']]) {
+    const f=setup({...listingPage,focus:listingPage.focus(2),...patch});
+    assert.equal(await f.adapter.inspectListing(phoneGames[0]),expected);
+    assert.equal(f.calls.some(c=>['listing','tap','start'].includes(c.kind)),false);
+  }
+});
+test('the four-game adapter reports only a selected foreground under its own scope',async()=>{
+  const cohort=['gossip','tasty','travel','foodstars'];
+  for(const {id,pkg} of phoneGames){
+    const f=setup({...listingPage,focus:focus.replace(game.pkg,pkg),env:{RADAR_SCREEN_GAMES:cohort.join(',')}});
+    assert.equal(await f.adapter.visibleGame(),cohort.includes(id)?id:null);
+  }
+});

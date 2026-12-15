@@ -380,3 +380,16 @@ test('only four matching readings from a selected game can contribute semantic f
   }
   assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
 });
+
+test('a check-focus diagnostic cannot reserve, launch or tap',async t=>{
+  folder(t);enroll(cfg);activate();
+  const phone={freeListing:async()=>{throw Error();}};
+  const params={active:()=>true,device:cohort(),rows:[],phone};
+  assert.equal((await rotate(params)).stage,'check-focus');
+  let reads=0;
+  phone.inspectListing=async g=>{reads++;assert.equal(g.id,'gossip');return 'page-ready';};
+  const result=await rotate(params);
+  assert.equal(result.detail,'page-ready');
+  assert.equal(reads,1);
+  assert.deepEqual(focusStatus().reserved,[]);
+});

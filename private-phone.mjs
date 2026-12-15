@@ -189,14 +189,20 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     ensure(state.split('\n').map(l => l.trim()).sort().join('\n') === 'inputRestricted=false\nshowing=false');
     checkPower(await adb(['shell', power]));
   }
-  async function focused() {
+  async function focusClass() {
     await idle();
     const line = await adb(['shell', focus]);
     const result = /^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
-    ensure(result && !sensitive.test(result[2]));
-    if (result[1]===play && selected)
-      ensure(/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(result[2]));
+    if (!result) return 'focus-invalid';
+    if (sensitive.test(result[2])) return 'sensitive';
+    if (result[1]===play && selected &&
+        !/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(result[2])) return 'store-window';
     return result[1];
+  }
+  async function focused() {
+    const result=await focusClass();
+    ensure(!['focus-invalid','sensitive','store-window'].includes(result));
+    return result;
   }
   function target(game) {
     const pkg = packages.get(game?.id);
@@ -226,10 +232,28 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
       const start=bytes.indexOf('<?xml'), end=bytes.lastIndexOf('</hierarchy>');
       if (start!==0 || end<=0 || !/^(?:UI (?:hierarchy|hierchary) dumped to: \/dev\/tty)?$/.test(bytes.toString('utf8',end+12).trim()))
         return {status:'invalid-xml'};
-      return reviewPage(game.id,bytes.subarray(start,end+12));
+      const result=reviewPage(game.id,bytes.subarray(start,end+12));
+      if (result?.status==='blocked' && ['account','subscription','payment','safety','overlay','disclosure','other'].includes(result.detail))
+        return {status:'blocked-'+result.detail};
+      return result;
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // Only classify the page that is already visible. Neither a deep link nor
+    // an input can be issued here, even when the button is ready.
+    async inspectListing(game) {
+      target(game);
+      let failure='idle-check';
+      try {
+        const state=await focusClass();
+        if (state!==play) return ['focus-invalid','sensitive','store-window'].includes(state)?state:'not-store';
+        failure='page-read';
+        const result=await page(game);
+        failure='focus-changed';
+        ensure(await focused()===play);
+        return result.status==='ready'?'page-ready':result.status;
+      } catch {return failure;}
+    },
     async freeListing(game,reserve) {
       return guarded(async()=>{
         const pkg=target(game);
