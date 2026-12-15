@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromPlay, fromRadar, compare, review, coach, fromDevice, cadence, createPaceMonitor } from '../play.mjs';
 import { games, History } from '../history.mjs';
+import { focusReview } from '../play.mjs';
+import { selectedIds } from '../phone-catalog.mjs';
 
 const privateText = 'DO_NOT_EXPORT';
 const lab = steps => ({ schemaVersion: 1, verdict: 'PASS', ok: true, steps,
@@ -17,6 +19,24 @@ const merging = { ...confirmed, requested: 2, executed: 2, confirmed: 2,
   merges: [{ confirmed: true }, { confirmed: true }] };
 const event = { id: 'screen-' + 'a'.repeat(24), title: privateText, detail: privateText };
 const screen = { game: games[0], source: 'screen', events: [event] };
+
+test('focus review links only verified foreground cues and keeps specific lab checks pending',()=>{
+  const trace=fromPlay(lab([observed]));
+  const at='2026-12-15T03:38:00.000Z';
+  const apps=selectedIds.map(game=>({game,playInstalled:game!=='travel',version:game==='travel'?null:'1.2'}));
+  const status={device:{apps},focus:{selected:selectedIds},coverage:selectedIds.map((game,i)=>({
+    game,at,checks:3,withFrame:1,stable:i===1?1:0,
+    last:['screen-guard','hint-merge','hint-event','foreground'][i],text:privateText
+  }))};
+  const report=focusReview(trace,status);
+  assert.deepEqual(report.cases.map(r=>[r.game,r.retest,r.labPrimitiveEvidence,r.checkStatus]),[
+    ['gossip','uiSnapshot','confirmed','pending'],['tasty','mergeBestPair','missing','pending']]);
+  assert.equal(report.cases[0].labCheck,'verifyOverlayBlocksInput');
+  assert.equal(report.executed,0);
+  assert.ok(!JSON.stringify(report).includes(privateText));
+  status.coverage[1].stable=0;
+  assert.throws(()=>focusReview(trace,status));
+});
 
 test('v1 steps without action types require effects for each primitive', () => {
   const out = fromPlay(lab([observed,

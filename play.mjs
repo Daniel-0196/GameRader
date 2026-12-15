@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { clock, games as catalog } from './history.mjs';
-import { phoneIds as games } from './phone-catalog.mjs';
+import { phoneIds as games, selectedIds } from './phone-catalog.mjs';
 
 // Offline evidence only. Never deserialize executable plans, paths or screenshots.
 const schema = 'play-evidence/v1';
@@ -340,6 +340,53 @@ export function triage(lab, queue) {
   return {source:'review',labVerdict:trace.verdict,review};
 }
 
+// The status-only observer exposes a last reading per title. Keep this
+// separate from the full history queue. The local lab report can attest to
+// an observation primitive, never the cloud prompt or dismissal of a dialog.
+export function focusReview(lab,status) {
+  const {focus,device,coverage}=status;
+  check(JSON.stringify(focus?.selected)===JSON.stringify(selectedIds) &&
+    Array.isArray(device?.apps) && Array.isArray(coverage));
+  const links={
+    'hint-event':['routeTo','verifyEventWindow'],
+    'hint-merge':['mergeBestPair','verifyConsumptionAndUpgrade'],
+    'hint-order':['uiSnapshot','verifyOrderReadOnly'],
+    'hint-feature':['uiSnapshot','verifyStableFrames'],
+    'hint-continue':['uiSnapshot','verifyStableFrames'],
+    'hint-instruction':['uiSnapshot','verifyStableFrames'],
+    'screen-guard':['uiSnapshot','verifyOverlayBlocksInput'],
+    'cost-or-guard':['uiSnapshot','verifyOverlayBlocksInput'],
+    'energy-hint':['uiSnapshot','verifyOverlayBlocksInput'],
+    'unclassified':['uiSnapshot','verifyStableFrames'],
+    'disagreement':['uiSnapshot','verifyStableFrames'],
+    'loading':['uiSnapshot','verifyStableFrames'],
+  };
+  const sample=[];
+  for (const game of selectedIds) {
+    const apps=device.apps.filter(a=>a.game===game);
+    const rows=coverage.filter(c=>c.game===game);
+    check(apps.length===1 && rows.length<=1);
+    const [row]=rows;
+    if (!row || apps[0].playInstalled!==true || typeof apps[0].version!=='string' ||
+        apps[0].version.length>48 || !/^\d+(?:\.\d+)*$/.test(apps[0].version)) continue;
+    const {at,last,checks,withFrame,stable}=row;
+    check(typeof at==='string' && new Date(at).toISOString()===at &&
+      [stable,withFrame,checks].every(n=>Number.isSafeInteger(n) && n>=0 && n<=96) &&
+      stable<=withFrame && withFrame<=checks);
+    if (!withFrame || typeof last!=='string' || !Object.hasOwn(links,last)) continue;
+    const [retest,labCheck]=links[last];
+    const blocked=Number(!last.startsWith('hint-'));
+    check(blocked || stable>0);
+    sample.push({game,at,last,retest,labCheck,blocked});
+  }
+  const q={schema:'observer-review/v1',samples:sample.length,repeated:0,skipped:0,
+    entries:sample.map(({game,retest,blocked})=>({game,retest,segments:1,blocked}))};
+  const result=triage(lab,q);
+  return {schema:'focus-review/v1',source:'latest-per-game',labVerdict:result.labVerdict,
+    cases:sample.map((s,i)=>({...s,labPrimitiveEvidence:result.review[i].labEvidence,
+      checkStatus:'pending'})),executed:0,modelCalls:0};
+}
+
 // This manual checklist deliberately has no play-evidence schema, verdict or steps.
 const deviceGames = catalog.map(game => game.id);
 const nextChecks = new Map([
@@ -396,6 +443,7 @@ function readRadar(day = clock().day) {
 }
 
 function main([op, ...args]) {
+  if (op === 'focus' && args.length === 2) return focusReview(...args.map(readTrace));
   if (op === 'triage' && args.length === 2) return triage(...args.map(readTrace));
   if (op === 'device' && args.length === 1) return fromDevice(readTrace(args[0]));
   if (op === 'coach' && args.length === 1) return coach(readTrace(args[0]));

@@ -145,9 +145,13 @@ sudo -n "${observer[@]}" queue
 # 在本地用上面的 JSON 保存为 queue.json 后，与已有的 play-cli 验收对照
 node play.mjs lab acceptance-report.json > lab.json
 node play.mjs triage lab.json queue.json
+# 只拿到状态摘要时，每款最多取最后一次有画面的读数
+node play.mjs focus lab.json status.json
 ```
 
 `segments` 统计不同提示段，`blocked` 统计其中无法确认的段数。复测项只使用 `uiSnapshot`、`mergeBestPair`、`tapGenerator`、`routeTo`。其中 `labEvidence` 的 `missing` 表示该报告未覆盖对应原语，`review` 表示需复核，`confirmed` 只代表该 GameLab 报告中的同名原语已通过。队列不包含坐标、技能参数或触屏指令。云手机观察不能证明任何一次动作已完成，也不会写回团队技能库或改动日报。
+
+`focus` 只读取已验证安装的四款游戏各自最近一条记录，跳过前台不明和未取得画面的记录。`labPrimitiveEvidence` 标注已有验收对通用原语的覆盖。`labCheck` 列出有待单独验证的行为，例如弹窗遮挡期间不得向底层发送操作。已有截图验收不能证明新场景通过，故 `checkStatus` 保持 `pending`。
 
 ### 连续观察与失败复查
 
