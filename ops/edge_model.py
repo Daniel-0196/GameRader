@@ -133,16 +133,20 @@ def predict(fact):
     available=int(re.search(r'^MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text(),re.M)[1])
     check(available>=245760,'low-memory')
     cmd=['./llama-completion','-m','./policy.gguf','--offline','-no-cnv','--no-display-prompt',
-         '--simple-io','--color','off','-lv','0','--no-escape','--no-perf','--no-warmup','--mmap','--no-repack',
+         '--simple-io','--color','off','-lv','2','--no-escape','--no-perf','--no-warmup','--mmap','--no-repack',
          '--fit','off','-ngl','0','-t','1','-tb','1','-c','256','-b','32','-ub','32','-n','1','--temp','0',
          '--grammar','root ::= "A" | "B" | "C" | "D" | "E" | "F" | "G"','-p',prompt(fact)]
     start=time.monotonic()
-    p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':'.'},cwd=ROOT,stdin=subprocess.DEVNULL,
+    p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':'.','GGML_BACKEND_PATH':'./libggml-cpu-haswell.so'},
+                     cwd=ROOT,stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12)
     if p.returncode:
         err=p.stderr.decode('utf8','ignore')
         arg=re.search(r'(?:argument|option):? [\x27"]?(-[a-z-]+)',err)
-        return {'stage':'runtime','code':p.returncode,'arg':arg[1] if arg and arg[1] in cmd else None,
+        issues=[k for k in ['backend','cpu','unable to load','cannot open','invalid','permission','prompt',
+                            'failed to load model','failed to create','argument','context','grammar','not found',
+                            'cache','unrecognized','unknown option','no such file','path','directory'] if k in err.lower()]
+        return {'stage':'runtime','code':p.returncode,'arg':arg[1] if arg and arg[1] in cmd else None,'issues':issues,
                 'linker':'shared libraries' in err,'memory':'alloc' in err.lower()}
     answer=p.stdout.decode('ascii','ignore').strip()
     if answer not in ACTIONS:
@@ -154,7 +158,10 @@ def main(action):
         return install()
     verify()
     if action=='bench':
-        results={k:predict(k) for k in FACTS}
+        results={}
+        for k in FACTS:
+            results[k]=predict(k)
+            if results[k]['stage']!='decided': break
         return {'stage':'benchmark','model':MODEL,'cases':results,'peakKiB':resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}
     return predict(action)
 
