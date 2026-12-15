@@ -44,6 +44,7 @@ function clean(data) {
   if(data.rechecked===true)out.rechecked=true;
   if(data.resolvedEdges===true)out.resolvedEdges=true;
   if(data.faint===true)out.faint=true;
+  if(data.batches!==undefined)out.batches=numbers([data.batches],[4])[0];
   if(data.protectedCounters!==undefined)out.protectedCounters=numbers([data.protectedCounters],[12])[0];
   if(data.occlusion)out.occlusion=occlusion(data.occlusion);
   if(data.probe) {
@@ -197,8 +198,15 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   // One independent sample may resolve a fixed edge counter. Nothing
   // previously matched, submitted, or flagged as a payment can enter here.
   const signals=old?.occlusion?.signals;
+  const priorBatches=old && old.traceAt===trace?.at?
+    old.batches??1+Number(!!old.rechecked)+Number(!!old.resolvedEdges):0;
+  // Obsolete receipts may record the same static rectangle as both a
+  // protected counter and a digit warning. Re-measure from scratch with
+  // the joint detector. Cap all diagnostic paths together, across restarts.
+  const fixed=old?.protectedCounters===1 && !old.batches && signals?.length>=2 &&
+    signals.every(v=>v[0]===3 && v[2]===3 && !v[8] && same(v.slice(4,8),signals[0].slice(4,8)));
   const recheck=live && old?.traceAt===trace?.at && old?.stage==='decoration' &&
-    old.consensus && !old.rechecked && !old.readback && old.occlusion?.stage==='measured' &&
+    old.consensus && (!old.rechecked || fixed) && !old.readback && old.occlusion?.stage==='measured' &&
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     old.pulse?.[4]===1 && old.pulse[5]===0 && localized(old.zones) &&
     sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
@@ -223,7 +231,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     !!directed(old.grid,old.pair,old.motion) && Date.parse(old.at)>=Date.parse(trace.at) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
   const previous=recheck || edge || (!live && (spatial||pulse||probe||consensus))?null:old;
-  if (!active() || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
+  if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
   try {
@@ -255,6 +263,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     clip.fill(0);
     const data=analyze(stream,python,left,false,!!pulse,!!probe,!!consensus);
     const safe=clean(data);
+    if(live)safe.batches=priorBatches+1;
     if(recheck || (edge && old.rechecked))safe.rechecked=true;
     if(edge || (recheck && old.resolvedEdges))safe.resolvedEdges=true;
     if(data.anchors?.length)safe.protectedCounters=data.anchors.length;
@@ -274,7 +283,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     return {view,proof:issue(proof)};
   } catch {
     clearLock(proof?.lock);
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck,resolvedEdges:!!edge})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse,probed:!!probe,consensus:!!consensus,rechecked:!!recheck,resolvedEdges:!!edge,
+      ...(live?{batches:priorBatches+1}:{})})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

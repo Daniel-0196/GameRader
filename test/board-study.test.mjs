@@ -417,3 +417,20 @@ for(const peak of [9,14])test('only a faint pointer silhouette can nominate one 
   } else assert.equal(check,undefined);
   assert.equal(await run(),undefined);
 });
+
+test('an older static-counter conflict needs a new batch and cannot reopen a closed batch limit',async t=>{
+  const {gate,trace,data}=batch(t);
+  const b=[91,92,114,145,11014];
+  const zones={samples:6,regions:[11014,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[3,11,3,74,103,122,17,20,0],[3,11,3,70,103,122,17,20,0]];
+  const raw={...data,at:new Date().toISOString(),traceAt:trace.at,game:'tasty',clear:6,identical:1,
+    stage:'decoration',consensus:true,calibrated:true,protectedCounters:1,occlusion:{stage:'measured',signals},
+    rechecked:true,resolvedEdges:true,zones,pulse:[6,11152,47,64,1,0]};
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(raw),{mode:0o600});
+  const run=()=>gate({live:true,analyze:()=>raw});
+  const view=await run();
+  assert.equal(view.view.batches,4);
+  assert.equal(view.proof,undefined);
+  assert.equal(await run(),undefined);
+  assert.equal(stillStatus().batches,4);
+});

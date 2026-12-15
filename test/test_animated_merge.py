@@ -282,6 +282,22 @@ class ClearBatch(unittest.TestCase):
         moving[128,107]=True
         self.assertEqual(check(number),(True,[]))
 
+    def test_only_identically_registered_static_readings_can_corroborate_a_counter(self):
+        moving=np.zeros((150,120),dtype=bool)
+        def check(a,b,offset=0):
+            anchors=[]
+            def read(frame,extra,_):
+                if not extra:
+                    yield [11,3,73,103,122+frame*offset,17,20,(a,b)[frame]]
+            return still.stable_text([0,1],[0,1],moving,read,anchors=anchors),anchors
+        self.assertEqual(check('4','(4)'),(False,[[103,122,17,20]]))
+        self.assertTrue(check('4','(4)',1)[0])
+        self.assertTrue(check('(4)','(4)')[0])
+        for bad in ['4m','4s','4h','4x','x4','+4','4:2','-4','$4','4.5','pay4']:
+            self.assertTrue(check('4',bad)[0],bad)
+        moving[131,113]=True
+        self.assertTrue(check('4','(4)')[0])
+
     def test_grid_consensus_must_cover_both_temporal_ends(self):
         frames=[scene()]*18
         wrong=[45,378,900,7,5]

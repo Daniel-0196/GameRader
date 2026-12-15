@@ -151,6 +151,10 @@ def stable_text(frames,indices,movable,read=readings,reasons=None,anchors=None):
     # Protect all purchase/choice strings and multi-digit readings, a confident
     # digit, repeated overlapping digits, and stable text. Never output words.
     seen=[]
+    # OCR on the padded crop can split a single counter or attach a glyph
+    # from the surrounding art. Group exact, entirely stationary boxes, not
+    # similar strings, and never let a price or timer participate.
+    stationary={}
     def explain(reason,hit):
         if reasons is not None:
             reasons.append([reason,*hit])
@@ -164,12 +168,20 @@ def stable_text(frames,indices,movable,read=readings,reasons=None,anchors=None):
                 # this edge can be protected, and only if its entire overlap
                 # is unchanged in all frames. Price marks are always kind 1.
                 if (anchors is not None and kind in (2,3) and not overlap and
-                        x>=80 and x+w==120 and y>=105 and h<=35 and
-                        re.fullmatch(r'[0-9]{1,2}',word)):
-                    box=[x,y,w,h]
-                    if box not in anchors:
-                        anchors.append(box)
-                    continue
+                        x>=80 and x+w==120 and y>=105 and h<=35):
+                    plain=bool(re.fullmatch(r'[0-9]{1,2}',word))
+                    # Do not normalize signs, units, times, or amounts into
+                    # ordinary digits. A clipped fragment alone is never enough.
+                    fragment=bool(kind==3 and len(word)<=4 and re.search('[0-9]',word) and
+                                  not re.search(r'[:@+$€£¥/%.#,=\-]|[a-z]{2,}|[0-9][smhdx]|[x][0-9]',word))
+                    if plain or fragment:
+                        stationary.setdefault((x,y,w,h),[]).append((k,plain,hit))
+                        continue
+                    if kind==3:
+                        explain(3,hit)
+                        if reasons is None:
+                            return True
+                        continue
                 if kind in (1,2) or (kind==3 and conf>=65):
                     explain(kind,hit)
                     if reasons is None:
@@ -200,6 +212,16 @@ def stable_text(frames,indices,movable,read=readings,reasons=None,anchors=None):
                             return True
                         break
                 seen.append((k,word,kind,x,y,w,h))
+    for rect,group in stationary.items():
+        # All bytes in this rectangle are re-checked by a second decoder
+        # before a lock may be issued, and on every fresh phone readback.
+        if all(p for _,p,_ in group) or (any(p for _,p,_ in group) and len({i for i,_,_ in group})>=2):
+            anchors.append(list(rect))
+        else:
+            for _,_,hit in group:
+                explain(3,hit)
+                if reasons is None:
+                    return True
     return bool(reasons)
 
 
