@@ -109,12 +109,17 @@ def google(layouts, flags, buttons, detail):
 
 def story(layouts, flags, buttons):
     require(all(f == {'play'} for f in flags))
+    n=layouts[0]['words']
+    require(n in (3,4,5))
+    lead=layouts[0]['labels'][0][0]
+    require(lead in ('tap','touch'))
     spans = []
     for page in layouts:
-        require(page['words'] == 3 and len(page['labels']) == 2)
-        a, b = [word(lbl, name, 3) for lbl, name in zip(page['labels'], ('tap', 'continue'))]
+        require(page['words'] == n and len(page['labels']) == 2)
+        a, b = [word(lbl, name, n) for lbl, name in zip(page['labels'], (lead, 'continue'))]
         require(abs(a[1]-b[1]) <= 6 and abs(a[3]-b[3]) <= 8)
-        require(10 <= b[0]-a[0]-a[2] <= 110 and a[1] >= 480)
+        gap=b[0]-a[0]-a[2]
+        require((10<=gap<=110 if n==3 else 55<=gap<=300) and a[1] >= 480)
         spans.append(rect([a[0], min(a[1], b[1]), b[0]+b[2]-a[0],
                            max(a[1]+a[3], b[1]+b[3])-min(a[1], b[1])]))
     require(same(*spans) and not buttons)

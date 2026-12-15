@@ -801,3 +801,39 @@ test('observer locking refuses a symlink',t=>{
   symlinkSync('device.conf','observer/observer.flock');
   assert.equal(observerLock(),null);
 });
+
+test('an unknown interaction can still yield a separate two-frame event observation without input',async t=>{
+  folder(t);enroll(cfg);
+  const f=fixture('gossip');
+  f.env.RADAR_SCREEN_GAMES='gossip';
+  f.prompts=()=>diagnosePrompts(['Event ends in','Event ends in']);
+  const result=await runPilot({
+    think:k=>({stage:'decided',action:k==='observe'?k:'hold',ms:15}),
+    read:async game=>({game,stage:'screen',proof:'a'.repeat(64),summary:{kind:'unknown',layouts:[{},{}]}}),
+    record:async expected=>save(await sample({...f,expected}))
+  });
+  assert.equal(result.outcome,'guard');
+  assert.equal(result.submitted,0);
+  assert.equal(f.images.length,2);
+  assert.ok(f.images.every(image=>image.every(v=>v===0)));
+  assert.equal(summary().coverage.find(item=>item.game==='gossip').stable,1);
+  assert.deepEqual(summary().coverage.find(item=>item.game==='gossip').features,['timer']);
+});
+test('no observation retry for sensitive or interrupted screens, and no decision from a failed retry',async t=>{
+  const timer=pilotTimer(t);
+  let attempts=0;
+  for(const [game,kind] of [['gossip','blocked'],['tasty','unknown'],['foodstars','loading']]) {
+    const result=await runPilot({
+      phone:{visibleGame:async()=>game,launchState:async()=>'target'},
+      think:k=>({stage:'decided',action:k==='observe'?k:k==='loading'?'wait':'hold',ms:15}),
+      left:()=>game==='foodstars'?17000:80000,
+      read:async id=>({game:id,stage:'screen',proof:'a'.repeat(64),
+        summary:{kind,layouts:[{},{}]}}),
+      record:async id=>{attempts++;throw Error('observation unavailable');}
+    });
+    assert.equal(result.submitted,0);
+    assert.equal(result.outcome,kind==='loading'?'waiting':'guard');
+    assert.equal(attempts,game==='gossip'?0:1);
+  }
+  assert.equal(timer.inputs.length,0);
+});

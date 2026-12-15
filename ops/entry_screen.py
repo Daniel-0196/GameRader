@@ -9,7 +9,7 @@ import confirm_shape
 from agent_candidates import candidates
 from merge_cue import candidate as merge_candidate
 
-LABELS = ('accept','agree','consent','confirm','continue','ok','start','next','cancel','skip','decline','login','allow','play','sign','tap','download')
+LABELS = ('accept','agree','consent','confirm','continue','ok','start','next','cancel','skip','decline','login','allow','play','sign','tap','touch','download')
 FLAGS = {
     'terms':r'\bterms?\b', 'privacy':r'\bprivacy\b', 'service':r'\bservice[s]?\b',
     'policy':r'\bpolic(?:y|ies)\b', 'agreement':r'\bagreements?\b',
@@ -66,7 +66,8 @@ def parse(tsv,scale=1,offset=(0,0)):
     docs=all(re.search(r'\b'+w+r'\b',content) for w in ['terms','use','privacy','notice'])
     extra=bool(re.search('[a-z0-9]{2,}',re.sub(r'\b(?:agree|accept)\b','',content)))
     google=bool(re.fullmatch(r'sign in with google[.!]?',content))
-    story=bool(re.fullmatch(r'(?:tap|touch)(?: the screen| anywhere)? to continue[.!]?',content))
+    story=bool(re.fullmatch(r'(?:tap|touch)(?: the screen| anywhere)? to continue[.!]?',content)
+               and all(82<=w[2]<=100 and w[3]==words[0][3] for w in words))
     merge='none'
     if re.fullmatch(r'merge (?:(?:the|these) )?(?:two )?(?:same|identical|matching) (?:items|objects)[.!]?',content):
         merge='same'

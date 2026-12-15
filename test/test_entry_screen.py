@@ -4,6 +4,20 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'ops'))
 import entry_screen as screen
 
 class Entry(unittest.TestCase):
+    def test_story_variants_require_the_whole_line(self):
+        def page(phrase, confidence=96):
+            tsv='head\n'+''.join(f'5\t1\t1\t1\t1\t{i+1}\t{150+75*i}\t940\t55\t28\t{confidence if i==1 else 96}\t{word}\n'
+                                   for i,word in enumerate(phrase.split()))
+            return screen.parse(tsv)
+        def proposal(a,b):
+            return screen.candidates(dict(layouts=[a,b],buttons=[],detail=[]))[0]
+        for text in ['Touch anywhere to continue!', 'Tap the screen to continue', 'Tap to continue']:
+            good=page(text)
+            self.assertEqual(proposal(good,good),'story')
+            for other in [page(text,35),page(text+' $5'),page('Agree to continue'),page(text+' ad')]:
+                self.assertNotEqual(proposal(good,other),'story')
+        self.assertNotEqual(proposal(page('Touch to continue'),page('Tap to continue')),'story')
+
     def test_redaction(self):
         tsv='head\n'+''.join(f'5\t1\t1\t1\t{i}\t1\t10\t100\t82\t30\t96.5\t{word}\n' for i,word in
                 enumerate(['Terms','Privacy','Accept','PRIVATE','1234567','Personalized','Age','Login','payment']))

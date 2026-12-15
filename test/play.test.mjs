@@ -424,6 +424,7 @@ test('screen review and guard take precedence over a merge and consent prompts n
     ['google-login','google-login','submitted','none','verifyOverlayBlocksInput'],
     ['loading','wait','waiting','loading','verifyStableFrames'],
     ['unknown','hold','changed','unknown','verifyStableFrames'],
+    ['unknown','hold','guard','unknown','verifyStableFrames'],
   ]) {
     const sent=['submitted','changed'].includes(outcome);
     s.pilot.games=[{...initial,fact,decision,outcome,reason,cues:{both:[],one:[]},submitted:Number(sent),

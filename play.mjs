@@ -374,12 +374,13 @@ function pilotSamples({pilot,focus,device,coverage}) {
         (['submitted','changed','unchanged'].includes(outcome) && !submitted) ||
         (outcome==='changed' && !confirmed) ||
         (outcome==='held' && !['same-screen','unstable'].includes(reason))) continue;
-    const overlay=['guard','review'].includes(outcome) || ['terms','google-login','blocked'].includes(fact) ||
+    const noCue=fact==='unknown' && reason==='unknown' && decision==='hold';
+    const overlay=(outcome==='guard' && !noCue) || outcome==='review' || ['terms','google-login','blocked'].includes(fact) ||
       overlays.includes(reason);
     const merge=!overlay && fact==='merge';
     batch.push({game,at,fact,outcome,retest:merge?'mergeBestPair':'uiSnapshot',
       labCheck:overlay?'verifyOverlayBlocksInput':merge?'verifyConsumptionAndUpgrade':'verifyStableFrames',
-      blocked:Number(overlay)});
+      blocked:Number(overlay || outcome==='guard')});
   }
   return batch;
 }

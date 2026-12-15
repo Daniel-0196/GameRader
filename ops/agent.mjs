@@ -333,10 +333,20 @@ async function watchFour(env) {
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
     const grant=focusStatus();
+    const observeTitle=async(expected,allowed)=>{
+      const item=await sample({env:scope,phone,active:allowed,expected,sleep:wait,
+        prompts:image=>localDiagnosis(image,remaining,{explain:true})});
+      if (item.game===expected && selectedIds.includes(item.game) && allowed()) return save(item);
+      throw Error();
+    };
     if (pilot) {
       const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
       need(valid());
       const result=await cycle({device,phone,active:valid,wait,left:remaining,
+        record:async id=>{
+          await wait(1800);
+          return observeTitle(id,valid);
+        },
         read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
       return {pilot:result,executed:Number(result.outcome==='submitted')};
     }
@@ -346,12 +356,7 @@ async function watchFour(env) {
       return {review,executed:0,modelCalls:0};
     }
     const result=await rotate({phone,device,rows:recent(),active,sleep:wait,
-      refresh:()=>refreshInventory(phone,active),observe:async expected=>{
-      const item=await sample({env:scope,phone,active,expected,sleep:wait,
-        prompts:image=>localDiagnosis(image,remaining,{explain:true})});
-      if (item.game===expected && selectedIds.includes(item.game) && active()) return save(item);
-      throw Error();
-    }});
+      refresh:()=>refreshInventory(phone,active),observe:expected=>observeTitle(expected,active)});
     const output={focus:result,executed:0,modelCalls:0};
     if (result.stage==='verify-install' && active() && !process.env.INVOCATION_ID) {
       const info=await phone.explainListing(games.find(g=>g.id===result.game)).catch(()=>null);

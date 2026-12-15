@@ -202,13 +202,20 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
       const changed=!unchanged && lastFact!==fact;
       if (changed && r.outcome==='submitted') r.confirmed++;
       r.fact=fact;
-      record(id,a.summary);
       return finish(changed?'changed':'unchanged',changed?why:'same-screen');
     }
     reason='model';
     const proposal=ask(fact);
-    record(id,a.summary);
     if (readOnly) return finish('review','review');
+    // An unrecognised interaction can still contain an independently verifiable
+    // event, feature or timer. This branch can only record, never act.
+    if ((fact==='unknown' && why==='unknown' && proposal==='hold') ||
+        (fact==='loading' && why==='loading' && proposal==='wait')) {
+      if (active() && left()>18000) {
+        try {await record(id);} catch { /* Preserve the original decision. */ }
+      }
+      return fact==='loading'?finish('waiting','loading'):finish('guard',why);
+    }
     if (['unknown','blocked'].includes(fact)) return finish('guard',why);
     if (fact==='loading') return finish('waiting','loading');
     if (why!==({terms:'consent','google-login':'login',story:'none',merge:'none'})[fact])
