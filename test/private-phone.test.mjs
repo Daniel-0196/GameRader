@@ -523,3 +523,28 @@ test('pilot gates the final frame, decision type, coordinates, and pre-input res
   assert.equal(n,1);
   assert.deepEqual(f.calls.find(c=>c.kind==='tap').args.slice(-4),['input','tap','270','625']);
 });
+
+test('bounded h264 stream requires the pinned selected title throughout and never injects an input',async()=>{
+  const g=phoneGames.find(g=>g.id==='tasty');
+  const capture=Buffer.alloc(20000);
+  capture.writeUInt32BE(1);
+  const valid=focus.replace(game.pkg,g.pkg);
+  const opts={...listingPage,focus:valid,capture,remaining:()=>100000};
+  const {adapter,calls}=setup(opts);
+  assert.deepEqual(await adapter.tutorialMotion(g),capture);
+  const takes=calls.filter(c=>c.kind==='capture');
+  assert.equal(takes.length,1);
+  assert.deepEqual(takes[0].args.slice(2),['exec-out','screenrecord','--output-format=h264','--size','720x1280',
+    '--time-limit','5','--bit-rate','2200000','-']);
+  assert.ok(!calls.some(c=>c.kind==='tap'||c.kind==='start'));
+  for (const patch of [{capture:png},{focus:n=>n===1?valid:focus},{remaining:()=>18000},
+    {capture:Buffer.alloc(4*1024*1024+1)},{focus},{power:power.replace('60000','5000')}]){
+    const f=setup({...opts,...patch});
+    await assert.rejects(f.adapter.tutorialMotion(g),denied);
+    assert.ok(!f.calls.some(c=>c.kind==='tap'));
+  }
+  const other=phoneGames.find(g=>g.id==='gossip');
+  const f=setup({...opts,focus:focus.replace(game.pkg,other.pkg)});
+  await assert.rejects(f.adapter.tutorialMotion(other),denied);
+  assert.ok(!f.calls.some(c=>c.kind==='capture'));
+});

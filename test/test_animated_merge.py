@@ -1,0 +1,111 @@
+import unittest
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+import cv2 as cv
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ops'))
+import animated_merge as m
+
+
+def words():
+    return [dict(tags=['merge', 'make', 'item'], words=7, good=6, conf=n) for n in (72, 26, 47)]
+
+
+GRID = [45, 338, 900, 7, 5]
+A, B = (270, 743), (360, 743)
+
+
+def scene():
+    image = np.full((1280, 720, 3), 38, dtype=np.uint8)
+    for x, y in (A, B):
+        cv.rectangle(image,(x-40,y-40),(x+40,y+40),(157,209,249),-1)
+        cv.circle(image,(x,y),21,(27,78,251),-1)
+        cv.circle(image,(x-6,y+4),5,(77,145,191),-1)
+    image[885:1021,181:680] = 255
+    return image
+
+
+def movie(image, sign=1):
+    points = list(range(0,91,6))
+    if sign < 0:
+        points.reverse()
+    for _ in range(3):
+        for offset in points:
+            f = image.copy()
+            x, y = A[0]+offset+8, A[1]+4
+            cv.rectangle(f,(x,y),(x+74,y+78),(245,245,245),-1)
+            yield f
+        yield from [image]*6
+
+
+class Motion(unittest.TestCase):
+    def test_tutorial_consensus_rejects_other_actions_and_bad_ocr(self):
+        self.assertTrue(m.tutorial(words()))
+        for tag in ('order','tap','cost','guard','generator','continue'):
+            rows = words()
+            for p in rows:
+                p['tags'].append(tag)
+            self.assertFalse(m.tutorial(rows))
+        for patch_ in ({'words':8}, {'good':3}, {'conf':40}, {'tags':['merge']}):
+            rows = words()
+            rows[0].update(patch_)
+            self.assertFalse(m.tutorial(rows))
+
+    def test_motion_needs_repetition_and_consistency(self):
+        stroke = list(range(0,91,9))
+        for xs in ([1]*45, stroke, stroke+stroke[::-1], stroke+[None]*7+stroke[::-1],
+                   [50,57,58,60,60,65,70,None]*5):
+            self.assertEqual(m.path_summary(xs,90)[0],0)
+        for sign in (-1,1):
+            xs = [228+sign*v for v in stroke]
+            self.assertEqual(m.path_summary((xs+[None]*4)*3,90)[0],sign)
+
+    def test_inferred_pair_in_both_directions_and_stable_frames(self):
+        base = scene()
+        for sign in (-1,1):
+            with patch.object(m, 'geometry', return_value=GRID):
+                info = m.inspect([base]*6, b'clip', lambda *_: words(), lambda _: movie(base,sign))
+            self.assertEqual(info['stage'],'tracked',info)
+            self.assertEqual(info['pair'],[5,3,5,4])
+            self.assertEqual(info['steady'],list(range(6)))
+            self.assertEqual(info['identical'],6)
+            self.assertEqual(info['motion']['direction'],sign)
+            self.assertEqual(info['motion']['clear'],18)
+            self.assertEqual(len(info['motion']['votes']),3)
+
+    def test_animation_and_ambiguity_cannot_masquerade_as_exact_matches(self):
+        base = scene()
+        def run(frames,video=b'clip'):
+            with patch.object(m, 'geometry', return_value=GRID):
+                return m.inspect(frames, video, lambda *_: words(), lambda _: movie(base))
+        self.assertEqual(run([base]*6,None)['stage'],'video')
+        changed = [base.copy() for _ in range(6)]
+        for i,f in enumerate(changed):
+            f[50,55]=i
+        self.assertEqual(run(changed)['stage'],'animation')
+        changed[-1][950,392]=0
+        self.assertEqual(run(changed)['stage'],'prompt-changed')
+        ambiguous = base.copy()
+        ambiguous[522:603,230:401] = base[703:784,230:401]
+        self.assertGreater(run([ambiguous]*6)['candidates'],1)
+        self.assertEqual(run([ambiguous]*6)['stage'],'pair')
+
+    def test_irrelevant_changes_and_weak_evidence(self):
+        base = scene()
+        def change():
+            for frame in movie(base):
+                f=frame.copy()
+                f[:100,:]=255
+                yield f
+        with patch.object(m,'geometry',return_value=GRID):
+            r = m.inspect([base]*6,b'clip',lambda *_: words(),lambda _:change())
+            self.assertEqual(r['stage'],'motion')
+            self.assertGreater(r['motion']['outside'],120)
+            self.assertEqual(m.inspect([base]*6,b'clip',lambda *_:[])['stage'],'prompt')
+            self.assertEqual(m.inspect([base]*6,b'invalid',lambda *_:words())['stage'],'decoder')
+        for changes in ({'labels':['pay']},{'spend':True},{'flags':['privacy']},{'words':0},{'mergeCue':'same'}):
+            sample={'labels':[], 'flags':[], 'spend':False, 'words':7, 'mergeCue':'none', **changes}
+            with patch.object(m,'ocr',return_value=sample):
+                self.assertFalse(m.unguarded(b'frame'))

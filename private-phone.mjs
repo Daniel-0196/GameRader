@@ -295,6 +295,32 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     } finally { bytes.fill(0); }
   }
   const listing = selected ? {
+    // A short anonymous, in-memory motion sample solely for the Tasty tutorial.
+    // The command has no client-selected duration, file, app or action arguments.
+    async tutorialMotion(game) {
+      return guarded(async()=>{
+        const pkg=target(game);
+        ensure(game.id==='tasty' && remaining()>18500 && await focused()===pkg);
+        let ended=false, okay=true, stream;
+        const pending=adb(['exec-out','screenrecord','--output-format=h264','--size','720x1280',
+          '--time-limit','5','--bit-rate','2200000','-'],true).then(b=>{stream=b;},()=>{okay=false;})
+          .finally(()=>{ended=true;});
+        try {
+          while (!ended && okay) {
+            await sleep(480);
+            if (!ended && await focused()!==pkg) okay=false;
+          }
+          await pending;
+          ensure(okay && stream?.length>=16000 && stream.length<=4*1024*1024 &&
+            (stream.readUInt32BE(0)===1 || stream.readUIntBE(0,3)===1) && await focused()===pkg);
+          return stream;
+        } catch (err) {
+          await pending;
+          stream?.fill(0);
+          throw err;
+        }
+      });
+    },
     async executeProposal(game,{decision,kind,box,first,second},reserve) {
       return guarded(async()=>{
         const pkg=target(game);

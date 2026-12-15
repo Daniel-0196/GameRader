@@ -91,7 +91,7 @@ WORDS = {
     'tap': r'\b(?:hit|click|tap|press|touch|pick)\b',
     'order': r'\b(?:order|give|submit|customer|serve|delivery|request|deliver|send)\w*\b',
     'cost': r'[$€£¥]|\b(?:energy|watch|price|need to pay|cost|buy|pay|spend|money|ad|shop|reward|claim|cash|currency|gem|diamonds?|coins?|minutes?|stamina|refill|sale|free trial|purchase|sell|redeem|delete|trash)\w*\b',
-    'guard': r'[@:]|\d{3,}|\b(?:consent|password|account|settings|agree|privacy|terms|verify|data|permission|accept|allow|sign|login|save|google|profile|connect)\w*\b',
+    'guard': r'\b(?:avoid|before|never|not|don.t|stop|undo|danger|instead|cannot|unable)\b|[@:]|\d{3,}|\b(?:consent|password|account|settings|agree|privacy|terms|verify|data|permission|accept|allow|sign|login|save|google|profile|connect)\w*\b',
     'item': r'\b(?:it|items?|things?|ingredients?|objects?|food|dish|pieces?|level|fruit|bread|cake|tomato|sandwich|vegetables?|cook)\w*\b',
     'continue': r'\b(?:continue|screen|anywhere|next|story|start)\b',
     'generator': r'\b(?:basket|bag|toolbox|cooler|box|suitcase|generator|source|producer|supply|spawn|produce|production)\w*\b',

@@ -7,14 +7,14 @@ import {fileURLToPath} from 'node:url';
 import {selectedGames} from '../phone-catalog.mjs';
 
 const file='observer/board-measurement.json';
-const title=selectedGames.find(g=>g.id==='tasty');
+export const title=selectedGames.find(g=>g.id==='tasty');
 const need=value=>{if (!value) throw Error('Board measurement unavailable');};
 const bounded=(n,max)=>Number.isSafeInteger(n) && n>=0 && n<=max;
-function numbers(a,maxima) {
+export function numbers(a,maxima) {
   need(Array.isArray(a) && a.length===maxima.length && maxima.every((m,i)=>bounded(a[i],m)));
   return a.slice();
 }
-function table(a,maxima,max=8) {
+export function table(a,maxima,max=8) {
   need(Array.isArray(a) && a.length<=max);
   return a.map(row=>numbers(row,maxima));
 }
@@ -68,7 +68,7 @@ function measure(input,python) {
       LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1'}}));
 }
 
-export function canStudy({device,pilot,advisor,previous,now=Date.now()}) {
+export function qualifiedBoard({device,pilot,advisor,now=Date.now()}) {
   const row=pilot?.games?.find(g=>g.game===title.id);
   const last=advisor?.last;
   const app=device?.apps?.find(g=>g.game===title.id);
@@ -79,8 +79,13 @@ export function canStudy({device,pilot,advisor,previous,now=Date.now()}) {
     last?.game===title.id && last.scene==='board' && advisor.review?.stage==='success' &&
     advisor.review.game===title.id && Math.abs(Date.parse(advisor.review.at)-Date.parse(last.at))<2500 &&
     Date.parse(row.at)>=Date.parse(last.at) && Date.parse(row.at)-Date.parse(last.at)<2500 &&
-    now>=Date.parse(row.at) && now-Date.parse(row.at)<=20*60000 &&
-    (previous?.sourceAt!==last.at || (previous.stage==='measured' && !previous.detail));
+    now>=Date.parse(row.at) && now-Date.parse(row.at)<=60*60000;
+}
+
+export function canStudy(ctx) {
+  const {advisor,previous,now=Date.now()}=ctx;
+  return qualifiedBoard(ctx) && now-Date.parse(advisor.last.at)<=20*60000 &&
+    (previous?.sourceAt!==advisor.last.at || (previous.stage==='measured' && !previous.detail));
 }
 
 export async function studyBoard({device,pilot,advisor,phone,active,left,wait,python},inspect=measure) {
