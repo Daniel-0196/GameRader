@@ -149,7 +149,8 @@ export function selectedPhone(options) {
   ensure(typeof options.active==='function' && typeof options.reviewPage==='function');
   return makePhone(options,true);
 }
-function makePhone({ env = process.env, execFile = execute, active = () => {}, reviewPage, sleep=wait },selected=false) {
+function makePhone({ env = process.env, execFile = execute, active = () => {}, reviewPage, sleep=wait,
+    remaining = () => Infinity },selected=false) {
   const packages = selected ? new Map(selectedGames.map(g=>[g.id,g.pkg])) : originals;
   const inventoryApps = selected ? selectedGames : phoneGames;
   const safeBeforeLaunch = new Set([...originals.values(),...packages.values(), 'com.android.launcher3','com.android.launcher']);
@@ -162,6 +163,9 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
   }
   async function run(file, args, maxBuffer, timeout, isLaunch = false) {
     allowed();
+    timeout=Math.min(timeout,Math.floor(remaining()));
+    ensure(Number.isSafeInteger(timeout) && timeout>0);
+    if (isLaunch && selected) ensure(remaining()>75000);
     const { stdout, stderr } = await execFile(file, args, {
       encoding: 'buffer', timeout, maxBuffer, killSignal: 'SIGKILL', shell: false, cwd: '/',
       env: { LANG: 'C', PATH: '/usr/bin:/bin', HOME: '/nonexistent' },
@@ -304,6 +308,8 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         && [titles,publishers,installs].every(n=>Number.isInteger(n) && n>=0 && n<=3000)
         && typeof hasDetails==='boolean' && Array.isArray(guards) && guards.every(g=>levels.includes(g)));
       const out={verdict,window,titles,publishers,installs,hasDetails,guards};
+      if (['installing','waiting','downloading','retry','open'].includes(result.transfer))
+        out.transfer=result.transfer;
       if (result.labels) {
         const {labels,groups,owners,flags}=result;
         const types=['downloads','reviews','disclosure','open','play','close','dismiss','update','sponsored',

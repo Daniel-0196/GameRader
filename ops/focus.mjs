@@ -149,7 +149,7 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
     check();
     ok(await phone.foreground(target)===true);
     stop='check-screen';
-    const row=await observe();
+    const row=await observe(game);
     ok(row.game===game);
     return put(game,row.current.observed?'observed':row.current.reason==='loading'?'loading':'blocked');
   } catch {return put(game,stop);}

@@ -78,6 +78,26 @@ test('observations produce GameLab retest hints without recording a merge or exp
   assert.doesNotMatch(readFileSync(file,'utf8'),/private|aaaaaaaaaaaa/);
 });
 
+test('unexpected selected foreground is never captured on behalf of another title',async()=>{
+  const f=fixture('tasty');
+  f.expected='gossip';
+  f.env.RADAR_SCREEN_GAMES='gossip,tasty';
+  const row=await sample(f);
+  assert.equal(row.game,null);
+  assert.equal(row.current.reason,'foreground');
+  assert.equal(f.images.length,0);
+});
+
+test('one-sided consent, account, payment, energy and loading cues take precedence over an order', async()=>{
+  const f=fixture('tasty');
+  f.env.RADAR_SCREEN_GAMES='tasty';
+  for (const text of ['Sign-in','Log-in','Accept','Allow','Permissions','Purchases','Free trial','energy','loading']) {
+    f.prompts=()=>diagnosePrompts(['order','order '+text]);
+    const row=await sample(f);
+    assert.equal(row.current.reason,text==='energy'?'energy-hint':text==='loading'?'loading':'screen-guard');
+  }
+});
+
 test('other games use matching generic cues only, never Yumtopia templates',async()=>{
   const f=fixture('seaside');
   f.inspect=()=>{throw Error('wrong detector');};
@@ -338,6 +358,18 @@ test('an unrecognized store page holds across sessions, without saving raw conte
   assert.equal(calls,1);
   assert.doesNotMatch(JSON.stringify(summary()),/PRIVATE/);
   assert.deepEqual(focusStatus().reserved,[]);
+});
+test('guarded titles stay suspended after other games fill the history',t=>{
+  folder(t);enroll(cfg);activate();
+  const row={source:'foreground',executed:0,modelCalls:0};
+  const base=Date.now()-110000;
+  save({...row,game:'gossip',current:{observed:false,reason:'screen-guard'}},new Date(base));
+  for(let i=1;i<=97;i++)
+    save({...row,game:'tasty',current:{observed:true,phase:'hint-order',cost:'unknown'}},new Date(base+i*1000));
+  const stats=summary();
+  assert.equal(stats.retained,96);
+  assert.equal(stats.coverage.find(r=>r.game==='gossip').last,'screen-guard');
+  assert.equal(stats.coverage.find(r=>r.game==='tasty').checks,95);
 });
 test('rotate verified Play installs in order, leaving guarded games untouched',async t=>{
   folder(t);enroll(cfg);activate();

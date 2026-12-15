@@ -42,7 +42,7 @@ function setup(data = {}) {
     RADAR_PRIVATE_WINDOW:'unattended', RADAR_VISION_KEY:'do-not-pass', ANDROID_SERIAL:'do-not-pass',
     ADB_SERVER_SOCKET:'do-not-pass', HOME:'/do-not-pass', ...data.env };
   const values = { route, id: id + '\n', lock, power, focus, start, capture:png, connect:'connected to ' + serial, ...data };
-  const adapter = (data.reviewPage ? selectedPhone : privatePhone)({env, active:data.active,
+  const adapter = (data.reviewPage ? selectedPhone : privatePhone)({env, active:data.active,remaining:data.remaining,
     reviewPage:data.reviewPage,sleep:data.sleep|| (async()=>{}),execFile:async (file,args,options) => {
     const cmd = args.at(-1);
     const kind = file === '/usr/sbin/ip' ? 'route'
@@ -65,6 +65,19 @@ function setup(data = {}) {
   }});
   return {adapter,calls};
 }
+
+test('four-game observer bounds subprocesses and defers long operations near the deadline', async()=>{
+  let budget=1512;
+  const {adapter,calls}=setup({active:()=>true,reviewPage:()=>{},remaining:()=>budget});
+  assert.equal(await adapter.checkIdle(),true);
+  assert.ok(calls.every(c=>c.options.timeout===1512));
+  await assert.rejects(adapter.launch(phoneGames[0]),denied);
+  assert.ok(!calls.some(c=>c.kind==='start'));
+  const count=calls.length;
+  budget=0;
+  await assert.rejects(adapter.checkIdle(),denied);
+  assert.equal(calls.length,count);
+});
 
 test('private phone reconnects only its routed peer at the start and rechecks the route on every command', async () => {
   const { adapter, calls } = setup({connect:'already connected to ' + serial});

@@ -47,14 +47,78 @@ const stages=new Map(Object.entries({
   'installed':'安装状态待复核','check-screen':'待核对画面','check-app':'待核对应用','blocked':'暂停观察，待复核','observed':'已识别界面提示',
   'expired':'安装时段已结束','check-listing':'待核对商店详情','opening':'正在打开商店页','reserved':'已预留安装次数，结果未确认',
   'check-focus':'前台应用待复核','check-device':'待核对设备','manual-review':'待人工复核','loading':'加载中','pause':'已暂停',
-  'check-page':'商店页面待复核','no-space':'可用空间不足','cooldown':'等待下轮检查'
+  'check-page':'商店初审待复核','no-space':'可用空间不足','cooldown':'等待下轮检查'
 }));
 const details=new Map(Object.entries({
+ 'idle-check':'空闲状态待核','page-read':'读取商店页面待复核','focus-changed':'前台已变化','page-ready':'已识别详情页',
+ 'not-store':'商店不在前台','focus-invalid':'前台未确认','store-window':'商店窗口待核','install':'安装入口待核','size':'页面尺寸待核',
+ 'blocked-account':'疑似账号提示','blocked-subscription':'疑似订阅提示','blocked-payment':'疑似支付提示',
+ 'blocked-safety':'疑似安全提示','blocked-overlay':'疑似浮层遮挡','blocked-disclosure':'疑似说明弹窗','blocked-other':'提示类型待核',
  'blocked':'商店提示需要核实','button':'按钮无法确认','obscured':'页面有遮挡','ambiguous':'页面存在歧义','guard':'安全检查未通过','title':'标题待核对','publisher':'发行方待核对',
  'layout':'布局待核对','unstable':'画面未稳定','dialog':'弹窗待确认','loading':'页面加载中','developer':'开发者待核对','no-install':'未确认安装入口',
  'sensitive':'触发安全检查','no-button':'未找到匹配的按钮','wrong-app':'应用不匹配','identity':'应用身份未确认','window':'窗口待核对',
  'package':'应用包待核对','anchor':'定位标记未确认','wrong-size':'画面尺寸不符','no-page':'未取得详情页','unavailable':'详情不可用',
  'bounds':'按钮范围未确认','action':'操作未确认','metadata':'应用详情待核对','detail':'详情页待确认','invalid':'页面无效','invalid-xml':'无法读取布局'
+}));
+// OCR modes inspect one image. Agreement is only a label match. A stable
+// game cue, by contrast, requires two consecutive frames (guide-status).
+const labels=new Map(Object.entries({
+  'consent':'协议或隐私','sign-in':'登录或注册','payment':'购买或支付','personal':'个人信息',
+  'provider':'账号服务','link':'外部链接','long-number':'连续数字','price':'金额','currency':'货币符号',
+  'at-sign':'邮箱符号','account-risk':'安全相关字样','none':'未命中','invalid':'识别无效'
+}));
+const risks=new Map(Object.entries({
+  'restriction':'限制提示','challenge':'验证码','verification':'验证提示','security-notice':'安全提示',
+  'warning-notice':'警告提示','blocked-word':'受阻字样','block-word':'阻挡或方块字样'
+}));
+const checks=new Map(Object.entries({
+  'consent':'人工查看弹窗标题与适用条款，确认是否需要本人同意。暂不点选。',
+  'sign-in':'先核对是否为账号登录、游戏建档或普通提示，由本人决定如何处理。',
+  'payment':'核对商品、价格和确认按钮。暂不进入购买或订阅流程。',
+  'personal':'检查是否涉及个人资料或聊天界面。仅在返回游戏主界面后再观察。',
+  'provider':'先确认账号服务窗口是否遮挡游戏。由本人处理账号选择。',
+  'link':'确认提示是否指向外部网页，暂不打开链接。',
+  'account-risk':'核对提示所在位置及上下文。游戏教学也可能触发安全词，暂不操作。',
+  'long-number':'核对数字所在区域是否涉及账号信息，暂不记录数字内容。',
+  'price':'核对是否有标价或付费选项，暂不确认交易。',
+  'currency':'核对货币标记是否属于价格或游戏资源，暂不消耗。',
+  'at-sign':'核对是否出现账号或联系方式，暂不填写或提交。'
+}));
+function guardView(guard) {
+  const {psm11:a,psm6:b,risk11:x,risk6:y}=guard??{};
+  const unknown={tag:'分类待复核',summary:'双路证据不足',modes:[],
+    next:'先人工核对当前弹窗和前台应用，确认界面安全后再观察。'};
+  // Ignore supplied agree/riskAgree and never render unrecognised categories.
+  if (!labels.has(a) || !labels.has(b) || (a==='none' && b==='none') ||
+      (x!==undefined && (a!=='account-risk' || !risks.has(x))) ||
+      (y!==undefined && (b!=='account-risk' || !risks.has(y)))) return unknown;
+  const hits=[...new Set([a,b].filter(k=>checks.has(k)))];
+  const tag=hits.length?'疑似'+hits.map(k=>labels.get(k)).join(' / '):'分类待复核';
+  const mode=(kind,sub)=>labels.get(kind)+(risks.has(sub)?' · '+risks.get(sub):'');
+  const modes=[mode(a,x),mode(b,y)];
+  const summary=[a,b].includes('invalid')?'双路证据不足'
+    : [a,b].includes('none')?'仅一路命中'
+    : a!==b?'双路分类不一致'
+    : a!=='account-risk'?'双路分类一致'
+    : !x || !y?'双路大类一致，细分待核'
+    : x===y?'双路分类一致':'双路大类一致，细分不同';
+  const next=hits.length===1?checks.get(hits[0]):hits.length>1?
+    '两路分类有分歧。先人工核对弹窗和背景文字，暂不点选或提交。':unknown.next;
+  return {tag,summary,modes,next};
+}
+const storeStages=new Set(['check-listing','opening','check-focus','check-page']);
+const installStages=new Set(['reserved','submitted','verify-install','installed']);
+const nextCheck=new Map(Object.entries({
+  'energy-hint':'先核实操作是否扣除体力以及消耗数量，暂不操作。',
+  'cost-or-guard':'先查看资源图标和确认按钮，排除付费与资源消耗后再评估。',
+  'loading':'等待加载结束，再确认同一游戏的界面是否稳定。',
+  'disagreement':'待动画或弹窗稳定后，对照连续两帧，再判断提示是否持续。',
+  'unclassified':'核对是否存在多个操作提示，先区分弹窗、引导与主界面。',
+  'idle':'先确认设备空闲，再核验前台游戏。',
+  'paused':'核对观察窗口和设备状态，恢复后再采集。',
+  'foreground':'核对前台包名和游戏身份，再检查首屏。',
+  'capture':'先核验截屏链路，取得有效画面后再识别。',
+  'screen':'核对画面尺寸和方向，再检查首屏。'
 }));
 const esc=v=>String(v).replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
 const two=n=>String(n).padStart(2,'0');
@@ -98,25 +162,49 @@ for (const g of games) {
     ['orders','订单'],['season','赛季'],['milestone','阶段目标'],['timer','倒计时']]);
   g.features=[...indicators].filter(([k])=>Array.isArray(c?.features)&&c.features.includes(k)).map(([,v])=>v).join('、');
   const observedAt=when(c?.at);
-  const same=enabled && focusTitle?.id===g.id;
+  const same=enabled && focusTitle?.id===g.id && posted>0;
   const marked=enabled && Array.isArray(focus.reserved) && focus.reserved.includes(g.id);
   const blocked=['screen-guard','cost-or-guard','energy-hint'].includes(c?.last);
   const state=phases.get(c?.last);
   const activeCue=state && String(c?.last).startsWith('hint-') && counts[2]>0;
   g.paused=blocked;
-  g.detail=blocked?state:activeCue?'稳定提示 · '+state:state && !state.endsWith('提示')?state:counts[1]?'已取得画面':counts[0]?'已检查':'尚无检查记录';
+  g.guard=c?.last==='screen-guard'?guardView(c.guard):null;
+  g.context=counts[1]?'游戏画面':counts[0]?'前台检查':installed?'安装盘点':'设备盘点';
+  g.detail=g.guard?'安全暂停 · '+g.guard.tag:blocked?state:activeCue?'稳定提示 · '+state:
+    state && !state.endsWith('提示')?state:counts[1]?'已取得画面':counts[0]?'已检查':installed?'已安装 · 待查首屏':'尚无检查记录';
   g.signal=blocked?'attention':activeCue?'ok':'neutral';
-  g.checkAt=observedAt;
-  if (same && posted>=observedAt && stages.has(step.stage) && !['blocked','observed'].includes(step.stage) && !blocked) {
+  g.checkAt=observedAt || inventoryAt;
+  g.next=g.guard?.next || nextCheck.get(c?.last) || (activeCue?
+    '先查看提示指向的区域，核对目标和资源消耗。仅凭提示无法认定操作免费。':
+    counts[0]?'复核前台与画面质量，再判断是否有清晰的游戏提示。':
+    installed?'核对前台应用并检查首屏，确认是否有登录、协议或资源下载提示。':
+    missing?'先核对 Google Play 上的应用和发行方，确认可免费安装。':
+    '核对设备安装记录、版本与来源，再安排首屏检查。');
+  const current=same && posted>=observedAt && stages.has(step.stage);
+  if (current && !blocked && !installed && storeStages.has(step.stage)) {
+    g.context='商店初审';
+    g.detail='商店初审 · '+(details.get(step.detail) || (step.stage==='opening'?'已请求打开详情页':'待复核'));
+    g.signal='attention';
+    g.checkAt=posted;
+    g.next=['blocked-subscription','blocked-account','blocked-payment','blocked-disclosure','blocked-safety','sensitive'].includes(step.detail)?
+      '先由本人查看商店提示。暂不登录、同意协议、订阅或付费。':
+      '核对商店前台、应用名称、发行方和免费安装入口。商店页面不能证明已安装。';
+  } else if (!installed && !blocked && ((current && installStages.has(step.stage)) || (marked && !observedAt))) {
+    g.context='安装核验';
+    g.detail=current && installStages.has(step.stage)?stages.get(step.stage):'安装结果待复核';
+    g.checkAt=current?posted:0;
+    g.next='重新盘点应用来源与版本。核实已有请求的结果前，暂不重复安装。';
+  } else if (current && !blocked && !storeStages.has(step.stage) && !installStages.has(step.stage)
+      && (!['blocked','observed','loading'].includes(step.stage) || !c)) {
     g.detail=stages.get(step.stage)+(details.has(step.detail)?' · '+details.get(step.detail):'');
     g.checkAt=posted;
-    g.signal=['check-page','check-source','no-space','check-focus','check-device'].includes(step.stage)?'attention':'neutral';
-  } else if (!installed && !blocked && marked && !observedAt) {
-    g.detail='安装结果待复核';
-  } else if (same && ['blocked','observed'].includes(step.stage) && !c) {
-    g.detail=stages.get(step.stage);g.checkAt=posted;
+    g.context=['check-screen','check-app','observed','blocked','loading'].includes(step.stage)?'游戏检查':'设备检查';
+    g.signal=['blocked','check-source','no-space','check-device'].includes(step.stage)?'attention':'neutral';
+    g.next=['no-space','check-storage'].includes(step.stage)?'核实剩余空间，确认安装及资源下载所需容量。':
+      step.stage==='check-source'?'先核对应用是否由 Google Play 安装，再校验版本。':
+      '先复核设备状态与游戏前台，再检查首屏。';
   }
-  if(g.features && counts[2]>0) g.evidence='实机记录曾出现'+g.features+'提示。'+g.evidence;
+  if (!counts[2]) g.features='';
   const events=get(store,g.id)?.events;
   g.events=(Array.isArray(events)?events:[]).filter(e=>typeof e?.id==='string' && /^\d{1,24}$/.test(e.id)
       && typeof e.title==='string' && e.title.length<=300 && e.title.trim() &&
@@ -156,8 +244,17 @@ const event=e=>{
 };
 const row=g=>'<div class="row '+g.id+'"><a class="jump" href="#'+g.id+'">'+title(g)+'</a><div class="install"><b class="'+g.tone+'">'+g.install+'</b><small>'+g.source+(g.version?' · v'+esc(g.version):'')+'</small></div>'+
   g.counts.map((v,i)=>'<div class="num"><span>'+['检查','有画面','稳定提示'][i]+'</span><b>'+String(v??'—')+'</b></div>').join('')+
-  '<div class="recent"><b class="'+g.signal+'">'+g.detail+'</b><small>'+(g.checkAt?fmt(g.checkAt):'')+'</small></div></div>';
+  '<div class="recent"><b class="'+g.signal+'">'+g.detail+'</b><small>'+
+  [g.guard?.summary,g.checkAt?fmt(g.checkAt):''].filter(Boolean).join(' · ')+'</small></div></div>';
+const field=g=>'<section class="field '+(g.signal==='attention'?'review':'')+'">'+
+  '<div class="fieldhead"><b>'+g.context+'</b><small>'+(g.checkAt?fmt(g.checkAt):'')+'</small></div>'+
+  '<strong class="'+g.signal+'">'+g.detail+'</strong>'+
+  (g.guard?'<div class="agreement"><b>'+g.guard.summary+'</b>'+
+    g.guard.modes.map((mode,i)=>'<span>'+['甲','乙'][i]+'路 · '+mode+'</span>').join('')+'</div>':'')+
+  (g.features?'<p class="past">实机记录曾出现'+g.features+'提示。</p>':'')+
+  '<p class="next"><b>下一步</b>'+g.next+'</p></section>';
 const card=g=>'<article class="'+g.id+'" id="'+g.id+'"><div class="cardtop">'+title(g)+link('details?id=',g.pkg,'Google Play','store')+'</div>'+
+  field(g)+
   '<section class="question"><div>'+g.topic+' <span>· 待实测</span></div><h3>'+g.ask+'</h3><p>'+g.evidence+'</p></section>'+
   '<h4>商店活动 <span>'+g.events.length+'</span></h4><ul>'+(g.events.length?g.events.map(event).join(''):'<li>本批暂无已核实条目</li>')+'</ul></article>';
 const html=`<!doctype html>
@@ -187,6 +284,8 @@ main{position:relative;margin-top:-58px;padding-bottom:30px}.shell,article{backg
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:stretch}
 article{padding:23px;scroll-margin-top:15px;position:relative}article:target{outline:2px solid var(--fg);outline-offset:2px}
 article .title b{font-size:20px}.store{font-size:13px;color:var(--accent);font-weight:600;white-space:nowrap}.store span,.event span{font-weight:400;margin-left:5px;color:var(--accent)}
+.field{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:18px;background:#f8fafb}.field.review{background:#fffaf3;border-color:#f1dcc2}.fieldhead,.agreement{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}.fieldhead{font-size:13px;color:var(--muted)}.fieldhead small{font-size:12px}.field strong{display:block;margin-top:5px;font-size:16px}
+.agreement{justify-content:flex-start;margin-top:7px;font-size:13px;color:#804414}.agreement b{font-weight:600;margin-right:4px}.agreement span{padding:3px 7px;background:#faecd9;border-radius:6px}.field p{font-size:14px;line-height:1.65;margin-top:10px}.field .past{font-size:13px;color:var(--muted)}.next{border-top:1px solid var(--line);padding-top:10px}.next b{margin-right:9px}.review .next{border-color:#f1dcc2}.field+.question{margin-top:12px}.recent{min-width:0}
 .question{background:var(--tint);padding:16px 17px;margin-top:18px;border-radius:12px}.question div{color:var(--fg);gap:5px;font-size:13px;font-weight:650}.question div span{font-weight:500}h3{font-size:17px;font-weight:650;line-height:1.45;margin:5px 0}.question p{font-size:14px;line-height:1.65;color:#41545e}
 h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color:var(--muted);padding:2px 7px;background:#ecf1f3;border-radius:7px;margin-left:3px}li{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;padding:14px 0;border-bottom:1px solid var(--line)}li:last-child{border:none;padding-bottom:0}.copy{min-width:0}.event{font-weight:600;font-size:15px;line-height:1.5}li [lang=en]{margin-top:4px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .time{font-size:12px;color:var(--muted);padding:3px 8px;white-space:nowrap;background:#f0f3f5;border-radius:6px;flex:none}.timed{color:#10665e;background:#e4f5ef}
@@ -195,7 +294,8 @@ h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color
 @media(max-width:790px){main,.wrap{width:min(94%,650px)}.grid{grid-template-columns:1fr;gap:16px}li{flex-direction:row;gap:12px}.head{display:none}.row:not(.head){display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:13px 8px;padding:18px 17px}.head+.row{border:0}.row .jump{grid-column:span 3}.row .install{grid-column:span 3;text-align:right}.row .recent{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:6px}.recent small{flex:none}.row .num{grid-column:span 2;display:flex;align-items:center;justify-content:space-between;padding:8px 11px;gap:2px;background:#f3f6f7;border-radius:8px}.num span{display:block;font-size:12px;color:var(--muted)}.row .title b{font-size:16px}.row .symbol{width:40px;height:40px}.row .title{gap:10px}.metric{padding:0 14px}.metric strong{font-size:28px}.metric p{font-size:12px}.metric small{font-size:13px}.note{padding:12px 17px}.strip{padding:12px 15px;gap:5px 14px}.foot{flex-direction:column;gap:6px}.sub{margin-top:23px}.radar{right:-82px;opacity:.25}}
 @media(max-width:570px){main,.wrap{width:92%}.top .meta{font-size:11px}.brand{font-size:17px}.intro p{font-size:13px}.summary{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:20px;padding:18px 0}.metric:nth-child(3){border-left:0}.metric strong{margin:2px 0}.strip{display:grid}.intro{margin-top:22px}li{flex-direction:column;gap:6px}.cardtop{gap:4px}.row .num{padding:7px 9px}.num b{font-size:16px}article{padding:17px}article .title b{font-size:16px}.title{gap:8px}.question{padding:14px;margin-top:16px}.sub p{font-size:12px}.foot{font-size:12px}.store{font-size:12px}.symbol{width:39px;height:39px}h2{font-size:19px}}
 @media(max-width:400px){.row .title b{font-size:14px}.row .symbol{width:32px;height:32px}.row .title{gap:6px}.row .num{flex-direction:column}.row .recent{align-items:flex-start;flex-direction:column;gap:0}.symbol svg{width:22px}.metric p{font-size:11px}.top .meta{max-width:156px;text-align:right}.store{font-size:11px}.cardtop .title b{font-size:15px}}
-@media print{body{background:white}header{print-color-adjust:exact}main,.wrap{width:100%}article,.row,.summary,li,.question{break-inside:avoid}.grid{display:block}article{margin:12px 0}.foot a{display:none}.shell,article{box-shadow:none}.sub{break-after:avoid}}
+@media(max-width:790px){.row .recent{flex-wrap:wrap}.recent small{flex:0 1 auto}.field{padding:13px 14px}.agreement b{width:100%}}
+@media print{body{background:white}header{print-color-adjust:exact}main,.wrap{width:100%}article,.row,.summary,li,.question,.field{break-inside:avoid}.grid{display:block}article{margin:12px 0}.foot a{display:none}.shell,article{box-shadow:none}.sub{break-after:avoid}}
 </style></head>
 <body id="top"><header>
 <svg class="radar" viewBox="0 0 370 350" width="370" height="350" fill="none" aria-hidden="true">
@@ -212,8 +312,8 @@ ${metric(total(2),'稳定提示','两帧结果一致的次数')}
 <div class="sub"><h2><em>01</em>云手机进度</h2><p>${inventoryAt?'安装盘点　'+fmt(inventoryAt):'尚无有效安装盘点'}</p></div>
 <div class="shell"><div class="row head"><span>游戏</span><span>安装状态</span><span>检查</span><span>有画面</span><span>稳定提示</span><span>最近一次结果</span></div>
 ${games.map(row).join('')}
-<p class="note">${paused?'<strong>'+paused+' 款游戏最近触发安全暂停。</strong> ':''}仅统计当前保留的观察记录。安装、获得画面和识别提示分别计数，均不能证明完成了合成、交单或活动任务。横线表示缺少数据。</p></div>
-<div class="sub"><h2><em>02</em>活动与实测问题</h2><p>美区 Google Play　·　${publicCount} 条公开活动　·　快照 ${fmt(publicAt)}</p></div>
+<p class="note">${paused?'<strong>'+paused+' 款游戏最近触发安全暂停。</strong> ':''}仅统计当前保留的观察记录。商店初审不计入游戏检查。稳定提示代表连续两帧识别结果相同，不能证明已合成、交单或完成活动。横线表示缺少数据。${games.some(g=>g.guard)?'<br>甲、乙两路用不同排版方式识别同一张画面。即使分类一致，也可能误读，无法确认出现了协议、登录或其他弹窗。':''}</p></div>
+<div class="sub"><h2><em>02</em>实机复核与活动对照</h2><p>美区 Google Play　·　${publicCount} 条公开活动　·　快照 ${fmt(publicAt)}</p></div>
 <div class="grid">${games.map(card).join('')}</div>
 <footer class="foot"><p>中文为活动标题译文，英文为商店原文。倒计时以商店数据快照为准，离线页面不会自动倒数。游戏内开放时间和参与资格需在实机确认。</p><a href="#top">回到顶部 ↑</a></footer>
 </main></body></html>`;

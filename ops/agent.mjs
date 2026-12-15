@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {clock} from '../history.mjs';
 import {phoneGames as games,phoneIds as ids,selectedIds} from '../phone-catalog.mjs';
 import {privatePhone,selectedPhone} from '../private-phone.mjs';
-import {cleanGuard,cleanCues} from '../prompts.mjs';
+import {cleanGuard,cleanCues,localDiagnosis} from '../prompts.mjs';
 import {inspector, observe, settings} from './guide-status.mjs';
 import {plan} from './observer-policy.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
@@ -77,7 +77,7 @@ export function decision(current) {
   return {intent:'observe',result:'confirmed',retest};
 }
 
-export async function sample({env,active,phone,inspect=inspector(python,digest),prompts,sleep}) {
+export async function sample({env,active,phone,inspect=inspector(python,digest),prompts,sleep,expected}) {
   let game=null, reason='idle';
   const done=current=>({source:'foreground',game,current,...decision(current),executed:0,modelCalls:0});
   try {
@@ -85,7 +85,8 @@ export async function sample({env,active,phone,inspect=inspector(python,digest),
     need(await phone.checkIdle()===true && active());
     reason='foreground';
     const id=await phone.visibleGame();
-    need(active() && ids.includes(id) && env.RADAR_SCREEN_GAMES.split(',').includes(id));
+    need(active() && ids.includes(id) && env.RADAR_SCREEN_GAMES.split(',').includes(id) &&
+      (expected===undefined || id===expected));
     game=id;
     const target=games.find(g=>g.id===id);
     const result=await observe({phone,target,active,inspect,prompts,sleep});
@@ -93,7 +94,8 @@ export async function sample({env,active,phone,inspect=inspector(python,digest),
   } catch { return done({observed:false,reason}); }
 }
 
-// One small file per slot. Retain only the last 96 observations, never frames.
+// One small file per slot. Also protect the latest result per selected
+// app so that rolling history off the end cannot clear a safety stop.
 function records() {
   return readdirSync(directory).filter(s=>/^\d{13}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/.test(s)).sort();
 }
@@ -131,7 +133,17 @@ export function save(row,date=new Date()) {
   const data={at:date.toISOString(),previous:previous(),...redact(row)};
   writeFileSync(name+'.tmp',JSON.stringify(data)+'\n',{flag:'wx',mode:0o600,flush:true});
   renameSync(name+'.tmp',name);
-  for (const old of records().slice(0,-96)) unlinkSync(directory+'/'+old);
+  const files=records();
+  if (files.length>96) {
+    const latest=new Map();
+    for (const file of files) {
+      const id=JSON.parse(read(directory+'/'+file,2048)).game;
+      if (selectedIds.includes(id)) latest.set(id,file);
+    }
+    const keep=new Set(latest.values());
+    for (const old of files.filter(f=>!keep.has(f)).slice(0,files.length-96))
+      unlinkSync(directory+'/'+old);
+  }
   return data;
 }
 
@@ -247,6 +259,12 @@ function reviewPage(id,bytes,explain=false) {
 async function watchFour(env) {
   const lock=directory+'/focus.lock';
   const end=performance.now()+108000;
+  const remaining=()=>end-performance.now();
+  const wait=async ms=>{
+    need(active() && remaining()>ms);
+    await sleep(ms);
+    need(active());
+  };
   const active=()=>performance.now()<end && available() && enabled();
   if (!active()) return {stage:'pause'};
   try {writeFileSync(lock,'busy\n',{flag:'wx',mode:0o600});}
@@ -254,15 +272,20 @@ async function watchFour(env) {
   try {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
-    const phone=selectedPhone({env:scope,active,reviewPage});
+    const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
     const device=await refreshInventory(phone,active);
-    const result=await rotate({phone,device,rows:recent(),active,sleep,
-      refresh:()=>refreshInventory(phone,active),observe:async()=>{
-      const item=await sample({env:scope,phone,active});
-      if (item.game && selectedIds.includes(item.game) && active()) return save(item);
+    const result=await rotate({phone,device,rows:recent(),active,sleep:wait,
+      refresh:()=>refreshInventory(phone,active),observe:async expected=>{
+      const item=await sample({env:scope,phone,active,expected,sleep:wait,
+        prompts:image=>localDiagnosis(image,remaining)});
+      if (item.game===expected && selectedIds.includes(item.game) && active()) return save(item);
       throw Error();
     }});
     const output={focus:result,executed:0,modelCalls:0};
+    if (result.stage==='verify-install' && active() && !process.env.INVOCATION_ID) {
+      const info=await phone.explainListing(games.find(g=>g.id===result.game)).catch(()=>null);
+      if (info) output.transfer={stage:info.transfer??'unknown',guards:info.guards,matched:info.titles===1};
+    }
     if (result.stage==='check-focus' && result.detail==='store-window' && active() && !process.env.INVOCATION_ID) {
       output.play=await phone.storeInfo(games.find(g=>g.id===result.game)).catch(()=>null);
     }

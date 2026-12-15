@@ -311,6 +311,20 @@ def explain(game, data):
                     n.get('password') == 'true' or any(BLOCK.search(s) and not DISCLOSURE.fullmatch(s) for s in words)):
                 blockers.add(blocked([n])['detail'])
         info['guards'] = sorted(blockers)
+        # Post-click hints are diagnostic only. They can never authorize
+        # navigation, another input or a successful installation receipt.
+        if info['titles']==1 and info['installs']==0 and blockers <= {'other','disclosure'}:
+            words = {s.casefold() for group in labels.values() for s in group}
+            if any(re.fullmatch(r'installing[.\u2026 ]*',s) for s in words):
+                info['transfer']='installing'
+            elif any(re.fullmatch(r'(?:pending|waiting for (?:wi-fi|wifi|download))[.\u2026 ]*',s) for s in words):
+                info['transfer']='waiting'
+            elif 'cancel' in words and any(re.match(r'^(?:downloading\b|\d{1,3}[%](?:\s+of\b|$))',s) for s in words):
+                info['transfer']='downloading'
+            elif 'try again' in words or 'retry' in words:
+                info['transfer']='retry'
+            elif 'open' in words or 'play' in words:
+                info['transfer']='open'
         if (blockers <= {'other','disclosure'} and info['titles']==info['publishers']==1 and
                 1 <= info['installs'] <= 3):
             info.update(structure(nodes, labels, titles, publisher))

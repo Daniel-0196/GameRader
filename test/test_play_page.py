@@ -63,6 +63,22 @@ def invoke(root, game='gossip'):
 
 
 class PlayPage(unittest.TestCase):
+    def test_post_request_hints_never_authorize_input(self):
+        explain = runpy.run_path(str(SCRIPT))['explain']
+        for word, outcome in [('35% of 178 MB','downloading'), ('Installing…','installing'),
+                              ('Pending…','waiting'), ('Open','open'), ('Try again','retry')]:
+            root = compact()
+            del root[0][-1]
+            node(root[0], 'Cancel', '[35,830][683,902]', click=True)
+            node(root[0], word, '[35,760][683,801]')
+            self.rejected(root)
+            info = explain('gossip', ET.tostring(root))
+            self.assertEqual(info.get('transfer'), outcome)
+            self.assertNotIn(word, json.dumps(info))
+            self.assertNotIn('transfer', explain('tasty', ET.tostring(root)))
+            node(root[0], 'Sign-in', '[45,801][687,896]')
+            self.assertNotIn('transfer', explain('gossip', ET.tostring(root)))
+
     def rejected(self, root, code=None, game='gossip'):
         response = invoke(root, game)
         if response['status'] == 'blocked':

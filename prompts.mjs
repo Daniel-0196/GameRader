@@ -16,9 +16,9 @@ const riskPatterns = [
 ];
 const riskCategories = new Set(riskPatterns.map(([name])=>name));
 const guards = [
-  ['payment', /\b(?:bill(?:ing)?|pay(?:ment)?|buy|purchase|order confirmation|shop|checkout|wallet|subscribe)\b|支付|购买|充值/i],
-  ['sign-in', /\b(?:sign\s*(?:up|in)|log\s*in|password)\b|登录|密码/i],
-  ['consent', /\b(?:consent|privacy|terms)\b|协议|隐私/i],
+  ['payment', /\b(?:bill(?:ing)?|pay(?:ments?)?|buy|purchases?|order confirmation|shop|checkout|wallet|subscribe|subscriptions?|free trial)\b|支付|购买|充值|订阅/i],
+  ['sign-in', /\b(?:sign[\s-]*(?:up|in)|log[\s-]*in|password|passkey)\b|登录|密码/i],
+  ['consent', /\b(?:consent|privacy|terms|accept|agree|allow|permissions?)\b|协议|隐私|同意|允许|授权/i],
   ['personal', /\b(?:account|profile|user|chat|email|player id|uid)\b|账号|账户/i],
   ['provider', /\bgoogle\b/i],
   ['link', /https?:|www\./i],
@@ -87,7 +87,8 @@ export function diagnosePrompts(readings) {
     ? s.normalize('NFKC').replace(/\s+/g, ' ') : null);
   const [{category:psm11,risk:risk11},{category:psm6,risk:risk6}]=results.map(guardCategory);
   if (psm11!=='none' || psm6!=='none') return {tags:['hold'],guard:cleanGuard({psm11,psm6,risk11,risk6})};
-  const shared = [...tags].filter(([,pattern]) => results.every(s => pattern.test(s)));
+  const shared = [...tags].filter(([tag,pattern]) =>
+    ['energy','loading'].includes(tag) ? results.some(s=>pattern.test(s)) : results.every(s=>pattern.test(s)));
   const features=[...cues].filter(([,pattern])=>results.every(s=>pattern.test(s))).map(([key])=>key);
   return {tags:shared.length ? shared.map(([key]) => key) : ['unknown'],
     ...(features.length?{features}:{})};
@@ -98,11 +99,13 @@ export function classifyPrompts(readings) {
 }
 
 // Only on an already validated privatePhone PNG. Signals cannot authorize a touch.
-export function localDiagnosis(image) {
+export function localDiagnosis(image,remaining=()=>Infinity) {
   const text = ['11','6'].map(mode=>{
     try {
+      const timeout=Math.min(10000,Math.floor(remaining()));
+      if (!Number.isSafeInteger(timeout) || timeout<=0) return null;
       return execFileSync('/usr/bin/tesseract',
-        ['stdin','stdout','-l','eng','--psm',mode], { input:image, timeout:10000,
+        ['stdin','stdout','-l','eng','--psm',mode], { input:image, timeout,killSignal:'SIGKILL',
           maxBuffer:32768, encoding:'utf8', stdio:['pipe','pipe','ignore'],
           env:{LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1'}, cwd:'/' });
     } catch { return null; }
