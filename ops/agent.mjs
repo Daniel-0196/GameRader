@@ -256,7 +256,8 @@ async function watchFour(env) {
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage});
     const device=await refreshInventory(phone,active);
-    const result=await rotate({phone,device,rows:recent(),active,sleep,observe:async()=>{
+    const result=await rotate({phone,device,rows:recent(),active,sleep,
+      refresh:()=>refreshInventory(phone,active),observe:async()=>{
       const item=await sample({env:scope,phone,active});
       if (item.game && selectedIds.includes(item.game) && active()) return save(item);
       throw Error();

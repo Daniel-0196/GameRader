@@ -195,10 +195,37 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
     const result = /^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
     if (!result) return 'focus-invalid';
     if (sensitive.test(result[2])) return 'sensitive';
-    if (result[1]===play && selected &&
-        !/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(result[2])) return 'store-window';
+    if (result[1]===play && selected) {
+      const name=expand(result[2]);
+      if (/^(?:com\.google\.android\.finsky\.activities\.MainActivity|com\.android\.vending\.AssetBrowserActivity)$/.test(name)) return play;
+      // Accept a different build's activity only if Package Manager resolves
+      // it as the explicit market details handler for every selected URI.
+      if (!/^[a-zA-Z][\w.$]{0,180}$/.test(name) ||
+          /dialog|overlay|onboard|review|setup|purchase|parent|challenge|redeem|payment|optin|wallet|verification|pinactivity/i.test(name))
+        return 'store-window';
+      if (!resolved.has(name)) {
+        try {
+          for (const app of selectedGames) {
+            const cmd='cmd package resolve-activity --brief --components --user 0 -a android.intent.action.VIEW -d market://details?id='+app.pkg+' -p '+play;
+            const line=await adb(['shell',cmd]);
+            const match=/^com\.android\.vending\/([\w.$]+)$/.exec(line);
+            if (!match) return 'store-window';
+            if (expand(match[1])!==name) {
+              // The resolver can name an activity-alias while the focused
+              // window belongs to its target. Keep only the target class.
+              const alias=await adb(['shell',cmd.replace(' --brief --components','')+
+                " | sed -nE 's/^[[:space:]]*targetActivity=([A-Za-z0-9_.$]+)$/\\1/p'"]);
+              if (!/^[\w.$]+$/.test(alias) || expand(alias)!==name) return 'store-window';
+            }
+          }
+          resolved.add(name);
+        } catch {return 'store-window';}
+      }
+    }
     return result[1];
   }
+  const resolved=new Set();
+  const expand=name=>name.startsWith('.')?play+name:name;
   async function focused() {
     const result=await focusClass();
     ensure(!['focus-invalid','sensitive','store-window'].includes(result));
@@ -254,10 +281,10 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         return result.status==='ready'?'page-ready':result.status;
       } catch {return failure;}
     },
-    async freeListing(game,reserve) {
+    async freeListing(game,reserve,refresh) {
       return guarded(async()=>{
         const pkg=target(game);
-        ensure(typeof reserve==='function' && safeBeforeLaunch.has(await focused()));
+        ensure(typeof reserve==='function' && typeof refresh==='function' && safeBeforeLaunch.has(await focused()));
         const uri='market://details?id='+pkg;
         const args=['-s',serial,'shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-p',play];
         await checkRoute();
@@ -265,7 +292,10 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         const line=response.toString('utf8').trim();
         ensure(line.startsWith('Starting: Intent {') && line.includes('pkg='+play) &&
           !/error|exception|failure|unable to resolve/i.test(line));
-        await sleep(6000);
+        // am start can update the Android activity clock. Give it a full
+        // quiet interval, then obtain fresh independent install/space checks.
+        await sleep(63000);
+        await refresh();
         const a=await page(game);
         if (a.status!=='ready') return a.status;
         await sleep(500);

@@ -393,3 +393,21 @@ test('a check-focus diagnostic cannot reserve, launch or tap',async t=>{
   assert.equal(reads,1);
   assert.deepEqual(focusStatus().reserved,[]);
 });
+
+test('a prior focus wait never substitutes for fresh app, storage and page checks',async t=>{
+  folder(t);enroll(cfg);activate();
+  let now=Date.now(),taps=0;
+  const fresh=()=>({...cohort(),at:new Date(now).toISOString()});
+  const phone={freeListing:async()=>{throw Error('foreground');}};
+  const step=()=>rotate({active:()=>true,device:fresh(),phone,rows:[],now:()=>now,refresh:async()=>fresh()});
+  assert.equal((await step()).stage,'check-focus');
+  phone.inspectListing=async()=>'store-window';
+  assert.equal((await step()).detail,'store-window');
+  phone.inspectListing=async()=>'page-ready';
+  phone.freeListing=async(g,reserve,refresh)=>{
+    now+=63000;await refresh();reserve();taps++;return 'submitted';
+  };
+  assert.equal((await step()).stage,'submitted');
+  assert.equal((await step()).stage,'verify-install');
+  assert.equal(taps,1);
+});

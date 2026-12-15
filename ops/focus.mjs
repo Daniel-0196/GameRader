@@ -73,7 +73,7 @@ export function choose(device,rows,reserved,mayInstall) {
   }
   return {game:null,stage:queue.length?'manual-review':'expired'};
 }
-export async function rotate({phone,device,rows,active,observe,sleep,now=()=>Date.now()}) {
+export async function rotate({phone,device,rows,active,observe,sleep,refresh,now=()=>Date.now()}) {
   const auth=focusStatus();
   ok(auth && !auth.unavailable);
   const check=()=>ok(active() && enabled() && activation()===auth.since);
@@ -87,17 +87,26 @@ export async function rotate({phone,device,rows,active,observe,sleep,now=()=>Dat
   };
   check();fresh();
   const previous=auth.state;
+  let verified=false;
   if (previous?.stage==='check-focus' && !auth.reserved.includes(previous.game) &&
       device.apps.some(a=>a.game===previous.game && a.playInstalled===false && a.version===null) &&
       typeof phone.inspectListing==='function' && now()<auth.installUntil) {
     const detail=await phone.inspectListing(selectedGames.find(g=>g.id===previous.game));
     check();
-    return put(previous.game,'check-focus',detail);
+    // Only the first input is outstanding. An older check-focus record must
+    // be requalified on the already-open page before resolving a new URI.
+    verified=detail==='page-ready' && typeof refresh==='function' &&
+      ['store-window','page-ready','idle-check','page-read',undefined].includes(previous.detail);
+    if (!verified) {
+      const transient=['store-window','page-ready','idle-check','page-read'].includes(detail);
+      return put(previous.game,transient?'check-focus':'check-page',detail);
+    }
   }
   // A rejected store screen or a pending/ambiguous installation is never retried.
-  if (previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
+  if (!verified && previous && ['check-page','check-focus','opening','check-device','reserved'].includes(previous.stage) &&
       !device.apps.some(a=>a.game===previous.game && a.playInstalled===true)) return previous;
   const {game,stage}=choose(device,rows,auth.reserved,now()<auth.installUntil);
+  if (verified && (game!==previous.game || stage!=='check-listing')) return previous;
   const target=selectedGames.find(g=>g.id===game);
   if (!['check-listing','check-app'].includes(stage)) return put(game,stage);
   if (previous && now()-previous.at<65000 && ['submitted','observed','blocked','loading'].includes(previous.stage))
@@ -114,6 +123,13 @@ export async function rotate({phone,device,rows,active,observe,sleep,now=()=>Dat
         stop='reserved';
         put(game,stop);
         check();
+      },async()=>{
+        check();
+        ok(typeof refresh==='function' && now()<auth.installUntil);
+        device=await refresh();
+        check();fresh();
+        const latest=choose(device,rows,focusStatus().reserved,now()<auth.installUntil);
+        ok(latest.game===game && latest.stage==='check-listing');
       });
       if (result==='submitted' && stat(slot(game))) return put(game,'submitted');
       return put(game,'check-page',result);

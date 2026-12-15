@@ -43,7 +43,7 @@ function setup(data = {}) {
     ADB_SERVER_SOCKET:'do-not-pass', HOME:'/do-not-pass', ...data.env };
   const values = { route, id: id + '\n', lock, power, focus, start, capture:png, connect:'connected to ' + serial, ...data };
   const adapter = (data.reviewPage ? selectedPhone : privatePhone)({env, active:data.active,
-    reviewPage:data.reviewPage,sleep:async()=>{},execFile:async (file,args,options) => {
+    reviewPage:data.reviewPage,sleep:data.sleep|| (async()=>{}),execFile:async (file,args,options) => {
     const cmd = args.at(-1);
     const kind = file === '/usr/sbin/ip' ? 'route'
       : args[0] === 'connect' ? 'connect'
@@ -56,6 +56,7 @@ function setup(data = {}) {
       : cmd==="stat -f -c '%a %S' /data" ? 'space'
       : args[3]==='am' ? 'listing' : args[3]==='input' ? 'tap'
       : cmd.startsWith('uiautomator dump') ? 'page'
+      : cmd.startsWith('cmd package resolve-activity') ? 'resolve'
       : cmd.startsWith('p=') ? 'start' : 'unknown';
     calls.push({kind,file,args,options});
     const value = values[kind];
@@ -367,7 +368,7 @@ test('selected adapter only admits the four pinned packages and verifies two Pla
       continue;
     }
     let n=0;
-    assert.equal(await app.adapter.freeListing(g,()=>{n++;}),'submitted');
+    assert.equal(await app.adapter.freeListing(g,()=>{n++;},async()=>{}),'submitted');
     assert.equal(n,1);
     assert.equal(app.calls.filter(c=>c.kind==='page').length,2);
     const cmd=app.calls.find(c=>c.kind==='listing');
@@ -383,7 +384,7 @@ test('wrong store, unconfirmed page, changed layout, invalid reservation or new 
     {reviewPage:()=>({status:'ready',x:350+i++,y:440})},{}]){
     const app=setup({...listingPage,...patch});
     let attempted=0;
-    await app.adapter.freeListing(phoneGames[0],()=>{attempted++;throw Error('stop');}).catch(()=>{});
+    await app.adapter.freeListing(phoneGames[0],()=>{attempted++;throw Error('stop');},async()=>{}).catch(()=>{});
     assert.equal(app.calls.filter(c=>c.kind==='tap').length,0);
     assert.equal(attempted,Object.keys(patch).length===0?1:0);
   }
@@ -407,4 +408,27 @@ test('the four-game adapter reports only a selected foreground under its own sco
     const f=setup({...listingPage,focus:focus.replace(game.pkg,pkg),env:{RADAR_SCREEN_GAMES:cohort.join(',')}});
     assert.equal(await f.adapter.visibleGame(),cohort.includes(id)?id:null);
   }
+});
+
+test('explicit Android resolution is exact, and a relative alias is normalized only for Play',async()=>{
+  const detail=listingPage.focus(2).replace('com.google.android.finsky.activities.MainActivity','.DetailsActivity');
+  const handler='com.android.vending/com.android.vending.DetailsActivity';
+  for (const [resolve,expected] of [[handler,'page-ready'],['com.android.vending/.DetailsActivity','page-ready'],
+    ['com.other/.DetailsActivity','store-window'],[handler+'\n'+handler,'store-window'],
+    ['com.android.vending/.PrivateActivity','store-window'],[n=>n===3?'com.other/.DetailsActivity':handler,'store-window']]) {
+    const f=setup({...listingPage,focus:detail,resolve});
+    assert.equal(await f.adapter.inspectListing(phoneGames[0]),expected);
+    if (expected==='page-ready') assert.equal(f.calls.filter(c=>c.kind==='resolve').length,4);
+    else assert.equal(f.calls.filter(c=>c.kind==='page').length,0);
+    assert.equal(f.calls.some(c=>c.kind==='tap'),false);
+  }
+  const f=setup({...listingPage,focus:detail.replace('DetailsActivity','AssetBrowserActivity')});
+  assert.equal(await f.adapter.inspectListing(phoneGames[0]),'page-ready');
+});
+test('the device check must be refreshed after the full idle interval, before layout checks',async()=>{
+  const delays=[];
+  const f=setup({...listingPage,sleep:async ms=>delays.push(ms)});
+  await assert.rejects(f.adapter.freeListing(phoneGames[0],()=>{},async()=>{throw Error('stop');}));
+  assert.deepEqual(delays,[63000]);
+  assert.equal(f.calls.some(c=>['tap','page'].includes(c.kind)),false);
 });
