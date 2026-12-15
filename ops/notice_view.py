@@ -103,6 +103,41 @@ def toggles(frame):
     return min(20,len(seen))
 
 
+def inspect_marks(frame,layouts,choice,read):
+    # No raw strings, prices, crops or locations leave this process. Bound
+    # work even when OCR fragments a dense page into hundreds of symbols.
+    words=[w for _,items in layouts for w in items]
+    marks=[w for w in words if re.search(TOPICS['symbol'],w[0])]
+    if not marks:
+        return
+    def close(box,target,pad_x,pad_y):
+        x,y,w,h=box[:4]
+        u,v,a,b=target[:4]
+        return x<u+a+pad_x and x+w>u-pad_x and y<v+b+pad_y and y+h>v-pad_y
+    relation='unknown'
+    if choice:
+        relation=('inside' if any(close(b,choice,0,0) for _,_,b in marks)
+                  else 'near' if any(close(b,choice,140,80) for _,_,b in marks) else 'apart')
+    numbers=[box for token,_,box in words if re.search(r'[0-9]',token)]
+    digits=any(close(m,n,110,24) for _,_,m in marks for n in numbers)
+    probes=[]
+    # Repeat both layouts on an enlarged context around the strongest
+    # suspicion, retaining even a single disagreement as a possible risk.
+    x,y,w,h=max(marks,key=lambda item:item[1])[2]
+    if 0<=x<x+w<=720 and 0<=y<y+h<=1280 and w<=340 and h<=172:
+        patch=frame[max(0,y-36):y+h+36,max(0,x-152):x+w+152]
+        gray=cv.resize(cv.cvtColor(patch,cv.COLOR_BGR2GRAY),None,fx=2,fy=2,interpolation=cv.INTER_CUBIC)
+        ink=cv.threshold(gray,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
+        for sample in (gray,ink):
+            data=cv.imencode('.png',sample)[1].tobytes()
+            for mode in (11,6):
+                details,tokens=read(data,mode)
+                probes.append({'tags':details['tags'],
+                    'digits':any(re.search(r'[0-9]',t) for t,_,_ in tokens),
+                    'confidence':max([c for t,c,_ in tokens if re.search(TOPICS['symbol'],t)] or [0])})
+    return {'relation':relation,'digits':digits,'probes':probes}
+
+
 def page(frame,raw,read=run,detect=candidates):
     boxes=[b for b in detect(frame) if 480<b[1]<1180 and 145<=b[2]<=620 and b[3]>=48]
     layouts=[read(raw,m) for m in (11,6)]
@@ -120,8 +155,12 @@ def page(frame,raw,read=run,detect=candidates):
         hits=[(conf,y) for token,conf,(_,y,_,_) in words if re.search(r'[$€£¥]',token)]
         price.append([min(12,len(hits)),max([conf for conf,_ in hits] or [0]),
                       int(any(y>500 for _,y in hits))])
-    return {'labels':[l for l,_ in layouts],'controls':len(boxes),'squares':toggles(frame),
-            'basis':kind,'button':readings,'symbols':price},choice
+    result={'labels':[l for l,_ in layouts],'controls':len(boxes),'squares':toggles(frame),
+            'basis':kind,'button':readings,'symbols':price}
+    marks=inspect_marks(frame,layouts,choice,read)
+    if marks:
+        result['marks']=marks
+    return result,choice
 
 
 def review(stream):

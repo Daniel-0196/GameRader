@@ -25,6 +25,14 @@ class Layout(unittest.TestCase):
             self.assertRegex(v[2],r'^[a-f0-9]{64}$')
         with self.assertRaises(ValueError):
             model.arguments('4')
+    def test_decoder_address_and_data_limits(self):
+        with patch.object(model.ctypes,'CDLL') as lib,patch.object(model.resource,'setrlimit') as limits:
+            lib.return_value.prctl.return_value=0
+            model.limits(model.os.getppid())
+            limits.assert_any_call(model.resource.RLIMIT_CORE,(0,0))
+            limits.assert_any_call(model.resource.RLIMIT_AS,(864*model.MIB,)*2)
+            limits.assert_any_call(model.resource.RLIMIT_DATA,(448*model.MIB,)*2)
+
     def test_bad_inputs(self):
         with patch.object(model,'verify') as verify:
             for value in ('/tmp/secret','click','image','..'):

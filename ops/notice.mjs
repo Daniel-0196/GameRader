@@ -15,11 +15,19 @@ function info(p) {
   need(names.has(p.choice) && Array.isArray(p.tags) && p.tags.length<=tags.size && p.tags.every(t=>tags.has(t)));
   return {choice:p.choice,words:count(p.words,500),conf:count(p.conf,100),tags:[...new Set(p.tags)]};
 }
+function marks(m) {
+  need(['inside','near','apart','unknown'].includes(m.relation) && typeof m.digits==='boolean' &&
+    Array.isArray(m.probes) && [0,4].includes(m.probes.length));
+  return {relation:m.relation,digits:m.digits,probes:m.probes.map(p=>{
+    need(Array.isArray(p.tags) && p.tags.length<=tags.size && p.tags.every(v=>tags.has(v)) && typeof p.digits==='boolean');
+    return {tags:[...new Set(p.tags)],digits:p.digits,confidence:count(p.confidence,100)};
+  })};
+}
 function page(p) {
   need(['none','word','surface'].includes(p.basis) && p.button?.length===(p.basis==='none'?0:4) &&
     p.labels?.length===2 && p.symbols?.length===2);
   return {basis:p.basis,controls:count(p.controls,12),squares:count(p.squares,20),
-    labels:p.labels.map(info),button:p.button.map(info),
+    labels:p.labels.map(info),button:p.button.map(info),...(p.marks?{marks:marks(p.marks)}:{}),
     symbols:p.symbols.map(row=>{
       need(Array.isArray(row) && row.length===3);
       return [count(row[0],12),count(row[1],100),count(row[2],1)];

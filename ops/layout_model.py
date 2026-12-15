@@ -77,7 +77,9 @@ def limits(parent):
     # Read-only weight mappings count against virtual space before they
     # become resident. Keep the independent 400 MiB RSS guard and host floor.
     resource.setrlimit(resource.RLIMIT_AS,(864*MIB,864*MIB))
-    resource.setrlimit(resource.RLIMIT_DATA,(352*MIB,352*MIB))
+    # VmData also counts untouched decoder scratch pages. Keep sufficient
+    # virtual data space for those pages. RSS is independently checked.
+    resource.setrlimit(resource.RLIMIT_DATA,(448*MIB,448*MIB))
     resource.setrlimit(resource.RLIMIT_CPU,(18,19))
 
 @contextlib.contextmanager

@@ -34,3 +34,24 @@ class Notices(unittest.TestCase):
         p,_=notice.page(f,b'png',read,lambda _:[[125,860,280,88,'blue'],[150,970,250,60,'orange']])
         self.assertEqual(p['basis'],'none')
         self.assertEqual(p['button'],[])
+
+    def test_suspect_symbol_proximity_is_diagnostic_only(self):
+        f=np.zeros((1280,720,3),dtype=np.uint8)
+        layout=[(None,[('$',8,[10,220,20,20]),('42',52,[50,220,20,20])])]
+        checks=[]
+        def read(data,mode):
+            checks.append(mode)
+            return notice.info(tsv('PRIVATE $1.99'))
+        m=notice.inspect_marks(f,layout,[230,790,260,100],read)
+        self.assertEqual(m['relation'],'apart')
+        self.assertTrue(m['digits'])
+        self.assertEqual(checks,[11,6,11,6])
+        self.assertTrue(all(p['confidence']==95 and 'amount' in p['tags'] for p in m['probes']))
+        for part in ['PRIVATE','1.99','220','790']:
+            self.assertNotIn(part,str(m))
+        for choice,value in [(None,'unknown'),([20,210,100,48],'inside'),([75,199,60,40],'near')]:
+            self.assertEqual(notice.inspect_marks(f,layout,choice,read)['relation'],value)
+        self.assertIsNone(notice.inspect_marks(f,[(None,[('Play',99,[0,0,54,36])])],None,read))
+        r=notice.inspect_marks(f,[(None,[('$',20,[0,0,701,1020])])],None,read)
+        self.assertFalse(r['digits'])
+        self.assertEqual(r['probes'],[])

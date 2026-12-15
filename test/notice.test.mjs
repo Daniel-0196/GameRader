@@ -49,3 +49,18 @@ test('never take over another game or a pending postcheck; reject raw labels',as
   data.frames[0].button[0].choice='PRIVATE';
   assert.throws(()=>summarize(data));
 });
+
+test('classify only relative price context and never expose the crop or raw digits',t=>{
+  const {data}=fixture(t);
+  const probe={tags:['amount','symbol'],digits:true,confidence:28,text:'PRIVATE'};
+  data.frames[0].marks={relation:'apart',digits:true,probes:Array(4).fill(probe),value:'PRIVATE'};
+  const result=summarize(data).frames[0].marks;
+  assert.equal(result.probes.length,4);
+  assert.equal(result.relation,'apart');
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|text|value/);
+  for(const bad of [{relation:'PRIVATE'},{digits:2},{probes:[probe]},{probes:Array(4).fill({...probe,tags:['PRIVATE']})}]){
+    const input=structuredClone(data);
+    Object.assign(input.frames[0].marks,bad);
+    assert.throws(()=>summarize(input));
+  }
+});
