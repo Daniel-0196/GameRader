@@ -604,3 +604,26 @@ test('a disputed label can be compared in context exactly once without changing 
   assert.ok(images.every(b=>!b.some(Boolean)));
   assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
 });
+
+for(const failure of ['none','risk','not-dim','old','action'])test('freshly measure a possible portrait at the board rim '+failure,async t=>{
+  const {gate,data,trace,ctx}=batch(t);
+  const b=[91,92,113,145,10400];
+  const zones={samples:6,regions:[10400,0,0,0,0,0],parts:[[...b,46]],bounds:Array(5).fill(b)};
+  const signals=[[3,11,3,70,103,122,17,20,0],[3,31,3,96,109,122,11,20,0]];
+  const prior={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,clear:7,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    rechecked:true,batches:2,contextCode:7,layerHold:6,zones,pulse:[6,10400,46,64,1,0],
+    signs:[1,0],warnings:[[5,1,0,3,96]]};
+  if(failure==='risk')prior.warnings[0][0]=1;
+  if(failure==='not-dim')prior.pulse[3]=70;
+  if(failure==='old')prior.at=new Date(Date.now()-1300000).toISOString();
+  if(failure==='action')ctx.pilot.games[0].tutorial={proposal:'hold'};
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  const next=await gate({live:true,analyze:()=>({...prior,rings:[91,19,167,0],rim:[4,28,49,167]})});
+  if(failure==='none'){
+    assert.equal(next.view.batches,3);
+    assert.deepEqual(next.view.rings,[91,19,167,0]);
+    assert.equal(next.proof,undefined);
+    assert.equal(await gate({live:true}),undefined);
+  } else assert.equal(next,undefined);
+});

@@ -488,7 +488,7 @@ class TutorialSpotlight(unittest.TestCase):
                 stage=still.inactive_layer(self.frames,self.sharp,self.moving,hits,anchors,
                         read=lambda *_,**kwargs:[],report=report)
             return stage,anchors,report
-        self.assertEqual(status(records),([5,3,5,4,96,42],[[109,122,11,20],[103,122,17,20]],{}))
+        self.assertEqual(status(records),([5,3,5,4,96,42],[[109,122,11,20],[103,122,17,20]],{'rings':[96,24,42,0]}))
         conflict=(0,pin[:-1]+['+9'])
         self.assertEqual(status(records+[conflict]),(3,[],{'badgeHold':8}))
         for token in ('+34.99','+2s','+4x','+1:30','@+2','+4%','+14 USD','-4','+12/20','+1 pay','+4gems'):
@@ -497,6 +497,23 @@ class TutorialSpotlight(unittest.TestCase):
             self.assertNotIn(token,str(held))
         self.frames[4][219,192]=29
         self.assertEqual(status(records)[0],4)
+
+    def test_only_static_tip_attached_to_portrait_can_touch_the_final_board_rim(self):
+        f=self.frames[0]
+        cv.rectangle(f,(206,891),(697,1032),(239,239,239),-1)
+        cv.ellipse(f,(125,944),(60,69),0,0,360,(203,205,176),-1)
+        report={}
+        self.assertEqual(still.spotlight([f]*18,self.sharp,GRID,A,B,report),[96,42])
+        self.assertEqual(report['rings'],[96,24,42,1])
+        for point in [(300,520),(615,877),(125,840),(58,877)]:
+            g=f.copy()
+            cv.circle(g,point,3,(218,212,210),-1)
+            self.assertIsNone(still.spotlight([g]*18,self.sharp,GRID,A,B))
+        changed=f.copy()
+        changed[500,301]=200
+        self.assertIsNone(still.spotlight([f]*10+[changed]*8,self.sharp,GRID,A,B))
+        f[882:1080,0:198]=42
+        self.assertIsNone(still.spotlight([f]*18,self.sharp,GRID,A,B))
 
     def test_no_partial_or_displaced_circle(self):
         for x,radius in [(315,94),(316,149),(380,120)]:

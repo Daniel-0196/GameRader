@@ -390,7 +390,48 @@ def diagnose(stream):
             f.fill(0)
 
 
-def spotlight(frames, sharp, grid, a, b):
+def narrator_tip(frame, edge, pitch, excess):
+    """Recognize the top of a story portrait intruding onto the board rim.
+
+    Find the silhouette independently below the board. Its bright component
+    must continue into the dialogue region beside the verified speech bubble.
+    Never cut off a row or ignore the rest of the board. The full tip also
+    remains inside the digest, exactly like the rest of the tutorial layer.
+    """
+    bubble=bubble_rect(frame)
+    if not bubble:
+        return
+    bx,by,bw,bh=bubble
+    if not (1.8*pitch<bx<2.85*pitch and 0<by-edge<.4*pitch and bw>4*pitch and bh>pitch):
+        return
+    yy,xx=np.where(excess)
+    if (not len(xx) or len(xx)>int(pitch*10) or yy.min()<edge-.14*pitch or
+            xx.max()>=bx or xx.min()<.4*pitch):
+        return
+    # The adjacent portrait must extend at least a full pitch below the
+    # rim. The tip alone, arbitrary bright fragments, and buttons over it
+    # are insufficient, even when a speech bubble is present.
+    top=edge-round(.32*pitch)
+    cut=frame[top:by+bh,:bx]
+    lights=np.uint8(cv.cvtColor(cut,cv.COLOR_BGR2GRAY)>168)
+    kernel=cv.getStructuringElement(cv.MORPH_ELLIPSE,(9,9))
+    mask=cv.morphologyEx(lights,cv.MORPH_CLOSE,kernel)
+    _,labels,stats,_=cv.connectedComponentsWithStats(mask)
+    shapes=[]
+    for i,(l,t,w,h,area) in enumerate(stats[1:],1):
+        if (.8*pitch<=w<=1.9*pitch and pitch<=h<=2.5*pitch and area>=.32*pitch*pitch and
+                edge-.12*pitch<=t+top<=edge+.06*pitch and 0<bx-l-w<.6*pitch and
+                t+top+h>edge+pitch and .18*w*h<area<.83*w*h):
+            shapes.append(i)
+    if len(shapes)!=1:
+        return
+    rim=cv.dilate(np.uint8(labels==shapes[0]),cv.getStructuringElement(cv.MORPH_ELLIPSE,(17,17)))
+    if not rim[yy-top,xx].all():
+        return
+    return True
+
+
+def spotlight(frames, sharp, grid, a, b, report=None):
     """Verify a single tutorial aperture independently of text or hand position.
 
     Measure rings around the actual two detected cell centres. A bright panel,
@@ -409,19 +450,39 @@ def spotlight(frames, sharp, grid, a, b):
         return np.rint(y+pitch*r*np.sin(angle)).astype(int),np.rint(x+pitch*r*np.cos(angle)).astype(int)
     inner,outer=ring(1.18),ring(1.43)
     rows,cols=np.ogrid[0:1280,0:720]
-    arena=(rows>=grid[1]) & (rows<round(y+1.5*pitch)) & ((rows-y)**2+(cols-x)**2>(1.54*pitch)**2)
-    good=96
-    peak=0
+    edge=round(y+1.5*pitch)
+    arena=(rows>=grid[1]) & (rows<edge) & ((rows-y)**2+(cols-x)**2>(1.54*pitch)**2)
+    good,weakest,peak,tip=96,24,0,False
     for k in sharp:
         f=frames[k]
         light=f[inner].max(axis=1)
         dark=f[outer].max(axis=1)
         contrast=(light>=135) & (dark<=72)
-        if min(int(section.sum()) for section in np.split(contrast,4))<15:
-            return
+        weakest=min(weakest,min(int(section.sum()) for section in np.split(contrast,4)))
         good=min(good,int(contrast.sum()))
-        peak=max(peak,int(f[arena].max()))
-    if good>=76 and peak<=72:
+        # clear_samples has already proved that the entire board surrounding
+        # the two cells is immutable. Verify this again for the portrait rim.
+        if tip:
+            if not np.array_equal(f[edge-16:edge],frames[sharp[0]][edge-16:edge]):
+                return
+        lightness=f.max(axis=2)
+        outside=int(lightness[arena].max())
+        if tip:
+            outside=int(lightness[arena & ~excess].max())
+            if outside>68:
+                return
+        if outside>68:
+            excess=arena & (lightness>68)
+            if k==sharp[0] and narrator_tip(f,edge,pitch,excess):
+                tip=True
+                outside=int(lightness[arena & ~excess].max())
+            elif report is not None:
+                yy,xx=np.where(excess)
+                report['rim']=[int(edge-yy.min()),int(xx.max()-xx.min()+1),len(xx),outside]
+        peak=max(peak,outside)
+    if report is not None:
+        report['rings']=[good,weakest,peak,int(tip)]
+    if good>=76 and weakest>=15 and peak<=72:
         return [good,peak]
 
 
@@ -641,7 +702,7 @@ def inactive_layer(frames,sharp,moving,original,anchors,read=readings,report=Non
     first,second,a,b,_=pairs[0]
     if first[0]!=second[0] or first[1]+1!=second[1]:
         return 5
-    measured=spotlight(frames,sharp,grid,a,b)
+    measured=spotlight(frames,sharp,grid,a,b,report=report)
     if not measured or measured[0]<85 or measured[1]>68:
         return 6
     # Reject any payment, account, timer, or action label seen with wider

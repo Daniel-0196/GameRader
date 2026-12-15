@@ -51,6 +51,8 @@ function clean(data) {
   if(data.layerHold!==undefined)out.layerHold=numbers([data.layerHold],[8])[0];
   if(data.badgeHold!==undefined && out.layerHold===3)
     out.badgeHold=numbers([data.badgeHold],[11])[0];
+  if(data.rings)out.rings=numbers(data.rings,[96,24,255,1]);
+  if(data.rim)out.rim=numbers(data.rim,[1280,720,pixels,255]);
   if(data.edgeHold!==undefined)out.edgeHold=numbers([data.edgeHold],[8])[0];
   if(data.blockedRead && [3,7].includes(out.edgeHold) && out.stage==='decoration')
     out.blockedRead=numbers(data.blockedRead,[31,4,100,120,150,120,150,18000,6]);
@@ -279,6 +281,9 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
     signals?.length>=2 && signals.length<=10 &&
     ((old.contextCode===3 && priorBatches===2 && signals.every(edgeDigit)) ||
+      (old.contextCode===7 && old.layerHold===6 && priorBatches===2 && old.zones.samples>=4 &&
+        same(old.signs,[1,0]) && old.warnings?.length===1 && same(old.warnings[0].slice(0,4),[5,1,0,3]) &&
+        signals.every(edgeDigit)) ||
       (old.contextCode===2 && priorBatches===3 && old.zones.samples>=4 &&
         signals.filter(edgeDigit).length>=2 && signals.filter(r=>r[2]===1).length<=1 &&
         signals.every(r=>edgeDigit(r) || weakArt(r)))) &&
