@@ -173,3 +173,35 @@ class ClearBatch(unittest.TestCase):
         changed[736:741,265:282]+=1
         self.assertEqual(still.zones([orig,changed],GRID,A,B,rect)['regions'][2],85)
         self.assertFalse(still.zones([orig,orig],GRID,A,B,rect)['parts'])
+
+    def test_pulse_checks_ocr_buttons_hud_brightness_and_only_one_component(self):
+        frames=[scene() for _ in range(18)]
+        for k,f in enumerate(frames):
+            crop=f[92:237,91:204]
+            crop[::2]=42+k*2
+        sharp=[0,5,9,17]
+        check=lambda *args:still.pulse_test(frames,sharp,*args)[0]
+        nobody=lambda _:False
+        empty=lambda _:[]
+        self.assertTrue(check(nobody,empty))
+        self.assertFalse(check(lambda _:True,empty))
+        self.assertFalse(check(nobody,lambda _:[[130,147,200,51,'red']]))
+        def inspect(data,video):
+            return m.inspect(data,video,lambda *_:words(),lambda _:movie(data[0]))
+        def verify(fs,slots):
+            return still.pulse_test(fs,slots,nobody,empty)
+        with patch.object(m,'geometry',return_value=GRID), patch.object(still,'bubble',return_value=words()):
+            # The motion classifier is assessed separately; use the observed
+            # compressed video drift for the dim background.
+            def recorded(*args):
+                raw=inspect(*args)
+                raw['motion']['outside']=1
+                raw['stage']='animation'
+                return raw
+            r=still.clear_match(frames,b'movie',list(range(18)),recorded,pulse=True,verify=verify)
+            self.assertEqual(r['stage'],'ready',r)
+            self.assertEqual(r['pulse'][-2:],[0,0])
+            frames[3][8,23]=39
+            self.assertEqual(still.clear_match(frames,b'movie',list(range(18)),recorded,pulse=True,verify=verify)['stage'],'animation')
+        frames[4][108,130]=225
+        self.assertFalse(check(nobody,empty))

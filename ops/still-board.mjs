@@ -7,14 +7,17 @@ import {fileURLToPath} from 'node:url';
 import {qualifiedBoard,studyStatus,title,table,numbers} from './board-study.mjs';
 import {cleanTrace,traceStatus} from './hand-motion.mjs';
 import {localDiagnosis} from '../prompts.mjs';
+import {localized,lockFrames,clearLock} from './pulse-lock.mjs';
 
 const file='observer/tutorial-still.json';
 const issued=new WeakMap();
+const cleanup=new WeakMap();
 // JSON from disk or an older invocation cannot be a gesture proposal.
 function issue(proof) {
   if (!proof)return;
   const token=Object.freeze({});
   issued.set(token,proof);
+  if(proof.lock)cleanup.set(token,proof.lock);
   return token;
 }
 export function takeProof(token) {
@@ -23,7 +26,7 @@ export function takeProof(token) {
   if (value && Date.now()>=value.at && Date.now()-value.at<10_000)return value;
 }
 const stages=['guard','grid','prompt','prompt-changed','pair','video','decoder','motion','encoding',
-  'tracked','animation','unavailable','foreground','timeout','inspect','ready','conflict','outside','mismatch'];
+  'tracked','animation','unavailable','foreground','timeout','inspect','ready','conflict','outside','mismatch','decoration','calibration'];
 const need=value=>{if(!value)throw Error('No matching tutorial frames');};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hash=buf=>createHash('sha256').update(buf).digest('hex');
@@ -35,6 +38,9 @@ function clean(data) {
   need(stages.includes(data.stage));
   const out={stage:data.stage};
   if(data.surveyed===true)out.surveyed=true;
+  if(data.calibrated===true)out.calibrated=true;
+  if(data.pulse)out.pulse=numbers(data.pulse,[count,18000,255,255,2,2]);
+  if(data.readback)out.readback=numbers(data.readback,[12,12,54000,255]);
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
   if(data.grid) {
     out.grid=numbers(data.grid,[85,410,990,8,6]);
@@ -105,9 +111,9 @@ export function canMatch(ctx,study,trace,previous,now=Date.now()) {
       p.tags.every(k=>['merge','make','item','pair','move'].includes(k)));
 }
 
-function inspect(input,python,left,post=false) {
+function inspect(input,python,left,post=false,pulse=false) {
   const worker=fileURLToPath(new URL('./still_check.py',import.meta.url));
-  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:[])],{input,cwd:'/',
+  return JSON.parse(execFileSync(python,['-I','-B',worker,...(post?['post']:pulse?['pulse']:[])],{input,cwd:'/',
     timeout:Math.min(26000,Math.floor(left()-2500)),maxBuffer:4096,killSignal:'SIGKILL',
     stdio:['pipe','pipe','ignore'],env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
       OPENBLAS_NUM_THREADS:'1',OMP_THREAD_LIMIT:'1',OPENCV_FFMPEG_THREADS:'1'}}));
@@ -116,20 +122,31 @@ function checked(frame,left,diagnose) {
   const e=diagnose(frame,left,{explain:true});
   return !e.guard && e.tags?.join(',')==='unknown' && e.reading==='no-cue' && !e.features?.length;
 }
-function agree(data,frames,study,trace,diagnose,left) {
-  const {grid,pair,rect,motion,score,clear,identical,near}=clean(data);
-  need(data.stage==='ready' && identical>=2 && score.length===clear && near.every(n=>!n) &&
+function agree(data,frames,study,trace,diagnose,left,prior) {
+  const {grid,pair,rect,motion,score,clear,identical,near,zones,pulse}=clean(data);
+  need(data.stage==='ready' && score.length===clear &&
     score.every(([s,e,b])=>s>=92 && e<=12 && b<=13) && same(trace.grid,grid) && same(trace.pair,pair) &&
     same(rect,study.detail.bubble) && motion.direction===trace.motion.direction);
   const expected=directed(grid,pair,motion);
   need(expected && same(expected,data.box) && rect[1]>expected[1]+125);
   const [i,j]=numbers(data.indices,[count-1,count-1]);
-  need(i<j && frames[i]!==frames[j] && frames[i].equals(frames[j]));
-  const first=hash(frames[i]),second=hash(frames[j]);
-  need(first===second && checked(frames[j],left,diagnose));
+  need(i<j && frames[i]!==frames[j] && checked(frames[j],left,diagnose));
   const profiles=table(data.profiles,profile,2);
   need(profiles.length===2 && profiles.every(([value,std,sat])=>value>=110 && std>=15 && sat>=6));
-  return {game:title.id,at:Date.now(),first,second,grid,pair,box:expected,profiles,direction:motion.direction};
+  let first,second,lock;
+  if(pulse) {
+    need(prior && localized(prior.zones) && localized(zones) && same(prior.pair,pair) &&
+      same(prior.rect,rect) && same(prior.grid,grid) && prior.motion.direction===motion.direction &&
+      pulse[0]===zones.samples && pulse[1]>=2500 && pulse[1]<=15900 && pulse[2]<=64 &&
+      pulse[3]<=154 && !pulse[4] && !pulse[5] && data.slots[0]===i && data.slots.at(-1)===j &&
+      checked(frames[i],left,diagnose));
+    ({token:lock,first,second}=lockFrames(frames,data.slots,expected,zones));
+  } else {
+    need(identical>=2 && near.every(n=>!n) && frames[i].equals(frames[j]));
+    first=hash(frames[i]);second=hash(frames[j]);
+    need(first===second);
+  }
+  return {game:title.id,at:Date.now(),first,second,lock,grid,pair,box:expected,profiles,direction:motion.direction};
 }
 export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus()}={}) {
   const {active,left,phone,wait,python}=ctx;
@@ -138,8 +155,12 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
   // animation from changes on the board. It cannot issue an action token.
   const spatial=old?.traceAt===trace?.at && old?.stage==='animation' &&
     old.clear>=2 && old.identical===1 && !old.zones && !old.surveyed;
-  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial?null:old))return;
-  let stage='foreground',stream,clip;
+  const pulse=old?.traceAt===trace?.at && old?.stage==='animation' && localized(old.zones) &&
+    !old.calibrated && old.identical===1 && same(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    old.motion?.direction===trace.motion?.direction && directed(old.grid,old.pair,old.motion) &&
+    Date.parse(old.at)>=Date.parse(trace.at) && Date.now()-Date.parse(old.at)<20*60000;
+  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial||pulse?null:old))return;
+  let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[];
   try {
     need(await phone.checkIdle()===true && active());
@@ -168,20 +189,21 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     stage='inspect';
     stream=Buffer.concat([...pieces,clip]);
     clip.fill(0);
-    const data=analyze(stream,python,left);
+    const data=analyze(stream,python,left,false,!!pulse);
     const safe=clean(data);
-    let proof;
+    if(pulse)safe.calibrated=true;
     if(spatial)safe.surveyed=true;
     if(safe.stage==='ready' && !spatial) {
-      stage='mismatch';
-      proof={...agree(data,frames,study,trace,diagnose,left),prior:ctx.pilot.updated};
+      stage=pulse?'calibration':'mismatch';
+      proof={...agree(data,frames,study,trace,diagnose,left,pulse?old:null),prior:ctx.pilot.updated};
     }
     stage='foreground';
     need(active() && await phone.foreground(title) && active());
     const view=save(trace.at,safe);
     return {view,proof:issue(proof)};
   } catch {
-    if(active())return {view:save(trace.at,{stage,surveyed:spatial})};
+    clearLock(proof?.lock);
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial,calibrated:!!pulse})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);
@@ -241,5 +263,16 @@ export async function postStudy(ctx,prior,{analyze=inspect,diagnose=localDiagnos
   } finally {
     for (const b of pieces)b.fill(0);
     stream?.fill(0);
+  }
+}
+
+export function finishStill(still) {
+  const key=still?.proof;
+  if(!key)return;
+  const stats=clearLock(cleanup.get(key));
+  cleanup.delete(key);
+  issued.delete(key);
+  if(stats && stillStatus()?.at===still.view.at) {
+    save(still.view.traceAt,{...still.view,readback:[stats.reads,stats.stable,stats.best,stats.peak]});
   }
 }

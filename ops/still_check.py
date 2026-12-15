@@ -1,6 +1,8 @@
 """Match independent clear frames from an animated tutorial. No screen data on disk."""
 import hashlib
 import json
+import re
+import subprocess
 from pathlib import Path
 import struct
 import sys
@@ -10,7 +12,7 @@ import cv2 as cv
 import numpy as np
 import animated_merge as hand
 from board_survey import require
-from confirm_shape import decode
+from confirm_shape import decode, candidates as buttons
 from tutorial_board import cells, compare, bubble_rect, bubble
 
 N = 18
@@ -77,7 +79,49 @@ def zones(frames,grid,a,b,rect):
             'bounds':[hull(change>th) for th in (0,2,8,20,32)]}
 
 
-def clear_match(frames, video, hashes, inspect=hand.inspect):
+def text_risk(frame):
+    # Read the moving decoration separately. Any numeric or price cue, a
+    # recognized choice or a confident word disqualifies this special case.
+    crop = frame[90:240,88:208]
+    gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
+    sample = cv.normalize(gray,None,0,255,cv.NORM_MINMAX)
+    sample = cv.resize(sample,None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
+    for mode in (11,6):
+        raw = subprocess.run(['/usr/bin/tesseract','stdin','stdout','-l','eng','--psm',str(mode),'tsv'],
+            input=cv.imencode('.png',sample)[1].tobytes(),stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,timeout=3,check=True,
+            env={'LANG':'C.UTF-8','PATH':'/usr/bin:/bin','OMP_THREAD_LIMIT':'1'})
+        for line in raw.stdout.decode('utf8').splitlines()[1:]:
+            fields=line.split('\t',11)
+            if len(fields)!=12 or fields[0]!='5':
+                continue
+            text=fields[11].strip().lower()
+            if (re.search(r'[$€£¥]|[0-9]{2,}|buy|coin|gem|collect|offer|sale|order|pay|cost|tap|send|agree',text)
+                    or (float(fields[10])>=40 and re.search(r'[0-9]|[a-z]{2,}',text))):
+                return True
+    return False
+
+
+def pulse_test(frames, sharp, check_text=text_risk, check_buttons=buttons):
+    stack = np.stack([f[90:240,88:208] for f in frames])
+    hi,lo=stack.max(axis=0),stack.min(axis=0)
+    delta=(hi-lo).max(axis=2)
+    moving=(delta>0)
+    ink=int(hi[moving].max()) if moving.any() else 0
+    tests=[len(sharp), int(moving.sum()), int(delta.max()), ink, 0, 0]
+    stack.fill(0)
+    hi.fill(0)
+    lo.fill(0)
+    if not 3<=len(sharp)<=N or not 2500<=tests[1]<=15900 or not 8<=tests[2]<=64 or ink>154:
+        return False, tests
+    for k in (sharp[0],sharp[-1]):
+        f=frames[k]
+        tests[4]+=int(check_text(f))
+        tests[5]+=int(any(x<208 and x+w>88 and y<240 and y+h>90 for x,y,w,h,_ in check_buttons(f)))
+    return not tests[4] and not tests[5], tests
+
+
+def clear_match(frames, video, hashes, inspect=hand.inspect, pulse=False, verify=pulse_test):
     raw = inspect(frames,video)
     out = {'stage':raw['stage']}
     if 'motion' in raw:
@@ -99,22 +143,34 @@ def clear_match(frames, video, hashes, inspect=hand.inspect):
     adjacent = list(zip(slots,slots[1:]))
     out['near'] = [0]*6 if raw['identical']>=2 else min(
         difference(frames[i],frames[j],a,b) for i,j in adjacent)
-    sharp = [frames[k] for k,(s,e,t) in zip(slots,out['score']) if s>=95 and e<=9 and t<=9]
+    sharp = [k for k,(s,e,t) in zip(slots,out['score']) if s>=95 and e<=9 and t<=9]
     if len(sharp)>=2:
-        out['zones']=zones(sharp,grid,a,b,out['rect'])
-    if raw['stage']!='tracked':
+        out['zones']=zones([frames[k] for k in sharp],grid,a,b,out['rect'])
+    if pulse and raw['stage']=='animation' and len(sharp)>=3:
+        z=out['zones']
+        x,y,w,h,n=z['bounds'][0]
+        if (len(z['parts'])!=1 or x<88 or x>98 or y<90 or y>99 or x+w>208 or y+h>240 or
+                w<96 or h<120 or n!=z['regions'][0] or any(z['regions'][1:])):
+            return out
+        okay,out['pulse']=verify(frames,sharp)
+        if not okay:
+            out['stage']='decoration'
+            return out
+        out['slots']=sharp
+        i,j=sharp[0],sharp[-1]
+    elif raw['stage']=='tracked':
+        # In the normal case require even the PNG encoding to be identical.
+        matches = [(i,j) for i in slots for j in slots if i<j and hashes[i]==hashes[j]]
+        if not matches:
+            out['stage']='encoding'
+            return out
+        i,j = max(matches,key=lambda p:p[1])
+    else:
         return out
-    # Encoding must be identical as well as the pixels. Keep both indices in
-    # process only. A single picture or an interpolated video frame never counts.
-    matches = [(i,j) for i in slots for j in slots if i<j and hashes[i]==hashes[j]]
-    if not matches:
-        out['stage']='encoding'
-        return out
-    i,j = max(matches,key=lambda p:p[1])
     frame=frames[j]
     out['stage']='conflict'
     if (not hand.equivalent(grid,hand.geometry(frame)) or
-            not np.array_equal(frames[i],frame) or
+            ('pulse' not in out and not np.array_equal(frames[i],frame)) or
             not hand.tutorial(bubble(frame,out['rect']))):
         return out
     unique=hand.locate([frame],grid)
@@ -127,9 +183,15 @@ def clear_match(frames, video, hashes, inspect=hand.inspect):
             len(track['votes'])<2 or any(v[0]!=track['direction'] or
             abs(min(v[2:])-a[0])>18 or abs(max(v[2:])-b[0])>18 for v in track['votes'])):
         return out
-    if max(difference(frame,f,a,b)[4] for f in frames)>120:
-        out['stage']='outside'
-        return out
+    for f in frames:
+        delta=cv.absdiff(frame,f).max(axis=2)
+        delta[a[1]-50:a[1]+125,a[0]-50:b[0]+125]=0
+        if 'pulse' in out:
+            # These channels are bounded independently for *all* samples.
+            delta[90:240,88:208]=0
+        if int((delta>32).sum())>120 or ('pulse' in out and int(delta.max())>0):
+            out['stage']='outside'
+            return out
     if track['direction']<0:
         a,b=b,a
     out.update(stage='ready', indices=[i,j], box=[*a,*b], profiles=[signature(frame,a),signature(frame,b)])
@@ -146,7 +208,7 @@ def packet(stream):
     return data,frame
 
 
-def analyze(stream):
+def analyze(stream, pulse=False):
     frames, hashes = [], []
     try:
         for i in range(N):
@@ -157,12 +219,13 @@ def analyze(stream):
                 return {'stage':'guard'}
         video = stream.read(4*1024**2+1)
         require(len(video)<=4*1024**2)
-        result=clear_match(frames,video,hashes)
+        result=clear_match(frames,video,hashes,pulse=pulse)
         if result['stage']=='ready':
             # OCR the exact selected frame, independently of the endpoints.
-            data = cv.imencode('.png',frames[result['indices'][1]])[1].tobytes()
-            if not hand.unguarded(data):
-                return {'stage':'guard'}
+            for index in result['indices']:
+                data = cv.imencode('.png',frames[index])[1].tobytes()
+                if not hand.unguarded(data):
+                    return {'stage':'guard'}
         return result
     finally:
         for frame in frames:
@@ -230,8 +293,8 @@ def post(stream):
 if __name__=='__main__':
     try:
         cv.setNumThreads(1)
-        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post']))
-        result=post(sys.stdin.buffer) if len(sys.argv)>1 else analyze(sys.stdin.buffer)
+        require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse']))
+        result=post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(sys.stdin.buffer,sys.argv[1:]==['pulse'])
         print(json.dumps(result,separators=(',',':')))
     except Exception:
         print('{"stage":"unavailable"}')

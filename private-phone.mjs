@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import { games } from './history.mjs';
+import {accepts} from './ops/pulse-lock.mjs';
 import { phoneGames, selectedGames } from './phone-catalog.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -321,7 +322,7 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         }
       });
     },
-    async executeProposal(game,{decision,kind,box,first,second,animated=false},reserve) {
+    async executeProposal(game,{decision,kind,box,first,second,animated=false,lock},reserve) {
       return guarded(async()=>{
         const pkg=target(game);
         ensure(['foodstars','gossip','tasty'].includes(game.id) && decision===kind &&
@@ -339,10 +340,11 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           if (kind!=='story') ensure(w>=145 && h>=48);
           gesture=['tap',String(x+Math.floor(w/2)),String(y+Math.floor(h/2))];
         }
+        ensure(lock===undefined || animated===true);
         ensure(animated===false || (animated===true && game.id==='tasty' && kind==='merge' &&
           y===h && Math.abs(x-w)>=80 && Math.abs(x-w)<=99));
-        // A moving hand can occlude either item. Wait for exactly the same PNG
-        // to return; never retry the gesture. Check foreground and idle state
+        // A moving hand can occlude either item. Require an exact PNG or a
+        // validated tutorial lock. Check the foreground and idle state
         // around every read. Nothing has been reserved or sent in this loop.
         let start,matched=false;
         const expiry=performance.now()+18000;
@@ -354,7 +356,8 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
           try {
             checkPng(image);
             ensure(image.readUInt32BE(16)===720 && image.readUInt32BE(20)===1280);
-            matched=createHash('sha256').update(image).digest('hex')===second;
+            matched=lock===undefined?createHash('sha256').update(image).digest('hex')===second:
+              accepts(lock,image,second,box);
           } finally {image.fill(0);}
           ensure(await focused()===pkg);
           if(matched)break;

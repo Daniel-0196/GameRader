@@ -242,7 +242,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
         return finish('held','unstable');
       reason='foreground';
       const sent=await phone.executeProposal(target,{decision:proposal,kind:'merge',animated:true,
-        box:evidence.box,first:evidence.first,second:evidence.second},()=>{
+        box:evidence.box,first:evidence.first,second:evidence.second,lock:evidence.lock},()=>{
         check();
         need(Date.now()-Date.parse(device.at)<105000 && Date.now()>=Date.parse(device.at) &&
           Date.now()>=evidence.at && Date.now()-evidence.at<35000 && r.outcome==='guard');

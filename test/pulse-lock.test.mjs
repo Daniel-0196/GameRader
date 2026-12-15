@@ -1,0 +1,65 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {crc32,deflateSync} from 'node:zlib';
+import {lockFrames,clearLock,accepts,localized} from '../ops/pulse-lock.mjs';
+
+function chunk(type,bytes) {
+  const b=Buffer.alloc(bytes.length+12);
+  b.writeUInt32BE(bytes.length);b.write(type,4);bytes.copy(b,8);
+  b.writeUInt32BE(crc32(b.subarray(4,-4)),b.length-4);
+  return b;
+}
+function png(level,change) {
+  const header=Buffer.alloc(13);
+  header.writeUInt32BE(720);header.writeUInt32BE(1280,4);
+  header[8]=8;header[9]=6;
+  const stride=720*4+1,raw=Buffer.alloc(stride*1280);
+  for(let y=0;y<1280;y++)for(let x=0;x<720;x++) {
+    const p=y*stride+4*x+1;
+    const moving=x>=91 && x<204 && y>=92 && y<237 && ((x+y)%3!==0);
+    raw[p]=moving?level:96;
+    raw[p+1]=moving?level+2:138;
+    raw[p+2]=52;raw[p+3]=255;
+  }
+  if(change) {
+    const [x,y,c,v]=change;
+    raw[y*stride+4*x+1+c]=v;
+  }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),
+    chunk('IDAT',deflateSync(raw,{level:1})),chunk('IEND',Buffer.alloc(0))]);
+}
+const box=[270,740,359,740];
+const bounds=[91,92,113,145,10923];
+const zones={samples:3,parts:[[...bounds,34]],bounds:Array(5).fill(bounds),regions:[10923,0,0,0,0,0]};
+const frames=()=>[png(32),png(51),png(66),...Array(15).fill(png(48))];
+
+test('a measured pulse binds the decision to a fresh colour range per channel and all other pixels',()=>{
+  const {first,second,token}=lockFrames(frames(),[0,1,2],box,zones);
+  assert.equal(first,second);
+  assert.equal(JSON.stringify(token),'{}');
+  assert.throws(()=>accepts({},png(40),first,box));
+  assert.throws(()=>accepts(token,png(40),first,[100,400,190,400]));
+  assert.throws(()=>accepts(token,png(40),'7'.repeat(64),box));
+  assert.equal(accepts(token,png(40),first,box),true);
+  // Top counter, source, prompt, a single fixed channel inside the animation,
+  // newly enabled button elsewhere, and a new colour outside its range.
+  for (const change of [[150,51,1,139],[270,740,1,140],[385,904,0,2],[100,101,1,132],
+    [642,552,1,197],[100,100,0,67],[100,100,2,53]]) {
+    assert.equal(accepts(token,png(40,change),first,box),false);
+  }
+  assert.throws(()=>accepts(token,png(40,[100,100,3,240]),first,box));
+  const summary=clearLock(token);
+  assert.equal(summary.reads,8);assert.equal(summary.best,0);
+  assert.throws(()=>accepts(token,png(40),first,box));
+});
+
+test('one changed board pixel in the source batch or a non-local motion area precludes a lock',()=>{
+  const batch=frames();
+  batch[2]=png(66,[385,718,0,33]);
+  assert.throws(()=>lockFrames(batch,[0,1,2],box,zones));
+  for (const p of [{parts:[[10,10,120,135,13500,40]]},{parts:[[...bounds,99]]},
+    {regions:[10923,1,0,0,0,0]},{samples:2}])assert.ok(!localized({...zones,...p}));
+  batch[2]=png(132);
+  assert.throws(()=>lockFrames(batch,[0,1,2],box,zones));
+  assert.throws(()=>lockFrames(batch,[0,0,1],box,zones));
+});

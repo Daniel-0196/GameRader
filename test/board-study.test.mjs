@@ -250,3 +250,20 @@ test('spatial follow-up can only measure, even on fresh identical pictures',asyn
   assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
   assert.equal(await gate(),undefined);
 });
+
+test('a calibration request requires previous localized motion and never approves text or ambiguous pixels',async t=>{
+  const {gate,data}=batch(t);
+  const bound=[91,92,113,145,10250];
+  const zones={samples:3,regions:[10250,0,0,0,0,0],parts:[[...bound,46]],bounds:Array(5).fill(bound)};
+  const prior=await gate({analyze:()=>({...data,zones,stage:'animation',identical:1})});
+  assert.equal(prior.proof,undefined);
+  let special;
+  const checked=await gate({analyze:(b,python,left,post,pulse)=>{
+    special=pulse;return {...data,zones,slots:[1,6,9],identical:1,pulse:[3,10400,46,126,1,0]};
+  }});
+  assert.equal(special,true);
+  assert.equal(checked.view.calibrated,true);
+  assert.equal(checked.view.stage,'calibration');
+  assert.equal(checked.proof,undefined);
+  assert.equal(await gate(),undefined);
+});

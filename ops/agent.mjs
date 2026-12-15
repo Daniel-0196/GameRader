@@ -8,7 +8,7 @@ import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
 import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
-import {checkStill,stillStatus,postStudy} from './still-board.mjs';
+import {checkStill,finishStill,stillStatus,postStudy} from './still-board.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -374,7 +374,9 @@ async function watchFour(env) {
         try { firstReview={advisor,last:recent().at(-1)}; }
         catch { /* Unavailable history cannot nominate a first review. */ }
       }
-      const result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,
+      let result;
+      try {
+        result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,
         tutorial:still?.proof,postStudy:prior=>postStudy(context,prior),
         record:async (id,fact)=>{
           await wait(1800);
@@ -384,6 +386,7 @@ async function watchFour(env) {
           return observation;
         },
         read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
+      } finally {finishStill(still);}
       return {pilot:result,executed:Number(result.outcome==='submitted')};
     }
     if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {

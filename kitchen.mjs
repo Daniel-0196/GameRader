@@ -11,7 +11,7 @@ function paeth(a, b, c) {
 }
 
 // The private phone transport has already verified the PNG signature, chunks and CRC.
-export function decode(png) {
+export function decode(png,{opaque=false}={}) {
   if (png.readUInt32BE(16) !== w || png.readUInt32BE(20) !== h ||
       png[24] !== 8 || ![2,6].includes(png[25]) || png[28] !== 0) throw Error();
   const parts = [], channels = png[25] === 6 ? 4 : 3, stride = w * channels + 1;
@@ -30,6 +30,14 @@ export function decode(png) {
       const b = i ? data[j-stride] : 0;
       const c = i && j > i+channels ? data[j-channels-stride] : 0;
       data[j] += f === 1 ? a : f === 2 ? b : f === 3 ? (a+b)>>1 : f === 4 ? paeth(a,b,c) : 0;
+    }
+  }
+  if(opaque && channels===4) {
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
+      if(data[y*stride+4+x*channels]!==255) {
+        data.fill(0);
+        throw Error('Transparent screen');
+      }
     }
   }
   return { clear: () => data.fill(0), rgb(x,y) {
