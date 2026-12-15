@@ -38,6 +38,45 @@ def difference(frame, other, a, b):
     return [n, noticeable, strong, int((d>8).sum()), int((d>32).sum()), int(d.max())]
 
 
+def hull(mask):
+    x,y,w,h=cv.boundingRect(mask.astype(np.uint8))
+    return [int(x),int(y),int(w),int(h),int(np.count_nonzero(mask))]
+
+
+def zones(frames,grid,a,b,rect):
+    # Identify, but do not ignore, animation outside the interacting objects.
+    # Boundaries and counts only; no text, histograms, image data or hashes.
+    low=frames[0].copy()
+    high=low.copy()
+    for f in frames[1:]:
+        np.minimum(low,f,out=low)
+        np.maximum(high,f,out=high)
+    change=(high-low).max(axis=2)
+    low.fill(0)
+    high.fill(0)
+    movement=(change>0).astype(np.uint8)
+    groups=cv.dilate(movement,np.ones((13,13),np.uint8))
+    _,labels,stats,_=cv.connectedComponentsWithStats(groups)
+    totals=np.bincount(labels[movement==1],minlength=len(stats))
+    parts=[]
+    for label in sorted(range(1,len(totals)),key=lambda k:-totals[k])[:8]:
+        x,y,w,h,_=stats[label]
+        xx,yy=slice(x,x+w),slice(y,y+h)
+        original=(labels[yy,xx]==label) & (change[yy,xx]>0)
+        dx,dy,dw,dh,area=hull(original)
+        parts.append([int(x+dx),int(y+dy),dw,dh,area,int(change[yy,xx][original].max())])
+    left,top,pitch=grid[:3]
+    x,y,w,h=rect
+    bottom=round(top+.6*pitch)
+    right=round(left+.7*pitch)
+    contents=(change>0).astype(np.uint8)
+    checks=[contents[:top], contents[top:bottom,left:right],
+        contents[a[1]-50:a[1]+125,a[0]-50:b[0]+125],contents[y:y+h,x:x+w],
+        contents[bottom:,:x],contents[y+h:]]
+    return {'samples':len(frames),'parts':parts,'regions':[int(r.sum()) for r in checks],
+            'bounds':[hull(change>th) for th in (0,2,8,20,32)]}
+
+
 def clear_match(frames, video, hashes, inspect=hand.inspect):
     raw = inspect(frames,video)
     out = {'stage':raw['stage']}
@@ -60,6 +99,9 @@ def clear_match(frames, video, hashes, inspect=hand.inspect):
     adjacent = list(zip(slots,slots[1:]))
     out['near'] = [0]*6 if raw['identical']>=2 else min(
         difference(frames[i],frames[j],a,b) for i,j in adjacent)
+    sharp = [frames[k] for k,(s,e,t) in zip(slots,out['score']) if s>=95 and e<=9 and t<=9]
+    if len(sharp)>=2:
+        out['zones']=zones(sharp,grid,a,b,out['rect'])
     if raw['stage']!='tracked':
         return out
     # Encoding must be identical as well as the pixels. Keep both indices in

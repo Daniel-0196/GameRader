@@ -34,6 +34,7 @@ const profile=[255,255,...Array(13).fill(100)];
 function clean(data) {
   need(stages.includes(data.stage));
   const out={stage:data.stage};
+  if(data.surveyed===true)out.surveyed=true;
   if(data.motion)out.motion=cleanTrace({stage:'motion',motion:data.motion}).motion;
   if(data.grid) {
     out.grid=numbers(data.grid,[85,410,990,8,6]);
@@ -42,6 +43,13 @@ function clean(data) {
     [out.clear,out.identical,out.drift]=numbers([data.clear,data.identical,data.drift],[count,count,pixels]);
     need(out.clear>=out.identical);
     if(data.score)out.score=table(data.score,[100,255,100],count);
+    if(data.zones) {
+      const {samples,regions,bounds,parts}=data.zones;
+      need(Number.isSafeInteger(samples) && samples>=2 && samples<=out.clear && bounds?.length===5);
+      const maxima=[720,1280,720,1280,pixels];
+      out.zones={samples,regions:numbers(regions,Array(6).fill(pixels)),
+        bounds:table(bounds,maxima,5),parts:table(parts,[...maxima,255])};
+    }
     if(data.near)out.near=numbers(data.near,[pixels,pixels,pixels,pixels,pixels,255]);
   }
   return out;
@@ -125,7 +133,12 @@ function agree(data,frames,study,trace,diagnose,left) {
 }
 export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus()}={}) {
   const {active,left,phone,wait,python}=ctx;
-  if (!active() || left()<82000 || !canMatch(ctx,study,trace,stillStatus()))return;
+  const old=stillStatus();
+  // A single read-only follow-up distinguishes independent background
+  // animation from changes on the board. It cannot issue an action token.
+  const spatial=old?.traceAt===trace?.at && old?.stage==='animation' &&
+    old.clear>=2 && old.identical===1 && !old.zones && !old.surveyed;
+  if (!active() || left()<82000 || !canMatch(ctx,study,trace,spatial?null:old))return;
   let stage='foreground',stream,clip;
   const frames=[],pieces=[];
   try {
@@ -158,7 +171,8 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     const data=analyze(stream,python,left);
     const safe=clean(data);
     let proof;
-    if(safe.stage==='ready') {
+    if(spatial)safe.surveyed=true;
+    if(safe.stage==='ready' && !spatial) {
       stage='mismatch';
       proof={...agree(data,frames,study,trace,diagnose,left),prior:ctx.pilot.updated};
     }
@@ -167,7 +181,7 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     const view=save(trace.at,safe);
     return {view,proof:issue(proof)};
   } catch {
-    if(active())return {view:save(trace.at,{stage})};
+    if(active())return {view:save(trace.at,{stage,surveyed:spatial})};
   } finally {
     for (const p of pieces)p.fill(0);
     for (const f of frames)f.fill(0);

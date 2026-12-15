@@ -237,3 +237,16 @@ for(const confirmed of [true,false])test('single model decision, separate postco
   assert.ok(images.every(b=>b.every(n=>!n)));
   assert.doesNotMatch(JSON.stringify(result),/profiles|reference|proof/);
 });
+
+test('spatial follow-up can only measure, even on fresh identical pictures',async t=>{
+  const {gate,data}=batch(t);
+  const previous=await gate({analyze:()=>({...data,stage:'animation',identical:1})});
+  assert.equal(previous.proof,undefined);
+  const sample=await gate({analyze:()=>({...data,zones:{samples:3,parts:[],regions:Array(6).fill(0),
+    bounds:Array(5).fill([0,0,0,0,0]),text:'PRIVATE'}})});
+  assert.equal(sample.view.surveyed,true);
+  assert.equal(sample.proof,undefined);
+  assert.equal(stillStatus().zones.samples,3);
+  assert.doesNotMatch(JSON.stringify(stillStatus()),/PRIVATE/);
+  assert.equal(await gate(),undefined);
+});

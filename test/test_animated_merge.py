@@ -158,3 +158,18 @@ class ClearBatch(unittest.TestCase):
             self.assertEqual(still.post_view({**prior,'direction':-1},[after]*6)['stage'],'uncertain')
         with patch.object(m,'geometry',return_value=[]):
             self.assertEqual(still.post_view(prior,[after]*6)['stage'],'obscured')
+
+    def test_motion_bands_keep_the_board_and_hud_separate(self):
+        orig = scene()
+        changed = orig.copy()
+        changed[38:42,500:511]+=1
+        changed[930:938,60:68]-=14
+        rect = [181,885,499,136]
+        survey=still.zones([orig,changed],GRID,A,B,rect)
+        self.assertEqual(survey['regions'],[44,0,0,0,64,0])
+        self.assertEqual(survey['bounds'][2],[60,930,8,8,64])
+        self.assertEqual(survey['parts'][0],[60,930,8,8,64,14])
+        self.assertEqual(survey['bounds'][3],[0,0,0,0,0])
+        changed[736:741,265:282]+=1
+        self.assertEqual(still.zones([orig,changed],GRID,A,B,rect)['regions'][2],85)
+        self.assertFalse(still.zones([orig,orig],GRID,A,B,rect)['parts'])
