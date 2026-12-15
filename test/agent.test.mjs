@@ -1223,3 +1223,33 @@ test('read only rotation records fresh hints locally without unlocking the last 
   assert.deepEqual([a.game,a.outcome,a.used,a.submitted,a.confirmed],['gossip','review',first.used,1,0]);
   assert.deepEqual(log,[['gossip','unknown',true]]);
 });
+
+for(const mode of ['dark','detail','invalid','account','missing']){
+  test('one local screen probe after a verified title submission, no replay: '+mode,async t=>{
+    const {ctx,sent,later}=foodTitle(t);
+    await runPilot(ctx);
+    later();
+    const surface=mode==='dark'?[0,0,100,0,0,0,0,0,0]:[100,38,2,2,60,31,0,0,0];
+    const read=async game=>({game,stage:'screen',proof:'f'.repeat(64),
+      summary:{kind:'unknown',layouts:[{flags:[]},{flags:[]}],surface}});
+    const held=await runPilot({...ctx,read});
+    assert.deepEqual([held.outcome,held.intro,held.confirmed],['review','unverified',0]);
+    assert.equal(nextTitle([held,{game:'gossip',at:new Date(0).toISOString()}]).game,'foodstars');
+    let calls=0;
+    const inspected=await runPilot({...ctx,read:async g=>{
+      const a=await read(g);
+      if(++calls===2){
+        if(mode==='invalid')a.summary.surface[1]=999;
+        if(mode==='account')a.summary.layouts[0].flags=['privacy-risk'];
+        if(mode==='missing')a.game='gossip';
+      }
+      return a;
+    }});
+    assert.equal(inspected.surface?.kind,['dark','detail'].includes(mode)?mode:undefined);
+    assert.equal(inspected.surfaceChecked,true);
+    assert.equal(inspected.confirmed,0);
+    assert.equal(inspected.outcome,'review');
+    assert.equal(nextTitle([inspected,{game:'gossip',at:new Date(0).toISOString()}]).game,'gossip');
+    assert.deepEqual(sent,['play']);
+  });
+}

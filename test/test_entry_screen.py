@@ -43,3 +43,18 @@ class Evidence(unittest.TestCase):
         self.assertIn(['play',2,1],result)
         self.assertNotIn('sensitive',str(result))
         self.assertIn(['amount',2,1],screen.evidence([('$3.99',None,87,(1,))]))
+
+class Surface(unittest.TestCase):
+    def test_no_raw_data_or_geometry(self):
+        pages=[{'words':0},{'words':999}]
+        black=screen.np.zeros((1280,720,3),dtype='uint8')
+        self.assertEqual(screen.surface(black,pages,[]),[0,0,100,0,0,0,0,99,0])
+        self.assertEqual(screen.surface(255-black,pages,[]),[255,0,0,100,0,0,0,99,0])
+        black[::8]=[255,120,30]
+        n=screen.surface(black,pages,[[200,720,235,80,'blue']])
+        self.assertGreater(n[4],0)
+        self.assertGreater(n[5],5)
+        self.assertEqual(n[8],1)
+        self.assertEqual(len(n),9)
+        with self.assertRaises(ValueError):
+            screen.surface(black[:40],pages,[])

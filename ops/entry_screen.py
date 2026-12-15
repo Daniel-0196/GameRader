@@ -119,6 +119,20 @@ def region(frame,mode,x,y,w,h,white=False):
     part=cv.resize(part,None,fx=2,fy=2,interpolation=cv.INTER_CUBIC)
     return ocr(cv.imencode('.png',part)[1].tobytes(),mode,2,(x,y))
 
+def surface(frame, layouts, buttons):
+    """Whole-frame counters only, independent of context or gesture recognition."""
+    if frame.shape!=(1280,720,3) or frame.dtype!=np.uint8 or len(layouts)!=2:
+        raise ValueError()
+    gray=cv.cvtColor(frame,cv.COLOR_BGR2GRAY)
+    sat=cv.cvtColor(frame,cv.COLOR_BGR2HSV)[:,:,1]
+    edges=cv.Canny(gray,48,110)
+    target=sum(480<y<1180 and 145<=w<=620 and h>=48 for x,y,w,h,_ in buttons)
+    return [round(float(gray.mean())), round(float(gray.std())),
+            round(float((gray<12).mean())*100), round(float((gray>=240).mean())*100),
+            round(float(((gray>=24)&(sat>72)).mean())*100), round(float((edges!=0).mean())*1000),
+            min(99,layouts[0]['words']),min(99,layouts[1]['words']),min(12,target)]
+
+
 def examine(data):
     if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data)>10*1024**2:
         raise ValueError()
@@ -145,6 +159,8 @@ def examine(data):
         pair=merge_candidate(frame,summary)
         if pair:
             summary.update({'kind':'merge','box':pair})
+    if summary['kind']=='unknown':
+        summary['surface']=surface(frame,layouts,boxes)
     return summary
 
 if __name__=='__main__':

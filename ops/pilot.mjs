@@ -109,6 +109,21 @@ function receipt(raw) {
   }
   return view;
 }
+function surface(values) {
+  const max=[255,128,100,100,100,1000,99,99,12];
+  if(!Array.isArray(values) || values.length!==max.length ||
+      !max.every((limit,i)=>Number.isInteger(values[i]) && values[i]>=0 && values[i]<=limit))return;
+  return values.slice();
+}
+function displayProbe(raw) {
+  const a=surface(raw?.first),b=surface(raw?.second);
+  if(!a || !b || typeof raw.fixed!=='boolean')return;
+  const kind=[a,b].every(v=>v[2]>=99 && v[0]<=12)?'dark':
+    [a,b].every(v=>v[3]>=99 && v[0]>=240)?'light':
+    [a,b].every(v=>v[1]<=3 && v[5]<=1)?'flat':
+    [a,b].every(v=>v[1]>15 && v[5]>5)?'detail':'unclear';
+  return {first:a,second:b,fixed:raw.fixed,kind};
+}
 function clean(r) {
   const {game,at,rounds,used,submitted,confirmed,fact,decision,outcome,reason,calls,ms}=r;
   need(ids.includes(game) && typeof at==='string' && new Date(at).toISOString()===at &&
@@ -119,6 +134,11 @@ function clean(r) {
   if(r.intro!==undefined) {
     need(['foodstars','gossip'].includes(game) && titleStages.includes(r.intro));
     result.intro=r.intro;
+    if(r.intro==='unverified' && submitted===1 && !confirmed && outcome==='review') {
+      if(r.surfaceChecked===true)result.surfaceChecked=true;
+      const scene=displayProbe(r.surface);
+      if(scene && fact==='unknown')result.surface=scene;
+    }
     if(titleNotes.includes(r.introNote))result.introNote=r.introNote;
     if(game==='foodstars' && r.intro==='price' && r.introNote==='charge-unit' && titleScan(r.unit))
       result.unit=titleScan(r.unit);
@@ -251,6 +271,12 @@ export function nextTitle(rows,now=Date.now()) {
   const healthy=rows.filter(r=>r.reason!=='ledger');
   const post=healthy.find(r=>['submitted','pending'].includes(r.outcome));
   if(post)return post;
+  // One passive check of a still-unidentified screen immediately after
+  // an acknowledged entry. This does not change the held action state.
+  const last=healthy.reduce((a,b)=>!a || b.at>a.at?b:a,null);
+  if(last?.outcome==='review' && last.intro==='unverified' && last.submitted===1 &&
+      last.confirmed===0 && last.fact==='unknown' && !last.surfaceChecked &&
+      now>=Date.parse(last.at) && now-Date.parse(last.at)<20*60000)return last;
   // Only a first, uninspected title prompt may skip the repeated-block
   // cooldown. Never override a receipt or use this hint as action evidence.
   const first=healthy.filter(r=>r.outcome==='guard' && r.fact==='blocked' && (!r.intro || r.intro==='time' ||
@@ -325,6 +351,10 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
   // ambiguous input. Keep reading this title while others remain actionable.
   const readOnly=['review','unchanged','pending'].includes(r.outcome);
   const lastFact=r.fact;
+  const checkSurface=readOnly && r.outcome==='review' && r.intro==='unverified' &&
+    r.submitted===1 && !r.confirmed;
+  if(checkSurface)r.surfaceChecked=true;
+  delete r.surface;
   r.fact='observe';
   r.decision='hold';
   delete r.cues;
@@ -533,6 +563,16 @@ export async function cycle({device,phone,read,active,wait,left,python,verifyTit
     if (readOnly) {
       r.fact=fact;
       r.decision='hold';
+      if(checkSurface && fact==='unknown' && why==='unknown' && surface(a.summary.surface) &&
+         left()>29000) {
+        await wait(1400);
+        const b=await read(id);
+        check();
+        if(b.game===id && b.stage==='screen' && b.proof && b.summary?.kind==='unknown' &&
+           describe(b.summary)==='unknown' && b.summary.layouts?.length===2) {
+          r.surface=displayProbe({first:a.summary.surface,second:b.summary.surface,fixed:a.proof===b.proof});
+        }
+      }
       await passive();
       return finish('review','review');
     }
