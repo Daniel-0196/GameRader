@@ -394,6 +394,34 @@ test('a check-focus diagnostic cannot reserve, launch or tap',async t=>{
   assert.deepEqual(focusStatus().reserved,[]);
 });
 
+test('compact Play requires a validated visible page then new detail and inventory checks',async t=>{
+  folder(t);enroll(cfg);activate();
+  let now=Date.now(),taps=0,checks=0;
+  const fresh=()=>({...cohort(),at:new Date(now).toISOString()});
+  const phone={freeListing:async()=>'window',inspectListing:async()=>'layout'};
+  const step=()=>rotate({active:()=>true,device:fresh(),phone,rows:[],now:()=>now,refresh:async()=>{checks++;return fresh();}});
+  assert.equal((await step()).detail,'window');
+  phone.freeListing=async(g,reserve,refresh)=>{
+    assert.equal(g.id,'gossip');
+    now+=63000;await refresh();reserve();taps++;return 'submitted';
+  };
+  assert.equal((await step()).detail,'window');
+  assert.equal(taps,0);
+  phone.inspectListing=async()=>'page-ready';
+  assert.equal((await step()).stage,'submitted');
+  assert.equal((await step()).stage,'verify-install');
+  assert.deepEqual([taps,checks],[1,1]);
+});
+test('risk on a compact page stops the pending request',async t=>{
+  folder(t);enroll(cfg);activate();
+  const phone={freeListing:async()=>'window',inspectListing:async()=>'blocked-account'};
+  const step=()=>rotate({active:()=>true,device:cohort(),phone,rows:[],refresh:async()=>cohort()});
+  assert.equal((await step()).detail,'window');
+  assert.equal((await step()).detail,'blocked-account');
+  phone.inspectListing=async()=>'page-ready';
+  assert.equal((await step()).detail,'blocked-account');
+  assert.deepEqual(focusStatus().reserved,[]);
+});
 test('a prior focus wait never substitutes for fresh app, storage and page checks',async t=>{
   folder(t);enroll(cfg);activate();
   let now=Date.now(),taps=0;

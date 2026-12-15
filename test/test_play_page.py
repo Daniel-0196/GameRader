@@ -44,6 +44,20 @@ def sample(game='gossip', compose=True):
     return root
 
 
+def compact(game='gossip'):
+    root = ET.Element('hierarchy', rotation='0')
+    app = node(root, rect='[0,0][720,1208]', cls='android.widget.FrameLayout')
+    title, dev = APPS[game]
+    node(app, title, '[132,601][636,697]')
+    node(app, dev, '[132,684][297,756]')
+    node(app, 'Close', '[630,520][704,590]', click=True)
+    node(app, 'Contains ads · In-app purchases', '[123,742][602,770]')
+    node(app, '12K reviews', '[47,777][247,806]')
+    install = node(app, 'Install', '[36,830][683,902]', click=True)
+    node(install, 'Install', '[295,845][425,882]')
+    return root
+
+
 def invoke(root, game='gossip'):
     return check(game, ET.tostring(root, encoding='utf-8'))
 
@@ -60,6 +74,33 @@ class PlayPage(unittest.TestCase):
         self.assertNotEqual(response['status'], 'ready')
         if code:
             self.assertEqual(response['status'], code)
+
+    def test_compact_install_has_one_owner(self):
+        for game in APPS:
+            root = compact(game)
+            self.assertEqual(invoke(root, game), {'status': 'ready', 'x': 359, 'y': 866})
+            del root[0][-1][0]
+            node(root[0], 'Install', '[36,970][683,1042]', click=True)
+            self.rejected(root, 'ambiguous', game)
+        for i in range(5):
+            root = compact()
+            del root[0][i]
+            self.rejected(root)
+        for label in ('Sign in', 'Agree', '$1.99', 'Start free trial', 'Cancel', 'Open'):
+            root = compact()
+            node(root[0], label, '[20,950][240,1020]', click=True)
+            self.rejected(root, 'blocked')
+        for i, key, value in ((1, 'text', 'Other'), (-1, 'enabled', 'false'),
+                              (-1, 'bounds', '[36,830][683,1209]'), (-1, 'visible-to-user', 'false')):
+            root = compact()
+            root[0][i].set(key, value)
+            self.rejected(root)
+        root = compact()
+        node(root[0], rect='[330,820][365,880]')
+        self.rejected(root, 'obscured')
+        root = compact()
+        root[0][-1][0].set('clickable', 'true')
+        self.rejected(root, 'ambiguous')
 
     def test_correct_pairs_and_shapes(self):
         for game in APPS:

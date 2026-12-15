@@ -298,7 +298,8 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
       ensure(await focused()===play);
       const {verdict,window,titles,publishers,installs,hasDetails,guards}=result;
       const levels=['payment','subscription','account','safety','overlay','disclosure','other'];
-      ensure(['window','layout','title','developer','install','detail','blocked','button','obscured','ready'].includes(verdict)
+      ensure(['window','layout','title','developer','install','detail','blocked','button','obscured','ready',
+        'bounds','size','metadata','identity','ambiguous'].includes(verdict)
         && Array.isArray(window) && window.length===4 && window.every(n=>Number.isInteger(n) && n>=0 && n<=1280)
         && [titles,publishers,installs].every(n=>Number.isInteger(n) && n>=0 && n<=3000)
         && typeof hasDetails==='boolean' && Array.isArray(guards) && guards.every(g=>levels.includes(g)));
@@ -396,7 +397,7 @@ function makePhone({ env = process.env, execFile = execute, active = () => {}, r
         if (b.status!=='ready') return b.status;
         const {x,y}=b;
         if (a.x!==x || a.y!==y || !Number.isInteger(x) || !Number.isInteger(y) ||
-            x<16 || x>704 || y<110 || y>860) return 'unstable';
+            x<16 || x>704 || y<110 || y>1096) return 'unstable';
         const start=performance.now();
         ensure(await focused()===play);
         await checkRoute();

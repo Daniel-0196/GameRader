@@ -78,6 +78,67 @@ def contains(box, x, y):
     return l <= x < r and t <= y < b
 
 
+def compact_listing(game, nodes, boxes):
+    # A separate observed Google Play layout, with one install control whose
+    # semantics are repeated on the Compose container and text. A full-screen
+    # page, search result or second clickable install must not use this rule.
+    parents = {c:p for p in nodes for c in p}
+    def chain(n):
+        result = [n]
+        while n in parents:
+            n = parents[n]
+            result.append(n)
+        return result
+    titles, publisher = APPS[game]
+    labels = {n: {' '.join(n.get(k, '').split()) for k in ('text', 'content-desc', 'hint')} - {''} for n in nodes}
+    def matching(fn):
+        return [n for n in nodes if any(fn(w) for w in labels[n])]
+    for n, words in labels.items():
+        if n.get('password')=='true' or OVERLAY.search(n.get('class','')+' '+n.get('resource-id','')):
+            return blocked(nodes)
+        if any(BLOCK.search(w) and w.lower()!='close' and not DISCLOSURE.fullmatch(w) for w in words):
+            return blocked(nodes)
+    title = matching(lambda w:w in titles)
+    dev = matching(lambda w:w==publisher)
+    install = matching(lambda w:w=='Install')
+    close = matching(lambda w:w.lower()=='close')
+    reviews = matching(lambda w:re.search(r'\breviews\b',w,re.I))
+    disclosure = matching(DISCLOSURE.fullmatch)
+    if len(title)!=1 or len(dev)!=1 or title[0] is dev[0]:
+        return fail('identity')
+    if not 1<=len(install)<=2 or len(close)!=1 or not disclosure or not reviews:
+        return fail('metadata')
+    paths = [chain(n) for n in install]
+    owners = [[n for n in path if n.get('clickable')=='true'] for path in paths]
+    if any(len(group)!=1 for group in owners) or len({group[0] for group in owners})!=1:
+        return fail('ambiguous')
+    button=owners[0][0]
+    if button.get('class') not in BUTTONS or any(button.get(k)=='true' for k in ('checkable','scrollable','long-clickable')):
+        return fail('button')
+    l,t,r,b=boxes[button]
+    x,y=(l+r)//2,(t+b)//2
+    if not (630<=r-l<=660 and 64<=b-t<=84 and 345<=x<=375 and 520<=t and b<=1128):
+        return fail('size')
+    if any(n.get('enabled')!='true' or n.get('visible-to-user')=='false' for path in paths+[chain(title[0]),chain(dev[0])] for n in path):
+        return fail('button')
+    if any(not contains(boxes[n],x,y) for path in paths for n in path):
+        return fail('bounds')
+    a,h,c,d=boxes[title[0]]
+    e,f,g,j=boxes[dev[0]]
+    if not (260<=h<d<=t and 85<=c-a and 50<=g-e and h-10<=f<j<=t and t-j<=400 and t-h<=520):
+        return fail('layout')
+    if not any(h<=boxes[n][1]<b for n in disclosure) or not any(h<=boxes[n][1]<b for n in reviews):
+        return fail('detail')
+    if any(n in chain(button) or contains(boxes[n],x,y) for n in close):
+        return fail('obscured')
+    subtree=set(button.iter())
+    if any(labels[n]-{'Install'} or (n is not button and n.get('clickable')=='true') for n in subtree):
+        return fail('button')
+    if any(n not in chain(button) and n not in subtree and contains(boxes[n],x,y) for n in nodes):
+        return fail('obscured')
+    return {'status':'ready','x':x,'y':y}
+
+
 def classify(game, data):
     if game not in APPS:
         return fail('unknown-game')
@@ -92,6 +153,10 @@ def classify(game, data):
     if any(n.get('package') != 'com.android.vending' for n in nodes):
         return fail('package')
     boxes = {n: rect(n) for n in nodes}
+    if boxes[root[0]] == (0, 0, 720, 1208):
+        if any(box[3]>1208 for box in boxes.values()):
+            return fail('window')
+        return compact_listing(game, nodes, boxes)
     if boxes[root[0]] != (0, 0, 720, 1280):
         return fail('window')
     parents = {c: p for p in nodes for c in p}

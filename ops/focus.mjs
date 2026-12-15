@@ -88,7 +88,10 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
   check();fresh();
   const previous=auth.state;
   let verified=false;
-  if (previous?.stage==='check-focus' && !auth.reserved.includes(previous.game) &&
+  // Older builds rejected the 720x1208 content rectangle before checking
+  // its controls. Only a fully validated, still-visible page can qualify.
+  const dimensions=previous?.stage==='check-page' && previous.detail==='window';
+  if ((previous?.stage==='check-focus' || dimensions) && !auth.reserved.includes(previous.game) &&
       device.apps.some(a=>a.game===previous.game && a.playInstalled===false && a.version===null) &&
       typeof phone.inspectListing==='function' && now()<auth.installUntil) {
     const detail=await phone.inspectListing(selectedGames.find(g=>g.id===previous.game));
@@ -96,8 +99,10 @@ export async function rotate({phone,device,rows,active,observe,sleep,refresh,now
     // Only the first input is outstanding. An older check-focus record must
     // be requalified on the already-open page before resolving a new URI.
     verified=detail==='page-ready' && typeof refresh==='function' &&
-      ['store-window','page-ready','idle-check','page-read',undefined].includes(previous.detail);
+      (dimensions || ['store-window','page-ready','idle-check','page-read',undefined].includes(previous.detail));
     if (!verified) {
+      if (dimensions && ['window','layout','detail','bounds','size','metadata','identity','button','ambiguous'].includes(detail))
+        return previous;
       const transient=['store-window','page-ready','idle-check','page-read'].includes(detail);
       return put(previous.game,transient?'check-focus':'check-page',detail);
     }
