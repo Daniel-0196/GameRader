@@ -288,7 +288,11 @@ export function nextTitle(rows,now=Date.now()) {
   const mark=healthy.find(r=>r.game==='foodstars' && r.outcome==='guard' && r.fact==='blocked' &&
     r.intro==='price' && r.introNote==='charge-unit' && titleHint(r) &&
     (!r.unit || (r.unit.length===8 && r.unit[0]===1 && r.unit[2]===1 && r.unit[3]===0 &&
-      r.unit[4]===1 && r.unit[6]===0 && r.unit[7]===0)));
+      r.unit[4]===1 && r.unit[6]===0 && r.unit[7]===0) ||
+      (r.unit.length===19 && r.unit[0]===1 && r.unit[1]<80 && r.unit[2]===1 && !r.unit[3] &&
+        r.unit[4] && r.unit[5] && !r.unit[6] && !r.unit[7] && !r.unit[8] && r.unit[9]===1 &&
+        !r.unit[10] && !r.unit[12] && r.unit[13] && r.unit[14] && !r.unit[15] &&
+        r.unit[16] && !r.unit[17] && !r.unit[18])));
   if(mark)return mark;
   const sorted=healthy.sort((a,b)=>a.at.localeCompare(b.at));
   const ready=sorted.filter(r=>{

@@ -17,7 +17,9 @@ const versions={foodstars:'1.60.0',gossip:'4.14.0'};
 
 export function titleScan(row) {
   const max=[5,100,20,2,1,4,4,4];
-  if(row?.length===19)max.push(1,30,30,100,1,1,1,1,3,3,3);
+  if([19,20,24].includes(row?.length))max.push(1,30,30,100,1,1,1,1,3,3,3);
+  if(row?.length===20)max.push(0);
+  if(row?.length===24)max.push(1,1,2,2,2);
   if(!Array.isArray(row) || row.length!==max.length || !max.every((n,i)=>
     Number.isInteger(row[i]) && row[i]>=0 && row[i]<=n) || !row[0] || !row[2])return;
   return row.slice();

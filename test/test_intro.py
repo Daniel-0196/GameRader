@@ -202,3 +202,36 @@ class ChargeContext(unittest.TestCase):
         scan=intro.scan_unit(np.zeros((1280,720,3),np.uint8),layouts,b,read,context=True)
         self.assertEqual(scan[-3:],[3,3,3])
         self.assertNotIn('12345678',str(scan))
+
+class BackgroundDigits(unittest.TestCase):
+    def probe(self, token='m3r', change=None, last=None):
+        p,b,layouts=prompt()
+        mark=('¢',65,[20,182,75,18])
+        layouts[0][1].extend([mark,(token,72,[85,210,40,24])])
+        if change:
+            change(layouts)
+        frame=np.zeros((1280,720,3),np.uint8)
+        def safe(*_):
+            return {'tags':[]},[('artwork',75,[0,0,35,18])]
+        scan=intro.scan_unit(frame,layouts,b,safe,context=True)
+        art=intro.separate_number(frame,layouts,b,scan,last or safe)
+        return intro.qualify(p,b,layouts,illustration=art),scan
+
+    def test_background_must_be_unrelated_to_any_repeatable_price(self):
+        stage,scan=self.probe()
+        self.assertEqual(stage,'matched')
+        self.assertEqual(scan[19:],[0,0,2,0,0])
+        for val in ['5','10','0.99','4,50','5.99usd','r99','99p','1.0','€3','free trial 9','pay3.99']:
+            self.assertNotEqual(self.probe(val)[0],'matched',val)
+        for response in ['3','2.99','cost','coins','buy','vip','¢','login','12:34','payment']:
+            self.assertNotEqual(self.probe(last=lambda *_:({'tags':[]},[(response,1,[])]))[0],'matched',response)
+        self.assertNotEqual(self.probe(last=lambda *_:({'tags':[]},[]))[0],'matched')
+
+    def test_never_discard_an_aligned_amount_or_its_surrounding_controls(self):
+        def replace_mark(token,c,rect):
+            return lambda layouts:layouts[0][1].__setitem__(-2,(token,c,rect))
+        for replace in [replace_mark('₹',93,[20,182,75,18]),replace_mark('¢',60,[20,182,23,24]),
+                        replace_mark('¢',11,[10,214,75,18]),replace_mark('¢',14,[260,812,78,19]),
+                        lambda layouts:layouts[1][1].append(('₱',1,[23,182,75,18])),
+                        lambda layouts:layouts[1][1].append(('buy',98,[133,667,110,32]))]:
+            self.assertNotEqual(self.probe(change=replace)[0],'matched')

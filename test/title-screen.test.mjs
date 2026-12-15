@@ -128,3 +128,11 @@ test('extended unit assessment is non-actionable and has a fixed schema',async()
   for(const bad of [[...scan,1],scan.slice(1),scan.with(8,'PRIVATE'),scan.with(9,60),scan.with(18,4)])
     assert.deepEqual(await run(bad),{stage:'price',note:'charge-unit'});
 });
+
+test('a focused amount probe never returns a capability or a raw character',async()=>{
+  const scan=[1,62,1,0,1,3,0,0,0,1,0,73,0,1,1,0,3,0,0,1,0,2,0,0];
+  const run=x=>inspectTitle(testCase().context,()=>({stage:'price',note:'charge-unit',scan:x,text:'PRIVATE'}));
+  assert.deepEqual(await run(scan),{stage:'price',note:'charge-unit',scan});
+  for(const bad of [scan.with(19,'PRIVATE'),scan.with(23,3),scan.slice(0,23)])
+    assert.deepEqual(await run(bad),{stage:'price',note:'charge-unit'});
+});

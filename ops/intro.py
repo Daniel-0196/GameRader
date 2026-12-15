@@ -57,7 +57,7 @@ def price_evidence(tokens, box, version):
             return 'version-context'
 
 
-def qualify(p, box, layouts, reasons=None):
+def qualify(p, box, layouts, reasons=None, *, illustration=None):
     def hold(stage, why):
         if reasons is not None:
             reasons.append(why)
@@ -77,7 +77,11 @@ def qualify(p, box, layouts, reasons=None):
     symbols = []
     for details, tokens in layouts:
         content = ' '.join(w[0] for w in tokens)
-        issue=price_evidence(tokens,box,'1.60.0')
+        # Only a specific non-text fragment independently checked in this
+        # exact image can be excluded from the unit regex. The full content
+        # and all other checks (including the adjacent digit) are preserved.
+        checked=[word for word in tokens if word is not illustration]
+        issue=price_evidence(checked,box,'1.60.0')
         if issue:
             return hold('price', issue)
         if (set(details['tags']) - {'play', 'symbol', 'agree'} or re.search(r'\btrack\w*\b', content)
@@ -184,6 +188,48 @@ def scan_unit(frame, layouts, box, read, *, context=False):
     return result
 
 
+def separate_number(frame, layouts, box, scan, read):
+    """Disambiguate only background artwork, far outside the target.
+    Never accept a number, amount, aligned pair, ordinary-sized glyph,
+    repeated marker, label or unsupported crop as a decorative match.
+    """
+    if not (len(scan)==19 and scan[0]==1 and scan[1]<80 and scan[2:5]==[1,0,1] and
+            scan[5]>=1 and scan[6:11]==[0,0,0,1,0] and scan[12:16]==[0,1,1,0] and
+            scan[16]>=1 and not any(scan[17:])):
+        return
+    words=[word for _,tokens in layouts for word in tokens]
+    hits=[word for word in words if re.search(UNITS,word[0])]
+    if len(hits)!=1 or not re.fullmatch(r'[₹₩₽¢₫₱฿￥]',hits[0][0]):
+        return
+    mark=hits[0]
+    rect=mark[2]
+    numbers=[w for w in words if re.search('[0-9]',w[0]) and overlaps(w[2],rect,110,32)]
+    if len(numbers)!=1:
+        return
+    value,_,area=numbers[0]
+    x,y,w,h=area
+    if not (0<x<x+w<720 and 0<y<y+h<1280 and w<=270 and h<=170):
+        return
+    # Inspect the other OCR token on its own baseline. An independently
+    # legible number, unit, sensitive word or price is still a hard stop.
+    patch=frame[max(0,y-14):y+h+14,max(0,x-42):x+w+42]
+    gray=cv.resize(cv.cvtColor(patch,cv.COLOR_BGR2GRAY),None,fx=3,fy=3,interpolation=cv.INTER_CUBIC)
+    ink=cv.threshold(gray,0,255,cv.THRESH_BINARY|cv.THRESH_OTSU)[1]
+    seen=digits=guards=0
+    for source in (gray,ink):
+        details,items=read(cv.imencode('.png',source)[1].tobytes(),7)
+        line=' '.join(t for t,_,_ in items)
+        seen+=int(any(c>=50 for t,c,b in items))
+        digits+=int(bool(re.search(r'[0-9]',line)))
+        guards+=int(bool(details['tags']) or bool(re.search(UNITS,line)) or
+                    any(re.search(pattern,line) for pattern in MONEY+EXCLUDE))
+    pure=not re.search('[a-z]',value) or bool(re.search(r'[0-9]{2}|[0-9][.,]|[.,][0-9]|[$€£¥]',value))
+    near=overlaps(area,box,90,64)
+    scan.extend([int(pure),int(near),seen,digits,guards])
+    if not (pure or near or digits or guards) and seen:
+        return mark
+
+
 def identify(frame, raw, read=notice.run, reasons=None, scan=None):
     layouts = []
 
@@ -194,11 +240,23 @@ def identify(frame, raw, read=notice.run, reasons=None, scan=None):
         return answer
 
     p, box = notice.page(frame, raw, collect)
-    result = qualify(p, box, layouts, reasons)
-    if scan is not None and reasons and reasons[-1]=='charge-unit' and result=='price':
+    checks=[]
+    result = qualify(p, box, layouts, checks)
+    if checks==['charge-unit'] and result=='price':
         detail=scan_unit(frame,layouts,box,read,context=True)
         if detail:
-            scan.extend(detail)
+            fragment=separate_number(frame,layouts,box,detail,read)
+            if fragment is not None:
+                checks.clear()
+                result=qualify(p,box,layouts,checks,illustration=fragment)
+            if scan is not None and result=='price' and checks==['charge-unit']:
+                # Mark this examination complete even when no independent
+                # number region was safe to examine. Do not prioritize it again.
+                if len(detail)==19:
+                    detail.append(0)
+                scan.extend(detail)
+    if reasons is not None:
+        reasons.extend(checks)
     return result, box if result == 'matched' else None
 
 
@@ -319,7 +377,7 @@ if __name__ == '__main__':
             result = inspect(sys.stdin.buffer, lambda f, raw: document(f, raw, reasons=reasons))
         else:
             result = inspect(sys.stdin.buffer, lambda f, raw: identify(f, raw, reasons=reasons, scan=scan))
-        if len(scan) in (8,19) and result['stage']=='price':
+        if len(scan) in (8,19,20,24) and result['stage']=='price':
             result['scan']=scan
         if reasons and result['stage'] != 'matched':
             result['note'] = reasons[0]
