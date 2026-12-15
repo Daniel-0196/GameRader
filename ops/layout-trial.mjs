@@ -22,6 +22,10 @@ function clean({stage,reason,at,bytes,board,story}) {
     if(!v) continue;
     safe(validInt(v.ms)&&validInt(v.peakMiB));
     row[key]={ms:v.ms,peakMiB:v.peakMiB};
+    for(const field of ['virtualMiB','dataMiB','allocationMiB','outBytes']){
+      if(validInt(v[field]) && v[field]<=8192)row[key][field]=v[field];
+    }
+    if(Number.isInteger(v.exit) && v.exit>=-128 && v.exit<=255)row[key].exit=v.exit;
     if(typeof v.grid==='boolean')row[key].grid=v.grid;
   }
   if(stage==='matched')safe(row.board?.grid===true&&row.story?.grid===false);

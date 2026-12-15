@@ -78,3 +78,14 @@ test('paused or interrupted installation never overwrites a passing result or te
   writeFileSync('observer/layout-trial.v1',JSON.stringify({stage:'interrupted',at:r.at,reason:'limit'}));
   assert.equal(trialReplay({...params,run:()=>assert.fail()}),null);
 });
+
+test('only bounded process counters survive the replay status projection',t=>{
+  folder(t);
+  prepareTrial({...params,run:good});
+  const value={stage:'runtime',issues:['bad_alloc'],ms:1321,peakMiB:228,virtualMiB:621,dataMiB:280,
+    allocationMiB:134,exit:-6,outBytes:97000,output:'PRIVATE'};
+  const report=trialReplay({...params,run:()=>value});
+  assert.deepEqual(report.board,{ms:1321,peakMiB:228,virtualMiB:621,dataMiB:280,allocationMiB:134,exit:-6});
+  assert.equal(report.reason,'memory');
+  assert.deepEqual(trialStatus(),report);
+});

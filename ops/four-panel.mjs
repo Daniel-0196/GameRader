@@ -316,7 +316,11 @@ function visualBudget() {
 function episode(s) {
   if(!s)return '';
   const label=r=>r?stageName.get(r.stage)??'待核实':'暂无记录';
-  const time=t=>utc(t)?fmt(utc(t))+':'+two(new Date(t).getUTCSeconds()):'—';
+  const time=t=>{
+    if(!utc(t))return '—';
+    const local=new Date(utc(t)+8*3600e3).toISOString();
+    return '<span>'+local.slice(5,10).replace('-','/')+'</span> <span>'+local.slice(11,19)+'</span>';
+  };
   const step=(name,what,t,done)=>'<li class="'+(!t?'pending':done?'done':'hold')+'"><small>'+name+
     '</small><b>'+what+'</b><time>'+time(t)+'</time></li>';
   const video=data.handTrace?.motion;
@@ -467,7 +471,7 @@ h4{margin:20px 0 4px;font-size:14px}h4 span{font-size:12px;font-weight:600;color
 .session .done:before{background:var(--accent)}.session .hold:before{background:#bd661a}.session li b,.session li time{display:block}
 .session li b{font-size:14px;line-height:1.5;margin:4px 0}.session li time{font-size:11px;color:var(--muted)}.session li.done b{color:#096356}.session li.hold b{color:#8c490d}.session li.pending b{color:#657581;font-weight:500}
 @media(max-width:980px){.session ol{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:18px}}
-@media(max-width:600px){.session ol{grid-template-columns:1fr;padding:16px 20px;gap:0}.session li{border:0;border-left:2px solid var(--line);display:grid;align-items:baseline;grid-template-columns:72px 1fr 58px;gap:6px;padding:5px 0 5px 16px}.session li:before{left:-6px;top:14px}.session li b{font-size:13px}.session li time{text-align:right}}
+@media(max-width:600px){.session ol{grid-template-columns:1fr;padding:16px 20px;gap:0}.session li{border:0;border-left:2px solid var(--line);display:grid;align-items:baseline;grid-template-columns:72px 1fr 58px;gap:6px;padding:5px 0 5px 16px}.session li:before{left:-6px;top:14px}.session li b{font-size:13px}.session li time{text-align:right}.session li time span{white-space:nowrap;display:block}}
 </style></head>
 <body id="top"><header>
 <svg class="radar" viewBox="0 0 370 350" width="370" height="350" fill="none" aria-hidden="true">

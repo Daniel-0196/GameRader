@@ -16,6 +16,8 @@ class Layout(unittest.TestCase):
         self.assertIn('--offline',args)
         self.assertEqual(args[args.index('-ngl')+1],'0')
         self.assertIn('--no-mmproj-offload',args)
+        self.assertLessEqual(int(args[args.index('-c')+1]),512)
+        self.assertLessEqual(int(args[args.index('-ub')+1]),16)
         self.assertNotIn('https',' '.join(args))
         self.assertEqual(sum(x[1] for x in model.FILES.values()),278824384)
         for v in model.FILES.values():
@@ -51,6 +53,17 @@ class Layout(unittest.TestCase):
                 self.assertNotIn('PRIVATE',str(result))
                 if kind=='runtime':
                     self.assertNotIn('grid',result)
+    @patch.object(model.resource,'getrusage',return_value=SimpleNamespace(ru_maxrss=227*1024))
+    def test_diagnose_allocation_without_emitting_raw_error(self,usage):
+        with patch.object(model,'headroom',return_value=510),patch.object(model,'image_fd',return_value=nullcontext(5)),patch.object(model.subprocess,'Popen') as popen:
+            p=popen.return_value.__enter__.return_value
+            p.communicate.return_value=(b'',b'PRIVATE cannot allocate 24117248 bytes')
+            p.returncode=1
+            result=model.run_image(b'placeholder')
+            self.assertEqual(result['allocationMiB'],23)
+            self.assertEqual(result['peakMiB'],227)
+            self.assertEqual(result['exit'],1)
+            self.assertNotIn('PRIVATE',str(result))
     def test_short_peak(self):
         with patch.object(model,'headroom',return_value=490),patch.object(model,'image_fd',return_value=nullcontext(5)),patch.object(model.subprocess,'Popen') as popen,patch.object(model.resource,'getrusage',return_value=SimpleNamespace(ru_maxrss=400*1024+1)):
             p=popen.return_value.__enter__.return_value

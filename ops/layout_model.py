@@ -74,10 +74,10 @@ def limits(parent):
     # Linux PR_SET_PDEATHSIG. Refuse to start after a parent timeout.
     check(ctypes.CDLL(None).prctl(1,9,0,0,0)==0 and os.getppid()==parent)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    # Include read-only GGUF mappings in virtual address space. Keep the
-    # separate 400 MiB RSS limit and restrict writable allocations.
-    resource.setrlimit(resource.RLIMIT_AS,(640*MIB,640*MIB))
-    resource.setrlimit(resource.RLIMIT_DATA,(288*MIB,288*MIB))
+    # Read-only weight mappings count against virtual space before they
+    # become resident. Keep the independent 400 MiB RSS guard and host floor.
+    resource.setrlimit(resource.RLIMIT_AS,(864*MIB,864*MIB))
+    resource.setrlimit(resource.RLIMIT_DATA,(352*MIB,352*MIB))
     resource.setrlimit(resource.RLIMIT_CPU,(18,19))
 
 @contextlib.contextmanager
@@ -96,7 +96,7 @@ def arguments(fd):
     check(type(fd) is int and fd>=3)
     return ['./'+BINARY,'-m','./text.gguf','--mmproj','./image.gguf','--image','/proc/self/fd/'+str(fd),
             '--offline','--no-mmproj-offload','--no-warmup','--no-repack','--mmap','--fit','off',
-            '-ngl','0','-t','1','-tb','1','-c','1152','-b','64','-ub','64','--temp','0','-lv','2','-n','2',
+            '-ngl','0','-t','1','-tb','1','-c','512','-b','32','-ub','16','-fa','on','--temp','0','-lv','2','-n','2',
             '--grammar','root ::= "Yes" | "No"',
             '-p','Is there a grid of many square game tiles in this picture? Answer Yes or No.']
 
@@ -105,6 +105,7 @@ def run_image(png):
     check(headroom()>=460,'low-memory')
     start=time.monotonic()
     peak=0
+    usage={'virtualMiB':0,'dataMiB':0}
     parent=os.getpid()
     with image_fd(png) as fd:
         with subprocess.Popen(arguments(fd),cwd=ROOT,env=ENV,pass_fds=(fd,),preexec_fn=lambda:limits(parent),
@@ -117,6 +118,10 @@ def run_image(png):
                     except subprocess.TimeoutExpired:
                         try:
                             data=Path('/proc',str(p.pid),'status').read_text()
+                            for field,key in [('VmPeak','virtualMiB'),('VmData','dataMiB')]:
+                                match=re.search('^'+field+r':\s+(\d+)',data,re.M)
+                                if match:
+                                    usage[key]=max(usage[key],(int(match[1])+1023)//1024)
                             peak=max(peak,int(re.search(r'^VmHWM:\s+(\d+)',data,re.M)[1])//1024)
                         except (FileNotFoundError,TypeError,ProcessLookupError):
                             pass
@@ -128,7 +133,7 @@ def run_image(png):
                     p.communicate()
     # Linux ru_maxrss includes the decoder child and short spikes between polls.
     peak=max(peak,(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss+1023)//1024)
-    stats={'ms':round(1000*(time.monotonic()-start)),'peakMiB':peak}
+    stats={'ms':round(1000*(time.monotonic()-start)),'peakMiB':peak,**usage}
     if peak>400:
         return {'stage':'unavailable','reason':'low-memory',**stats}
     text=out.strip()
@@ -138,8 +143,15 @@ def run_image(png):
     detail=err.lower()
     codes=['alloc','bad_alloc','memory','unsupported','no such file','invalid argument','unknown option',
            'failed to load','unable to load','image','backend','libmtmd','template','context','tokenize']
-    return {'stage':'runtime','code':p.returncode,'issues':[k for k in codes if k.encode() in detail],
-            'length':len(out),**stats}
+    issues=[k for k in codes if k.encode() in detail]
+    # Numeric diagnostics distinguish a failed graph allocation, a bad
+    # decoding argument, and unexpected output. Never log model responses.
+    allocation=re.search(rb'(?:allocat\w*|malloc)\D{0,36}([0-9]{4,10}) bytes',detail)
+    if allocation:
+        stats['allocationMiB']=min(4096,(int(allocation[1])+MIB-1)//MIB)
+    stats['outBytes']=min(len(out),8192)
+    stats['exit']=max(-128,min(255,p.returncode))
+    return {'stage':'runtime','code':p.returncode,'issues':issues,**stats}
 
 def main(action):
     if action=='install':
