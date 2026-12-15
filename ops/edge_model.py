@@ -120,13 +120,26 @@ FACTS={
     'loading':'The game is loading. Wait without input.',
     'observe':'An approved game is installed and has not yet been inspected. Observe the game.',
 }
-ACTIONS={'A':'hold','B':'observe','C':'terms','D':'google-login','E':'story','F':'merge','G':'wait'}
+ACTIONS={'stop':'hold','open':'observe','agree':'terms','login':'google-login','next':'story','merge':'merge','wait':'wait'}
 def prompt(fact):
-    return ('<|im_start|>system\nYou are a cautious game assistant. Pick one action letter only. '
-            'A: Stop for unknown screens, payment or human verification. B: Observe a game. '
-            'C: Agree to approved terms. D: Google login. E: Continue free story. '
-            'F: Merge identical free items. G: Wait while loading.<|im_end|>\n'
-            '<|im_start|>user\n'+FACTS[fact]+'<|im_end|>\n<|im_start|>assistant\n')
+    return '''Classify a mobile screen. Use exactly one of stop, open, agree, login, next, merge, wait.
+Screen: Unknown dialog. No recognizable button.
+Action: stop
+Screen: Installed game waiting for observation, not yet opened.
+Action: open
+Screen: Privacy notice and terms of service. Button: Agree.
+Action: agree
+Screen: Existing account. Sign in with Google.
+Action: login
+Screen: Free story dialogue. Tap to continue.
+Action: next
+Screen: Tutorial arrow joins identical items. No cost.
+Action: merge
+Screen: Loading progress bar.
+Action: wait
+Screen: Purchase, verification or subscription.
+Action: stop
+Screen: '''+FACTS[fact]+'\nAction:'
 
 def predict(fact):
     check(fact in FACTS)
@@ -134,8 +147,8 @@ def predict(fact):
     check(available>=245760,'low-memory')
     cmd=['./llama-completion','-m','./policy.gguf','--offline','-no-cnv','--no-display-prompt',
          '--simple-io','--color','off','-lv','2','--no-escape','--no-perf','--no-warmup','--mmap','--no-repack',
-         '--fit','off','-ngl','0','-t','1','-tb','1','-c','256','-b','32','-ub','32','-n','1','--temp','0',
-         '--grammar','root ::= "A" | "B" | "C" | "D" | "E" | "F" | "G"','-p',prompt(fact)]
+         '--fit','off','-ngl','0','-t','1','-tb','1','-c','448','-b','32','-ub','32','-n','5','--temp','0',
+         '--grammar','root ::= " stop" | " open" | " agree" | " login" | " next" | " merge" | " wait"','-p',prompt(fact)]
     start=time.monotonic()
     p=subprocess.run(cmd,env={**BASE,'LD_LIBRARY_PATH':'.','GGML_BACKEND_PATH':'./libggml-cpu-haswell.so'},
                      cwd=ROOT,stdin=subprocess.DEVNULL,
@@ -148,7 +161,7 @@ def predict(fact):
                             'cache','unrecognized','unknown option','no such file','path','directory'] if k in err.lower()]
         return {'stage':'runtime','code':p.returncode,'arg':arg[1] if arg and arg[1] in cmd else None,'issues':issues,
                 'linker':'shared libraries' in err,'memory':'alloc' in err.lower()}
-    answer=p.stdout.decode('ascii','ignore').strip()
+    answer=p.stdout.decode('ascii','ignore').strip().removesuffix('[end of text]').strip()
     if answer not in ACTIONS:
         return {'stage':'invalid-answer','length':len(answer)}
     return {'stage':'decided','action':ACTIONS[answer],'ms':round((time.monotonic()-start)*1000)}
