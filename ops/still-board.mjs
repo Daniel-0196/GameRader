@@ -211,6 +211,47 @@ function agree(data,frames,study,trace,diagnose,left,prior,consensus=false,live=
   }
   return {game:title.id,at:Date.now(),first,second,lock,grid,pair,box:expected,profiles,direction:motion.direction};
 }
+// Estimate the interval between unobstructed views from this batch only.
+// A timing prediction can postpone a capture but can never authorize input.
+// Include every frame in the subsequent independent decoder and policy.
+export function captureDelay(samples,motion,base,now,left) {
+  if(left<54000 || samples.length<4 || !motion?.tracked || motion.votes?.length<2)return base;
+  const recent=samples.slice(-12);
+  if(!recent.some(s=>s.visible))return base;
+  const widths=motion.votes.map(v=>v[1]);
+  const initial=5000*widths.reduce((a,b)=>a+b,0)/(motion.tracked*widths.length);
+  if(!(initial>=1300 && initial<=3100))return base;
+  const latencies=recent.slice(-5).map(s=>s.ms).sort((a,b)=>a-b);
+  const latency=latencies[Math.floor(latencies.length/2)];
+  if(latency<90 || latency>1450)return base;
+  const due=now+latency;
+  const weights=new Float64Array(21);
+  let total=0;
+  // Use both clear and obstructed observations. Multiple plausible hand
+  // periods vote on the best point to sample in the next 900 ms.
+  for(let period=Math.max(1350,initial*.74);period<Math.min(3100,initial*1.27);period+=25) {
+    for(let p=0;p<period;p+=65) {
+      let error=2.0*Math.abs((period-initial)/initial);
+      for(const hit of recent){
+        const phase=Math.abs((due+p-hit.at)%period)/period;
+        const dist=Math.min(phase,1-phase);
+        const cost=hit.visible?(dist-.088)*14:(.15-dist)*14;
+        error+=Math.min(1.8,Math.max(0,cost));
+      }
+      const weight=Math.exp(-error*1.8);
+      total+=weight;
+      for(let i=0;i<weights.length;i++){
+        const delta=Math.abs(i*45-p)/period;
+        weights[i]+=weight*Math.max(0,1-6*Math.min(delta,1-delta));
+      }
+    }
+  }
+  let k=0;
+  for(let i=1;i<weights.length;i++)if(weights[i]-.004*i*total>weights[k]-.004*k*total)k=i;
+  if(weights[k]<.26*total || weights[k]-weights[Math.round(base/45)]<.13*total)return base;
+  return k*45;
+}
+
 export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,study=studyStatus(),trace=traceStatus(),live=false,sample=likelyClear}={}) {
   const {active,left,phone,wait,python}=ctx;
   const old=stillStatus();
@@ -308,7 +349,16 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     signals.every(r=>edgeDigit(r) || (r[0]===2 && r[2]===2 && r[3]<60 && r[4]+r[6]===120 && r[8]>0)) &&
     signals.some(r=>r[0]===2 && r[8]>0) && Date.now()>=Date.parse(old.at) &&
     Date.now()-Date.parse(old.at)<20*60000;
-  const previous=recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
+  const insufficient=live && priorBatches<4 && old?.traceAt===trace?.at && old.stage==='decoration' &&
+    !old.readback && !old.spotlight && !old.layerHold && old.consensus && old.frames===maximum &&
+    old.pulse?.[0]===3 && old.zones?.samples===3 && old.pulse[3]<=66 && old.pulse[4]===1 && old.pulse[5]===0 &&
+    localized(old.zones) && sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    old.motion?.direction===trace.motion?.direction && !!directed(old.grid,old.pair,old.motion) &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
+    signals?.filter(edgeDigit).length>=2 && signals.length<12 &&
+    signals.every(r=>edgeDigit(r) || ([5,7].includes(r[0]) && r[2]===4 && r[3]<80 && r[8]>.8*r[6]*r[7])) &&
+    Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
+  const previous=insufficient || recheck || edge || aperture || framing || numericLayer || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[],times=[],uncovered=[];
@@ -318,11 +368,17 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
     need(await phone.launchState(title)==='target' && active());
     const target=live?directed(trace.grid,trace.pair,trace.motion):undefined;
     let likely=0,bytes=0;
+    const samples=[];
     for(let i=0;i<maximum;++i) {
       if(left()<31000) {stage='timeout';throw Error();}
-      if(i)await wait(i<count?[0,59,138,194,33,256,85][i%7]:[23,167,5,103,271][i%5]);
+      if(i) {
+        const base=i<count?[0,59,138,194,33,256,85][i%7]:[23,167,5,103,271][i%5];
+        await wait(target && likely<6?captureDelay(samples,trace.motion,base,performance.now(),left()):base);
+      }
       need(active());
+      const start=performance.now();
       const frame=await phone.capture(title);
+      const at=performance.now();
       frames.push(frame);
       times.push(new Date().toISOString());
       need(active() && frame.length<=6*1024**2 && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
@@ -339,7 +395,12 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         need(active() && await phone.foreground(title));
       }
       if(target && likely<6) {
-        try {if(sample(frame,target)===true){likely++;uncovered.push(i);}}
+        try {
+          const visible=sample(frame,target)===true;
+          if(visible){likely++;uncovered.push(i);}
+          // The first capture predates the five-second video.
+          if(i)samples.push({visible,at,ms:at-start});
+        }
         catch {stage='inspect';throw Error();}
       }
       // Keep all captures. Even a frame with a pointer must pass the

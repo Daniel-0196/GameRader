@@ -627,3 +627,51 @@ for(const failure of ['none','risk','not-dim','old','action'])test('freshly meas
     assert.equal(await gate({live:true}),undefined);
   } else assert.equal(next,undefined);
 });
+
+import {captureDelay} from '../ops/still-board.mjs';
+
+test('sample while the hand is clear across different frame phases and capture latencies',()=>{
+  const motion={tracked:44,votes:[[1,20],[1,20]]};
+  const scores=[0,0];
+  for(const period of [1800,2100,2400])for(let phase=0;phase<period;phase+=235) {
+    for(const adaptive of [0,1]) {
+      let now=phase;
+      const samples=[];
+      for(let i=1;i<=18;i++) {
+        const delay=[0,59,138,194,33,256,85][i%7];
+        const elapsed=775+[-31,0,27,54,-41][i%5];
+        const chosen=adaptive?captureDelay(samples,motion,delay,now,85000):delay;
+        assert.ok(chosen>=0 && chosen<=900);
+        now+=elapsed+chosen;
+        samples.push({visible:now%period<530,at:now,ms:elapsed});
+      }
+      scores[adaptive]+=samples.filter(s=>s.visible).length;
+      assert.equal(captureDelay(samples,motion,25,now,51000),25);
+      assert.equal(captureDelay(samples,{tracked:0},25,now,88000),25);
+    }
+  }
+  assert.ok(scores[1]>scores[0]*1.2,scores.join('/'));
+});
+for(const variant of ['partial','payment','submitted','exhausted','timed-out'])
+test('insufficient clear frames permit only a fresh bounded study '+variant,async t=>{
+  const {gate,data,trace,ctx}=batch(t);
+  const b=[91,92,114,145,10912];
+  const zones={samples:3,regions:[10912,0,0,0,0,0],parts:[[...b,44]],bounds:Array(5).fill(b)};
+  const signals=[[3,31,3,96,109,122,11,20,0],[3,31,3,96,109,122,11,20,0],
+    [5,26,4,78,12,26,86,43,3526],[7,6,4,58,12,27,85,42,3410]];
+  const old={...data,game:'tasty',at:new Date().toISOString(),traceAt:trace.at,clear:5,frames:30,
+    stage:'decoration',consensus:true,calibrated:true,occlusion:{stage:'measured',signals},
+    rechecked:true,batches:3,zones,pulse:[3,11164,47,64,1,0]};
+  if(variant==='payment')signals.push([1,11,1,46,104,111,16,8,112]);
+  if(variant==='submitted')ctx.pilot.games[0].submitted=1;
+  if(variant==='exhausted')old.batches=4;
+  if(variant==='timed-out')old.at=new Date(Date.now()-1400000).toISOString();
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(old),{mode:0o600});
+  const next=await gate({live:true,analyze:()=>({stage:'guard'})});
+  if(variant==='partial'){
+    assert.equal(next.view.stage,'guard');
+    assert.equal(next.view.batches,4);
+    assert.equal(next.proof,undefined);
+    assert.equal(await gate({live:true}),undefined);
+  } else assert.equal(next,undefined);
+});
