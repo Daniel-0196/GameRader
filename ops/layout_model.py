@@ -74,7 +74,10 @@ def limits(parent):
     # Linux PR_SET_PDEATHSIG. Refuse to start after a parent timeout.
     check(ctypes.CDLL(None).prctl(1,9,0,0,0)==0 and os.getppid()==parent)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    resource.setrlimit(resource.RLIMIT_AS,(480*MIB,480*MIB))
+    # Include read-only GGUF mappings in virtual address space. Keep the
+    # separate 400 MiB RSS limit and restrict writable allocations.
+    resource.setrlimit(resource.RLIMIT_AS,(640*MIB,640*MIB))
+    resource.setrlimit(resource.RLIMIT_DATA,(288*MIB,288*MIB))
     resource.setrlimit(resource.RLIMIT_CPU,(18,19))
 
 @contextlib.contextmanager
@@ -99,7 +102,7 @@ def arguments(fd):
 
 def run_image(png):
     # Address space cap + reserve memory for the rest of the host. No core dumps.
-    check(headroom()>=406,'low-memory')
+    check(headroom()>=460,'low-memory')
     start=time.monotonic()
     peak=0
     parent=os.getpid()
@@ -109,7 +112,7 @@ def run_image(png):
             try:
                 while True:
                     try:
-                        out,err=p.communicate(timeout=.06)
+                        out,err=p.communicate(timeout=.02)
                         break
                     except subprocess.TimeoutExpired:
                         try:

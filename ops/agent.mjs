@@ -5,6 +5,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
 import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
 import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
+import {advisorStatus,reviewUnknown} from './hk-advisor.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -198,7 +199,10 @@ export function summary() {
   if (enabled()) {
     data.focus=focusStatus();data.entry=consentStatus();data.model=modelHost();
     data.pilot=pilotStatus(data.focus);
-    if(data.pilot)data.visionTrial=trialStatus();
+    if(data.pilot){
+      data.visionTrial=trialStatus();
+      data.advisor=advisorStatus();
+    }
   }
   if (stat(inventoryFile)) {
     try { data.device=cleanInventory(JSON.parse(read(inventoryFile,4096))); }
@@ -349,9 +353,12 @@ async function watchFour(env) {
       const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
       need(valid());
       const result=await cycle({device,phone,active:valid,wait,left:remaining,
-        record:async id=>{
+        record:async (id,fact)=>{
           await wait(1800);
-          return observeTitle(id,valid);
+          const observation=await observeTitle(id,valid);
+          if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
+            game:games.find(g=>g.id===id),left:remaining});
+          return observation;
         },
         read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
       return {pilot:result,executed:Number(result.outcome==='submitted')};

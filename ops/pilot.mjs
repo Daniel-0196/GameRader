@@ -212,7 +212,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     if ((fact==='unknown' && why==='unknown' && proposal==='hold') ||
         (fact==='loading' && why==='loading' && proposal==='wait')) {
       if (active() && left()>18000) {
-        try {await record(id);} catch { /* Preserve the original decision. */ }
+        try {await record(id,fact);} catch { /* Preserve the original decision. */ }
       }
       return fact==='loading'?finish('waiting','loading'):finish('guard',why);
     }

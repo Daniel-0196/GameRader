@@ -28,15 +28,15 @@ FLAGS = {
     'data':r'\b(?:data|collect\w*|personal|process\w*|sharing)\b',
     'settings':r'\b(?:settings|manage|options|choices|preferences|customize)\b',
 }
-def ocr(data, mode, scale=1, offset=(0,0)):
+def ocr(data, mode, scale=1, offset=(0,0), *, regions=None):
     out=subprocess.run(['/usr/bin/tesseract','stdin','stdout','-l','eng','--psm',str(mode),'tsv'],
         input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=7,check=True,
         env={'LANG':'C.UTF-8','OMP_THREAD_LIMIT':'1','PATH':'/usr/bin:/bin'})
     if len(out.stdout)>256*1024:
         raise ValueError()
-    return parse(out.stdout.decode('utf8'),scale,offset)
+    return parse(out.stdout.decode('utf8'),scale,offset,regions=regions)
 
-def parse(tsv,scale=1,offset=(0,0)):
+def parse(tsv,scale=1,offset=(0,0),*,regions=None):
     words=[]
     for line in tsv.splitlines()[1:]:
         parts=line.split('\t',11)
@@ -52,6 +52,8 @@ def parse(tsv,scale=1,offset=(0,0)):
             continue
         if not 0<=x<x+w<=720 or not 0<=y<y+h<=1280:
             raise ValueError()
+        if regions is not None:
+            regions.append((x,y,w,h))
         words.append((txt,(x,y,w,h),int(float(parts[10])),tuple(parts[1:5])))
     content=' '.join(w[0] for w in words)
     flags=[key for key,pattern in FLAGS.items() if re.search(pattern,content)]
