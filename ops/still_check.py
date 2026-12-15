@@ -766,7 +766,7 @@ if __name__=='__main__':
         require(not sys.stdin.isatty() and not sys.stdout.isatty() and sys.argv[1:] in ([],['post'],['pulse'],['probe'],['consensus'],['explain']))
         result=diagnose(sys.stdin.buffer) if sys.argv[1:]==['explain'] else post(sys.stdin.buffer) if sys.argv[1:]==['post'] else analyze(
             sys.stdin.buffer,sys.argv[1:] in (['pulse'],['probe'],['consensus']),sys.argv[1:]==['probe'],
-            sys.argv[1:]==['consensus'])
+            sys.argv[1:]==['consensus'],batch=batch)
         print(json.dumps(result,separators=(',',':')))
     except Exception:
         print('{"stage":"unavailable"}')

@@ -271,7 +271,17 @@ export async function checkStill(ctx,{analyze=inspect,diagnose=localDiagnosis,st
         signals.filter(edgeDigit).length>=2 && signals.filter(r=>r[2]===1).length<=1 &&
         signals.every(r=>edgeDigit(r) || weakArt(r)))) &&
     Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
-  const previous=recheck || edge || aperture || (!live && (spatial||pulse||probe||consensus))?null:old;
+  // Earlier versions sent the extended batch size to the worker but
+  // parsed only 18 PNGs, leaving a PNG header in front of the movie.
+  // On this transport failure take a completely new batch, never replay
+  // data or actions. The per-trace limit remains in force.
+  const framing=live && old?.traceAt===trace?.at && old.stage==='decoder' &&
+    old.consensus && old.frames>count && old.frames<=maximum && !old.motion &&
+    !old.readback && !old.matchedAt && !old.occlusion && !old.pulse && localized(old.zones) &&
+    sameLattice(old.grid,trace.grid) && same(old.pair,trace.pair) &&
+    !ctx.pilot?.games?.find(r=>r.game===title.id)?.tutorial &&
+    Date.now()>=Date.parse(old.at) && Date.now()-Date.parse(old.at)<20*60000;
+  const previous=recheck || edge || aperture || framing || (!live && (spatial||pulse||probe||consensus))?null:old;
   if (!active() || (live && priorBatches>=4) || left()<(live?63500:82000) || !canMatch(ctx,study,trace,previous))return;
   let stage='foreground',stream,clip,proof;
   const frames=[],pieces=[],times=[],uncovered=[];

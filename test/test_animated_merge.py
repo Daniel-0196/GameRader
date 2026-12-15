@@ -507,3 +507,30 @@ class AdaptiveBatch(unittest.TestCase):
             self.assertEqual(still.analyze(BytesIO(),True,False,True,30),{'stage':'guard'})
         self.assertEqual(packet.call_count,30)
         self.assertFalse(f.any())
+
+class WorkerStreamBoundary(unittest.TestCase):
+    def test_real_worker_dispatch_separates_adaptive_png_batch_and_video(self):
+        import io
+        import runpy
+        import struct
+        import json
+        class Reader:
+            def __init__(self,data):
+                self.buffer=io.BytesIO(data)
+            def isatty(self):
+                return False
+        packet=cv.imencode('.png',scene())[1].tobytes()
+        chunk=struct.pack('>I',len(packet))+packet
+        clip=b'\0\0\0\1\x67' + bytes(25000)
+        path=str(Path(still.__file__))
+        for n in (18,19,25,30):
+            with self.subTest(frames=n),patch.object(sys,'argv',[path,'consensus',str(n)]),\
+                patch.object(sys,'stdin',Reader(chunk*n+clip)),patch.object(sys,'stdout',io.StringIO()) as output,\
+                patch.object(m,'unguarded',return_value=True),patch.object(m,'inspect',return_value={'stage':'grid'}) as inspect:
+                runpy.run_path(path,run_name='__main__')
+                self.assertEqual(json.loads(output.getvalue()),{'stage':'grid'})
+                inspect.assert_called_once()
+                frames,movie=inspect.call_args[0]
+                self.assertEqual(len(frames),n)
+                self.assertEqual(movie,clip)
+                self.assertTrue(all(not f.any() for f in frames))

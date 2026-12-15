@@ -543,3 +543,24 @@ test('extra captures retain the last frame guard and the time budget',async t=>{
   assert.equal(result.proof,undefined);
   assert.ok(images.every(b=>!b.some(Boolean)));
 });
+
+for(const variant of ['fresh','old-size','decided','exhausted','mismatch'])test('only an extended undecoded batch can be recaptured after framing fix '+variant,async t=>{
+  const {gate,trace,data,ctx,images}=batch(t);
+  const b=[91,92,111,145,10416];
+  const zones={samples:4,regions:[10416,0,0,0,0,0],parts:[[...b,44]],bounds:Array(5).fill(b)};
+  const prior={...data,at:new Date().toISOString(),traceAt:trace.at,game:'tasty',clear:5,identical:1,frames:25,
+    stage:'decoder',consensus:true,calibrated:true,batches:2,zones};
+  delete prior.motion;
+  if(variant==='old-size')prior.frames=18;
+  if(variant==='decided')ctx.pilot.games[0].tutorial={proposal:'hold'};
+  if(variant==='exhausted')prior.batches=4;
+  if(variant==='mismatch')prior.pair=[5,2,5,3];
+  writeFileSync('observer/tutorial-still.json',JSON.stringify(prior),{mode:0o600});
+  const current=await gate({live:true,analyze:()=>({stage:'guard'})});
+  if(variant==='fresh'){
+    assert.equal(current.view.stage,'guard');
+    assert.equal(current.view.batches,3);
+    assert.equal(current.proof,undefined);
+    assert.equal(images.length,18);
+  } else assert.equal(current,undefined);
+});
