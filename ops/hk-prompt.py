@@ -10,19 +10,55 @@ PROMPT = 'GameRader HK Qwen3-VL-Plus API Key (hidden, Ctrl+C cancels): '
 START, END = '\x1b[200~', '\x1b[201~'
 
 
+# A browser or password manager may add invisible edge padding. Only strip
+# complete outer wrappers. Never extract a token from an arbitrary command.
+PADDING = ' \t\u00a0\u200b\ufeff\u3000'
+QUOTES = {'"':'"', "'":"'", '“':'”', '‘':'’'}
+
+
 def normalize(raw):
-    value = raw.strip()
-    if value.startswith(START) and value.endswith(END):
-        value = value[len(START):-len(END)].strip()
+    if '\n' in raw or '\r' in raw:
+        return 'MULTILINE', None
+    value = raw.strip(PADDING)
+    for _ in range(2):
+        if value.startswith(START) and value.endswith(END):
+            value = value[len(START):-len(END)].strip(PADDING)
+    if len(value) >= 2 and QUOTES.get(value[0]) == value[-1]:
+        value = value[1:-1].strip(PADDING)
     if not value:
         return 'EMPTY', None
+    if 'ops/hk-advisor.mjs' in value:
+        return 'SETUP_COMMAND', None
     if any(c in value for c in ('*', '•', '●', '…', '...')):
         return 'MASKED', None
+    if '\x1b' in value or value.startswith(('[200~', '^[[200~')):
+        return 'PASTE', None
     if value.startswith('sk-sp-'):
         return 'PLAN_KEY', None
-    if not re.fullmatch(r'sk-[A-Za-z0-9_-]{24,128}', value):
-        return 'FORMAT', None
+    if not value.startswith('sk-'):
+        return ('WRAPPER' if 'sk-' in value else 'PREFIX'), None
+    if 'sk-' in value[3:]:
+        return 'MULTIPLE', None
+    if not re.fullmatch(r'sk-[A-Za-z0-9_-]*', value):
+        return 'CHARS', None
+    if not 24 <= len(value) - 3 <= 128:
+        return 'SIZE', None
     return 'OK', value
+
+
+HINTS = {
+    'SETUP_COMMAND': 'Clipboard still contains setup instructions. Copy the key again.',
+    'EMPTY': 'Nothing received. Use the terminal paste control.',
+    'MASKED': 'A masked value cannot be used. Use the original saved key.',
+    'PASTE': 'Incomplete terminal wrapper. Use the Workbench paste control.',
+    'PLAN_KEY': 'Use a pay-as-you-go key, not a subscription key.',
+    'PREFIX': 'Expected a regular Bailian API key. Check the copy source.',
+    'WRAPPER': 'Copy only the value, without variable names or commands.',
+    'MULTIPLE': 'More than one key marker. Paste only once.',
+    'MULTILINE': 'Paste a single line.',
+    'CHARS': 'Unsupported characters. Do not edit the key by hand.',
+    'SIZE': 'Unsupported key format. Check that the original key was copied in full.',
+}
 
 
 def main():
@@ -41,7 +77,7 @@ def main():
                 sys.stdout.write(key)
                 sys.stdout.flush()
                 return 0
-            print('HK_INPUT_' + code + ' - enter the full pay-as-you-go key, or Ctrl+C to cancel.',
+            print('HK_INPUT_' + code + ' - ' + HINTS[code],
                   file=sys.stderr, flush=True)
     except (KeyboardInterrupt, EOFError):
         return 2

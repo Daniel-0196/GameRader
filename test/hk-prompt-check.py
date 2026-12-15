@@ -1,6 +1,7 @@
 """Exercise a hidden prompt with synthetic input in an isolated pseudo terminal."""
 import os
 import pty
+import runpy
 import select
 import subprocess
 import sys
@@ -14,13 +15,62 @@ def check(ok):
         raise RuntimeError('terminal check failed')
 
 
+def check_normalization(script):
+    module = runpy.run_path(str(script))
+    normalize = module['normalize']
+    start, end = '\x1b[200~', '\x1b[201~'
+    dummy = 'sk-' + 'aZ7_-' * 6
+    minimum, maximum = 'sk-' + 'A' * 24, 'sk-' + 'B' * 128
+    for index, (raw, expected) in enumerate([
+        (minimum, minimum), (maximum, maximum),
+        ('\ufeff \u200b' + dummy + '\u00a0\u200b ', dummy),
+        (start + '  ' + dummy + ' ' + end, dummy),
+        (start * 2 + '\ufeff“' + dummy + '”\u200b' + end * 2, dummy),
+        ("'" + dummy + "'", dummy), ('"' + dummy + '"', dummy),
+        ('‘' + dummy + '’', dummy), ('“' + dummy + '”', dummy),
+    ]):
+        if normalize(raw) != ('OK', expected):
+            raise RuntimeError('normalization acceptance case %d failed' % index)
+
+    diagnostics = [
+        (' \ufeff\u200b ', 'EMPTY'), ('invalid', 'PREFIX'),
+        (start + 'sk-****' + end, 'MASKED'), ('“sk-…123”', 'MASKED'),
+        ("'sk-sp-" + 'Y' * 32 + "'", 'PLAN_KEY'),
+        (minimum[:-1], 'SIZE'), (maximum + 'B', 'SIZE'),
+        (dummy[:10] + '!' + dummy[10:], 'CHARS'),
+        ('node ops/hk-advisor.mjs setup', 'SETUP_COMMAND'),
+        (start + dummy, 'PASTE'), (dummy + end, 'PASTE'),
+        ('[200~' + dummy, 'PASTE'), ('^[[200~' + dummy, 'PASTE'),
+        ('export DASHSCOPE_API_KEY=' + dummy, 'WRAPPER'),
+        (dummy + dummy, 'MULTIPLE'), (dummy + ' ' + dummy, 'MULTIPLE'),
+        (dummy + '\n' + dummy, 'MULTILINE'), (dummy + '\r' + dummy, 'MULTILINE'),
+    ]
+    check({code for _, code in diagnostics} == set(module['HINTS']))
+    for index, (raw, code) in enumerate(diagnostics):
+        if normalize(raw) != (code, None):
+            raise RuntimeError('normalization diagnostic case %d failed' % index)
+
+    # Invalid paste framing or extra data must never be silently stripped.
+    for index, raw in enumerate([
+        start * 3 + dummy + end * 3,
+        '“' + dummy + '’', "'" + dummy, '"' + dummy + '" trailing',
+        '""' + dummy + '""',
+        '\x1b[31m' + dummy, dummy + '\x00', dummy + ';',
+        *(dummy[:10] + c + dummy[10:] for c in (' ', '\n', '\r', '\t', '\ufeff', '\u200b')),
+    ]):
+        status, value = normalize(raw)
+        if status == 'OK' or value is not None:
+            raise RuntimeError('normalization rejection case %d failed' % index)
+
+
 def main():
+    script = Path(__file__).resolve().parents[1] / 'ops' / 'hk-prompt.py'
+    check_normalization(script)
     master, slave = pty.openpty()
     process = None
     dummy = b'sk-' + b'X' * 32
     try:
         os.set_blocking(slave,False)
-        script=Path(__file__).resolve().parents[1]/'ops'/'hk-prompt.py'
         command=[sys.executable,'-I','-B',str(script)]
         if len(sys.argv)==2:
             node="""import {execFileSync} from 'node:child_process';
@@ -34,7 +84,10 @@ def main():
         process=subprocess.Popen(command,stdin=slave,stderr=slave,
                                  stdout=subprocess.PIPE,start_new_session=True)
         for entry, reason in [(b'',''),(b'sk-****','EMPTY'),(b'sk-sp-'+b'Y'*32,'MASKED'),
-                              (b'invalid','PLAN_KEY'),(b'\x1b[200~  '+dummy+b' \x1b[201~','FORMAT')]:
+                              (b'invalid','PLAN_KEY'),(b'sk-short','PREFIX'),
+                              (dummy+b'!','SIZE'),(b'node ops/hk-advisor.mjs setup','CHARS'),
+                              (('\x1b[200~' * 2 + '\ufeff“' + dummy.decode('ascii') +
+                                '”\u200b' + '\x1b[201~' * 2).encode('utf-8'),'SETUP_COMMAND')]:
             seen=b''
             deadline=time.monotonic()+4
             while b'Ctrl+C cancels): ' not in seen:
