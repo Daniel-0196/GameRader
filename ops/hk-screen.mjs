@@ -88,7 +88,7 @@ export function validKey(key) {
 }
 
 export async function classifyLayout(options) {
-  let timer;
+  let timer, stage='request';
   try {
     const {key,png,fetchImpl=globalThis.fetch}=options;
     need(validKey(key) && typeof fetchImpl==='function');
@@ -102,18 +102,25 @@ export async function classifyLayout(options) {
       ]});
     const controller=new AbortController();
     const deadline=new Promise((_,reject)=>{
-      timer=setTimeout(()=>{controller.abort();reject(Error());},10000);
+      timer=setTimeout(()=>{stage='deadline';controller.abort();reject(Error());},10000);
     });
     const request=async()=>{
       const response=await fetchImpl(endpoint,{
         method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body,
       });
+      // Keep only a fixed status class, never a response body, URL or header.
+      if (!controller.signal.aborted) {
+        const status=response?.status;
+        if (status===200) stage='receipt';
+        else if ([400,401,403,404,429].includes(status)) stage='http-'+status;
+        else if (Number.isInteger(status) && status>=500 && status<=599) stage='http-5xx';
+      }
       return receipt(response,controller.signal);
     };
     try { return await Promise.race([request(),deadline]); }
     catch { controller.abort(); throw Error(); }
   } catch {
-    throw Error('HK_SCREEN_UNAVAILABLE');
+    throw Object.assign(Error('HK_SCREEN_UNAVAILABLE'),{stage});
   } finally { clearTimeout(timer); }
 }

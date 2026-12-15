@@ -153,3 +153,10 @@ test('ten-second deadline covers both the response headers and body',async t=>{
     assert.equal(count,1);
   }
 });
+
+test('retain only known response categories for a failed HK review',async()=>{
+  for (const [status,stage] of [[401,'http-401'],[403,'http-403'],[429,'http-429'],[503,'http-5xx'],
+    [400,'http-400'],[404,'http-404'],[200,'receipt'],[418,'request']]) {
+    await assert.rejects(invoke(async()=>new Response('PRIVATE',{status})),e=>safe(e) && e.stage===stage);
+  }
+});

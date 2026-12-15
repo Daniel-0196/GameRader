@@ -138,8 +138,27 @@ export function nextTitle(rows) {
     healthy.sort((a,b)=>a.at.localeCompare(b.at))[0];
 }
 
-export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{}}) {
-  const r=nextTitle(ids.map(ledger));
+// A new, unused grant may have arrived just after the last unknown scene.
+// Only the scheduled worker can revisit it. A new round and new evidence are
+// mandatory; the old row can never be submitted as an image or an action.
+function initialView(rows, {advisor, last}={}) {
+  const budget=advisor?.budget;
+  if (advisor?.stage!=='ready' || advisor.review || advisor.last ||
+      !budget?.canReserve || budget.requests!==0 || budget.reservedMicros!==0 ||
+      budget.spentMicros!==0 || last?.current?.observed!==false ||
+      last.current.guard || last.current.reason!=='unclassified' || last.current.reading!=='no-cue' ||
+      rows.some(r=>r.reason==='ledger'||['submitted','pending'].includes(r.outcome))) return;
+  const r=rows.find(item=>item.game===last.game);
+  if (!r || r.fact!=='unknown' || r.outcome!=='guard' || r.reason!=='unknown' || r.decision!=='hold') return;
+  const frame=Date.parse(last.at), held=Date.parse(r.at), since=Date.parse(budget.startedAt), now=Date.now();
+  if (frame<=held && held<since && since<=now && now-frame<=15*60_000 &&
+      rows.every(item=>Date.parse(item.at)<=held)) return r;
+}
+
+export async function cycle({device,phone,read,active,wait,left,think=infer,record=()=>{},firstReview}) {
+  const rows=ids.map(ledger);
+  const revisit=initialView(rows,firstReview);
+  const r=revisit||nextTitle(rows);
   if (!r) return {outcome:'review',reason:'ledger'};
   const id=r.game;
   const target=selectedGames.find(g=>g.id===id);
@@ -180,6 +199,7 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     check();
     if (visible!==id) {
       if (post) return finish('review','foreground');
+      if (revisit) return finish('held','foreground');
       if (left()<86000 || !await phone.launch(target)) return finish('technical','idle');
       await wait(68500);
     }
@@ -207,6 +227,9 @@ export async function cycle({device,phone,read,active,wait,left,think=infer,reco
     reason='model';
     const proposal=ask(fact);
     if (readOnly) return finish('review','review');
+    // Even an apparently actionable new scene must wait for its normal turn.
+    if (revisit && !(fact==='unknown' && why==='unknown' && proposal==='hold'))
+      return finish('held',why);
     // An unrecognised interaction can still contain an independently verifiable
     // event, feature or timer. This branch can only record, never act.
     if ((fact==='unknown' && why==='unknown' && proposal==='hold') ||

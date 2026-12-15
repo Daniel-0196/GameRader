@@ -352,7 +352,13 @@ async function watchFour(env) {
     if (pilot) {
       const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
       need(valid());
-      const result=await cycle({device,phone,active:valid,wait,left:remaining,
+      const advisor=advisorStatus();
+      let firstReview;
+      if (advisor.stage==='ready' && advisor.budget?.requests===0) {
+        try { firstReview={advisor,last:recent().at(-1)}; }
+        catch { /* Unavailable history cannot nominate a first review. */ }
+      }
+      const result=await cycle({device,phone,active:valid,wait,left:remaining,firstReview,
         record:async (id,fact)=>{
           await wait(1800);
           const observation=await observeTitle(id,valid);

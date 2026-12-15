@@ -905,3 +905,69 @@ test('a concurrent HK enrollment cannot replace or reinitialize an existing cred
   assert.equal(r,'STATE_CHANGED');
   assert.equal(hkInfo(d).stage,'ready');
 });
+
+// A grant may appear between two timer ticks. An initial revisit only refreshes
+// evidence for the held game. It cannot start another app or authorize an input.
+async function enrollmentRound(t) {
+  folder(t);enroll(cfg);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-15T07:30:00Z')});
+  const log=[];
+  const phone={
+    visibleGame:async()=>'gossip',launchState:async()=>'target',
+    launch:async()=>{log.push('launch');return true;},
+    executeProposal:async()=>{log.push('tap');return true;}
+  };
+  const read=async game=>{
+    log.push('read-'+game);
+    return {game,stage:'screen',proof:'b'.repeat(64),summary:{kind:'unknown',layouts:[{},{}]}};
+  };
+  const think=k=>({stage:'decided',action:k==='unknown'?'hold':k,ms:15});
+  const row=await runPilot({phone,read,think});
+  assert.deepEqual([row.game,row.fact,row.reason,row.outcome],['gossip','unknown','unknown','guard']);
+  log.length=0;
+  t.mock.timers.tick(60000);
+  const firstReview={
+    advisor:{stage:'ready',budget:{startedAt:new Date().toISOString(),canReserve:true,
+      requests:0,spentMicros:0,reservedMicros:0}},
+    last:{game:row.game,at:row.at,current:{observed:false,reason:'unclassified',reading:'no-cue'}}
+  };
+  t.mock.timers.tick(1000);
+  const step=(args={})=>runPilot({phone,read,think,firstReview,record:async id=>log.push('review-'+id),...args});
+  return {log,phone,step,firstReview};
+}
+
+test('fresh grant rechecks the held foreground once then restores rotation',async t=>{
+  const {step,log}=await enrollmentRound(t);
+  const result=await step();
+  assert.deepEqual([result.game,result.submitted,result.used],['gossip',0,0]);
+  assert.deepEqual(log,['read-gossip','review-gossip']);
+  assert.equal((await step()).game,'tasty');
+});
+test('enrollment never launches a game if foreground has changed',async t=>{
+  const {step,phone,log}=await enrollmentRound(t);
+  phone.visibleGame=async()=>'foodstars';
+  const result=await step();
+  assert.deepEqual([result.game,result.outcome,result.reason],['gossip','held','foreground']);
+  assert.deepEqual(log,[]);
+});
+test('a free action detected during the one-time review cannot be submitted',async t=>{
+  const {step,log}=await enrollmentRound(t);
+  const result=await step({read:async game=>({game,stage:'screen',proof:'a'.repeat(64),
+      summary:{kind:'story',box:[240,880,150,30],layouts:[{},{}]}})});
+  assert.deepEqual([result.outcome,result.used,result.submitted],['held',0,0]);
+  assert.deepEqual(log,[]);
+});
+for (const skip of ['late','previous-call','held-charge','guard','already-reviewed','wrong-title','not-ready']) {
+  test('no special enrollment turn for '+skip,async t=>{
+    const {step,firstReview}=await enrollmentRound(t);
+    const {advisor,last}=firstReview;
+    if (skip==='late') t.mock.timers.tick(900001);
+    if (skip==='previous-call') advisor.budget.requests=1;
+    if (skip==='held-charge') advisor.budget.reservedMicros=100000;
+    if (skip==='guard') last.current.guard={};
+    if (skip==='already-reviewed') advisor.review={};
+    if (skip==='wrong-title') last.game='tasty';
+    if (skip==='not-ready') advisor.stage='paused';
+    assert.equal((await step()).game,'tasty');
+  });
+}

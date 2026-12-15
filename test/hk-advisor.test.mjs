@@ -2,9 +2,18 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,statSync,writeFileSync,rmSync} from 'node:fs';
 import {initBudget,budgetStatus} from '../budget.mjs';
-import {reviewUnknown} from '../ops/hk-advisor.mjs';
+import {info,reviewUnknown} from '../ops/hk-advisor.mjs';
+
+function checkReview(vault,stage) {
+  const path=join(vault,'last-review.json');
+  assert.equal(statSync(path).mode&0o777,0o600);
+  const record=JSON.parse(readFileSync(path,'utf8'));
+  assert.deepEqual(record,{game:'tasty',at:new Date(record.at).toISOString(),stage});
+  assert.deepEqual(info(vault).review,record);
+  return record;
+}
 
 function fixture(t){
   const vault=mkdtempSync(join(tmpdir(),'gr-layout-'));
@@ -29,6 +38,8 @@ test('only the masked preview is submitted once with a committed hold, and no re
   const {input,options,preview,vault,calls}=fixture(t);
   assert.equal(await reviewUnknown(input,options),undefined);
   assert.deepEqual(calls,[true]);
+  checkReview(vault,'success');
+  assert.equal(info(vault).last.scene,'board');
   assert.ok(preview.every(x=>!x));
   assert.equal(budgetStatus(vault).spentMicros,10000);
   assert.equal(budgetStatus(vault).reservedMicros,0);
@@ -38,7 +49,10 @@ test('held replies halt paid inferences, leaving free observations untouched',as
   const {input,options,vault,calls}=fixture(t);
   options.request=async()=>{calls.push(1);throw Error('SECRET');};
   await reviewUnknown(input,options);
+  const before=checkReview(vault,'request');
+  assert.equal(info(vault).reason,'budget-blocked');
   await reviewUnknown(input,options);
+  assert.deepEqual(info(vault).review,before);
   assert.equal(calls.length,1);
   assert.equal(budgetStatus(vault).reservedMicros,100000);
   assert.equal(budgetStatus(vault).requests,1);
@@ -57,16 +71,73 @@ test('unavailable credentials, mixed cues, wrong app, pause and insufficient tim
   await reviewUnknown(input,options);
   assert.deepEqual(calls,[]);
   assert.equal(budgetStatus(vault).requests,0);
+  assert.equal(existsSync(join(vault,'last-review.json')),false);
 });
 test('redaction failure or a foreground change discards the image without reserving funds',async t=>{
   const {input,options,vault,calls,raw}=fixture(t);
   await reviewUnknown(input,{...options,redact:()=>{throw Error('SENSITIVE');}});
+  checkReview(vault,'redaction');
   assert.ok(raw.every(x=>!x));
   raw.writeUInt32BE(720,16);raw.writeUInt32BE(1280,20);
   let n=0;
   input.phone.foreground=async()=>++n===1;
   await reviewUnknown(input,options);
+  checkReview(vault,'foreground');
   assert.equal(n,2);
   assert.deepEqual(calls,[]);
   assert.equal(budgetStatus(vault).requests,0);
+});
+
+test('deadline diagnostics preserve the original reservation boundary',async t=>{
+  for(const afterHold of [false,true]){
+    const {input,options,vault,calls}=fixture(t);
+    let reads=0;
+    input.left=()=>++reads===(afterHold?3:2)?11000:40000;
+    await reviewUnknown(input,options);
+    checkReview(vault,'deadline');
+    assert.equal(budgetStatus(vault).reservedMicros,afterHold?100000:0);
+    assert.equal(info(vault).stage,afterHold?'paused':'ready');
+    assert.deepEqual(calls,[]);
+  }
+});
+test('rejected receipts never disclose model output or release a hold',async t=>{
+  const {input,options,vault}=fixture(t);
+  options.request=async()=>({scene:'PRIVATE',usage:{}});
+  await reviewUnknown(input,options);
+  checkReview(vault,'receipt');
+  assert.equal(info(vault).reason,'budget-blocked');
+  assert.equal(info(vault).last,undefined);
+  assert.equal(budgetStatus(vault).reservedMicros,100000);
+});
+test('malformed and unwritable review files do not affect the live path',async t=>{
+  const {input,options,vault,calls}=fixture(t);
+  const path=join(vault,'last-review.json');
+  const first=info(vault);
+  const sample={game:'tasty',at:new Date().toISOString(),stage:'foreground'};
+  for(const text of ['{','x'.repeat(257),...['game','at','stage'].map(k=>JSON.stringify({...sample,[k]:'PRIVATE'}))]){
+    writeFileSync(path,text,{mode:0o600});
+    assert.deepEqual(info(vault),first);
+  }
+  writeFileSync(path,JSON.stringify({...sample,other:'PRIVATE'}));
+  assert.deepEqual(info(vault),{...first,review:sample});
+  rmSync(path);
+  mkdirSync(path,{mode:0o700});
+  const original=readdirSync(vault);
+  await reviewUnknown(input,options);
+  assert.deepEqual(calls,[true]);
+  assert.equal(info(vault).stage,'ready');
+  assert.equal(info(vault).last.scene,'board');
+  assert.equal(info(vault).review,undefined);
+  assert.deepEqual(readdirSync(vault).sort(),[...original,'last-layout.json'].sort());
+});
+
+test('only fixed HTTP error classes reach HK status, never exception text',async t=>{
+  for (const [stage,expected] of [['http-403','http-403'],['PRIVATE','request']]) {
+    const {input,options,vault}=fixture(t);
+    options.request=async()=>{throw Object.assign(Error('PRIVATE'),{stage});};
+    await reviewUnknown(input,options);
+    checkReview(vault,expected);
+    assert.equal(info(vault).reason,'budget-blocked');
+    assert.ok(!JSON.stringify(info(vault)).includes('PRIVATE'));
+  }
 });

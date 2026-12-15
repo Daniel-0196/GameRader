@@ -13,6 +13,10 @@ import {focusStatus} from './focus.mjs';
 const dir='/var/lib/gamerader-qwen-hk';
 const auth='pilot-hk.key';
 const note='last-layout.json';
+const reviewFile='last-review.json';
+const titles=['gossip','tasty','foodstars'];
+const remoteStages=['http-400','http-401','http-403','http-404','http-429','http-5xx','deadline','receipt'];
+const stages=[...remoteStages,'foreground','capture','redaction','key','budget','request','save','success'];
 const scenes=['board','story','event','loading','sensitive','unknown'];
 const stat=p=>lstatSync(p,{throwIfNoEntry:false});
 const need=ok=>{if(!ok)throw Error('Advisor unavailable');};
@@ -25,6 +29,35 @@ function trusted(d,file,size) {
 }
 
 const db='qwen-budget.sqlite';
+// Only fixed categories are stored. No image, OCR text, headers or exception text.
+function withReview(d,result) {
+  try {
+    const file=trusted(d,reviewFile,256);
+    const {at,game,stage}=JSON.parse(readFileSync(file,{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW}));
+    if(titles.includes(game) && stages.includes(stage) && new Date(at).toISOString()===at)
+      result.review={at,game,stage};
+  } catch { /* Missing or corrupt diagnostics are not a setup failure. */ }
+  return result;
+}
+function saveReview(d,game,stage) {
+  let tmp,created=false;
+  try {
+    if(!titles.includes(game) || !stages.includes(stage) || !eligible(d))return;
+    trusted(d,db,1<<26);
+    tmp=join(d,randomUUID());
+    const fd=openSync(tmp,'wx',0o600);
+    created=true;
+    try {
+      writeFileSync(fd,JSON.stringify({at:new Date().toISOString(),game,stage}));
+      fsyncSync(fd);
+    } finally {closeSync(fd);}
+    renameSync(tmp,join(d,reviewFile));
+  } catch {
+    try {if(created)unlinkSync(tmp);} catch { /* best effort */ }
+  }
+}
+const deadline=Symbol('deadline');
+const enough=ok=>{if(!ok)throw deadline;};
 const paused=reason=>({stage:'paused',reason});
 // Only metadata and the budget are needed to diagnose an interrupted setup.
 // Do not open the credential for status, even when it already exists.
@@ -43,7 +76,7 @@ export function info(d=dir) {
     failure='ledger';
     trusted(d,db,1<<26);
     const budget=budgetStatus(d);
-    if(!budget.canReserve||budget.reservedMicros)return {...paused('budget-blocked'),budget};
+    if(!budget.canReserve||budget.reservedMicros)return withReview(d,{...paused('budget-blocked'),budget});
     if(!keyFile){
       const unused=budget.requests===0 && !budget.spentMicros && budget.availableMicros===budget.limitMicros;
       return {...paused(unused && readdirSync(d).every(f=>f===db)?'resume-key':'key-missing'),budget};
@@ -56,52 +89,72 @@ export function info(d=dir) {
     if (stat(join(d,note))) {
       const raw=readFileSync(trusted(d,note,512),{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW});
       const {at,game,scene}=JSON.parse(raw);
-      need(['gossip','tasty','foodstars'].includes(game)&&scenes.includes(scene)&&new Date(at).toISOString()===at);
+      need(titles.includes(game)&&scenes.includes(scene)&&new Date(at).toISOString()===at);
       result.last={at,game,scene};
     }
-    return result;
+    return withReview(d,result);
   } catch {return paused(failure);}
 }
 export function advisorStatus() {return info();}
 function prepare(frame,python,remaining) {
   const evidence=localDiagnosis(frame,remaining,{explain:true});
   need(!evidence.guard && evidence.reading==='no-cue' && evidence.tags.length===1 && evidence.tags[0]==='unknown');
-  need(remaining()>16000);
+  enough(remaining()>16000);
   return execFileSync(python,['-I','-B',fileURLToPath(new URL('./hk_redact.py',import.meta.url))],
     {input:frame,maxBuffer:300000,timeout:5000,killSignal:'SIGKILL',stdio:['pipe','pipe','ignore'],
       env:{HOME:'/nonexistent',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',OMP_THREAD_LIMIT:'1',OPENBLAS_NUM_THREADS:'1'}});
 }
 export async function reviewUnknown({game,observation,active,left,phone,python},
     {vault=dir,redact=prepare,request=classifyLayout}={}) {
-  let thumbnail;
+  let thumbnail,id,stage;
   const okay=()=>active() && info(vault).stage==='ready';
   try {
-    if(!['gossip','tasty','foodstars'].includes(game?.id) || observation?.game!==game.id ||
+    if(!titles.includes(game?.id) || observation?.game!==game.id ||
         observation.current?.observed!==false || observation.current.reason!=='unclassified' ||
         observation.current.reading!=='no-cue' || observation.current.guard || left()<20500 || !okay())return;
+    id=game.id;
+    stage='foreground';
     need(await phone.foreground(game) && okay());
+    stage='capture';
     const frame=await phone.capture(game);
     try {
       need(okay() && Buffer.isBuffer(frame) && frame.readUInt32BE(16)===720 && frame.readUInt32BE(20)===1280);
+      stage='redaction';
       thumbnail=redact(frame,python,left);
     } finally {frame.fill(0);}
     need(Buffer.isBuffer(thumbnail)&&thumbnail.length>24&&thumbnail.length<=300000);
-    need(await phone.foreground(game) && left()>11500 && okay());
+    stage='foreground';
+    need(await phone.foreground(game));
+    enough(left()>11500);
+    need(okay());
+    stage='key';
     const key=readFileSync(trusted(vault,auth,150),{encoding:'utf8',flag:constants.O_RDONLY|constants.O_NOFOLLOW});
     need(validKey(key));
+    stage='budget';
     const hold=reserveBudget(vault);
-    need(active() && eligible(vault) && left()>11000);
-    const {scene,usage}=await request({key,png:thumbnail});
+    need(active() && eligible(vault));
+    enough(left()>11000);
+    stage='request';
+    const response=await request({key,png:thumbnail});
+    stage='receipt';
+    const {scene,usage}=response;
     need(scenes.includes(scene) && usage && usage.prompt_tokens<=32000 && usage.completion_tokens<=128);
     settleBudget(vault,hold,usage);
+    stage='save';
     const tmp=join(vault,randomUUID());
     writeFileSync(tmp,JSON.stringify({at:new Date().toISOString(),game:game.id,scene}),
       {flag:'wx',mode:0o600,flush:true});
     renameSync(tmp,join(vault,note));
-  } catch {
+    stage='success';
+  } catch (error) {
+    if(error===deadline)stage='deadline';
+    if(stage==='request' && remoteStages.includes(error?.stage))stage=error.stage;
     // No blind retry. A pending reservation disables further paid requests,
     // including after restarts. Never propagate transport diagnostics.
-  } finally {thumbnail?.fill(0);}
+  } finally {
+    thumbnail?.fill(0);
+    if(stage)saveReview(vault,id,stage);
+  }
 }
 
 // Reuse a verified, unspent grant when the first install stopped between the
