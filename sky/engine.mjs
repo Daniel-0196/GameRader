@@ -18,7 +18,7 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.6.1';
+export const RADARPILOT_VERSION = 'v5.6.2';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -384,6 +384,7 @@ export async function runSkyTurn({
                 };
                 memory.recordOutcome(game.id, { dhash: cur.dhash, scene: 'board', prevScene: gMem.lastScene, action: 'drag', from: p.from, to: p.to, durationMs: 320, verified: ver.verified, stage: ver.stage, reason: subRec.reason });
                 telemetry.recordStep(subRec);
+                try { telemetry.save(); } catch { /* live stream best effort */ }
                 stepResults.push(subRec);
                 if (ver.verified) {
                   okInVolley++;
@@ -983,6 +984,7 @@ export async function runSkyTurn({
         clocks,
       };
       telemetry.recordStep(rec);
+      try { telemetry.save(); } catch { /* live stream best effort */ }
       stepResults.push(rec);
       stepHistoryText.push(
         `s${step}:${plan.action}(${plan.scene})=>${verify.verified ? 'OK:' + verify.stage : 'FAIL:' + verify.stage}`,
