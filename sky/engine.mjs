@@ -130,15 +130,33 @@ export async function runSkyTurn({
       await phone.beginSession();
     }
     const launchRes = await phone.launch(game);
-    const firstFrame = await waitForAppReady(phone, game, {
+    let firstFrame = await waitForAppReady(phone, game, {
       active,
       left,
       sleep,
-      maxWaitMs: launchRes.alreadyForeground ? 6000 : 20_000,
+      maxWaitMs: launchRes.alreadyForeground ? 5000 : 16_000,
     });
-    if (!firstFrame) {
-      stopReason = 'app_not_ready';
-      memory.recordBlocker(game.id, 'app_not_ready', 'Foreground or non-blank frame unavailable');
+    // Autonomous anomaly recovery: if app is frozen on a blank white/black screen (e.g. hung Unity activity),
+    // force-stop & cold-relaunch once and wait for real content!
+    if (firstFrame && frameStats(firstFrame).isBlank && typeof phone.forceRestart === 'function' && left() > 35_000) {
+      firstFrame.rgb.fill(0);
+      firstFrame = null;
+      await phone.forceRestart(game);
+      firstFrame = await waitForAppReady(phone, game, {
+        active,
+        left,
+        sleep,
+        maxWaitMs: 22_000,
+      });
+      if (firstFrame && !frameStats(firstFrame).isBlank) {
+        memory.addMilestone(game.id, 'recovered_blank', 'Cold-restarted frozen blank app');
+      }
+    }
+    if (!firstFrame || frameStats(firstFrame).isBlank) {
+      if (firstFrame) firstFrame.rgb.fill(0);
+      firstFrame = null;
+      stopReason = 'app_blank_or_not_ready';
+      memory.recordBlocker(game.id, 'app_blank', 'Foreground stuck on blank/splash screen');
     } else {
       if (firstFrame.benchmark) captureBenchmark = firstFrame.benchmark;
       const g0 = gate.check(firstFrame);
@@ -527,6 +545,7 @@ export async function runSkyTurn({
   };
 
   telemetry.recordRunSummary(runSummary);
+  memory.touchRun(game.id, runSummary.at);
   memory.save();
   telemetry.save();
 

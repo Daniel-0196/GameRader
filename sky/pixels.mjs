@@ -363,24 +363,27 @@ export function motionBlocks(frameA, frameB, cols = 12, rows = 20, blockThreshol
 }
 
 /**
- * Inspect frame brightness & detail to detect blank/splash/black loading screens.
+ * Inspect frame brightness & detail (focusing on interior 10%..90% to ignore status/nav bars)
+ * to detect blank/white/black/frozen Unity/Cocos splash screens.
  */
 export function frameStats(frame) {
   const thumb = thumbnailGray(frame, 48, 30);
-  let sum = 0, sum2 = 0, dark = 0, bright = 0;
-  for (let i = 0; i < thumb.length; i++) {
-    const v = thumb[i];
-    sum += v;
-    sum2 += v * v;
-    if (v <= 14) dark++;
-    if (v >= 242) bright++;
+  let sum = 0, sum2 = 0, dark = 0, bright = 0, n = 0;
+  for (let y = 3; y < 27; y++) {
+    for (let x = 4; x < 44; x++) {
+      const v = thumb[y * 48 + x];
+      sum += v;
+      sum2 += v * v;
+      if (v <= 16) dark++;
+      if (v >= 238) bright++;
+      n++;
+    }
   }
-  const n = thumb.length;
   const mean = sum / n;
   const std = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
   const darkRatio = dark / n;
   const brightRatio = bright / n;
-  const isBlank = std < 6 && (darkRatio > 0.9 || brightRatio > 0.9);
+  const isBlank = std < 12 && (darkRatio > 0.85 || brightRatio > 0.85);
   return {
     mean: Number(mean.toFixed(1)),
     std: Number(std.toFixed(1)),
@@ -677,6 +680,7 @@ export function drawCellMarks(frame, marks) {
  */
 export function drawRulerOverlay(frame) {
   const { width, height, rgb } = frame;
+  const stats = frameStats(frame);
   const setPx = (x, y, r, g, b, alpha = 1) => {
     if (x < 0 || x >= width || y < 0 || y >= height) return;
     const p = (y * width + x) * 3;
@@ -711,20 +715,22 @@ export function drawRulerOverlay(frame) {
     }
   };
 
-  // Faint dotted grid lines every 100 units (1..9) + tiny bright crosshairs at intersections
-  for (let i = 1; i <= 9; i++) {
-    const gx = Math.round((i * 100 / 1000) * width);
-    const gy = Math.round((i * 100 / 1000) * height);
-    for (let y = 12; y < height - 12; y += 6) setPx(gx, y, 255, 245, 130, 0.28);
-    for (let x = 12; x < width - 12; x += 6) setPx(x, gy, 255, 245, 130, 0.28);
-  }
-  for (let ix = 1; ix <= 9; ix++) {
-    const gx = Math.round((ix * 100 / 1000) * width);
-    for (let iy = 1; iy <= 9; iy++) {
-      const gy = Math.round((iy * 100 / 1000) * height);
-      for (let d = -2; d <= 2; d++) {
-        setPx(gx + d, gy, 255, 240, 90, 0.55);
-        setPx(gx, gy + d, 255, 240, 90, 0.55);
+  // Faint dotted grid lines only on non-blank content frames (never fool VLM on blank white/black screens!)
+  if (!stats.isBlank && stats.std >= 14) {
+    for (let i = 1; i <= 9; i++) {
+      const gx = Math.round((i * 100 / 1000) * width);
+      const gy = Math.round((i * 100 / 1000) * height);
+      for (let y = 12; y < height - 12; y += 6) setPx(gx, y, 255, 245, 130, 0.28);
+      for (let x = 12; x < width - 12; x += 6) setPx(x, gy, 255, 245, 130, 0.28);
+    }
+    for (let ix = 1; ix <= 9; ix++) {
+      const gx = Math.round((ix * 100 / 1000) * width);
+      for (let iy = 1; iy <= 9; iy++) {
+        const gy = Math.round((iy * 100 / 1000) * height);
+        for (let d = -2; d <= 2; d++) {
+          setPx(gx + d, gy, 255, 240, 90, 0.55);
+          setPx(gx, gy + d, 255, 240, 90, 0.55);
+        }
       }
     }
   }

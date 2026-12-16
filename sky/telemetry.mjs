@@ -3,7 +3,7 @@
 import { constants, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { downscaleRgb, encodePngRgb } from './pixels.mjs';
+import { decodePng, downscaleRgb, encodePngRgb } from './pixels.mjs';
 
 const DEFAULT_TELEMETRY_PATH = 'observer/sky-telemetry.json';
 const DEFAULT_SHOTS_DIR = 'observer/sky-shots';
@@ -180,7 +180,7 @@ export class SkyTelemetry {
    * Read latest verified before/after real cloud-phone PNGs for piped SSH status inspection.
    * Re-scales to 240x426 if needed to keep piped JSON strictly under 450 KiB.
    */
-  exportLatestShots({ maxTotalBytes = 360 * 1024 } = {}) {
+  exportLatestShots({ maxTotalBytes = 380 * 1024 } = {}) {
     const pair = this.data.latestMilestoneShotPair;
     if (!pair?.before?.file || !pair?.after?.file) return null;
     try {
@@ -188,11 +188,22 @@ export class SkyTelemetry {
       const aPath = join(this.shotsDir, pair.after.file);
       const bs = lstatSync(bPath, { throwIfNoEntry: false });
       const as = lstatSync(aPath, { throwIfNoEntry: false });
-      if (!bs?.isFile() || !as?.isFile() || bs.size + as.size > maxTotalBytes) {
+      if (!bs?.isFile() || !as?.isFile()) return { ...pair, inline: false };
+      let bBuf = readFileSync(bPath);
+      let aBuf = readFileSync(aPath);
+      // Auto-downscale colorful screenshots to 240x426 if combined size exceeds pipe budget
+      if (bBuf.length + aBuf.length > maxTotalBytes) {
+        const shrink = buf => {
+          const dec = decodePng(buf);
+          const small = downscaleRgb(dec, 240, 426);
+          try { return encodePngRgb(small, 6); } finally { dec.rgb.fill(0); small.rgb.fill(0); }
+        };
+        bBuf = shrink(bBuf);
+        aBuf = shrink(aBuf);
+      }
+      if (bBuf.length + aBuf.length > maxTotalBytes) {
         return { ...pair, inline: false };
       }
-      const beforeB64 = readFileSync(bPath).toString('base64');
-      const afterB64 = readFileSync(aPath).toString('base64');
       return {
         game: pair.game,
         action: pair.action,
@@ -200,8 +211,8 @@ export class SkyTelemetry {
         stage: pair.stage,
         coords: pair.coords,
         inline: true,
-        before: { ...pair.before, pngBase64: beforeB64 },
-        after: { ...pair.after, pngBase64: afterB64 },
+        before: { ...pair.before, bytes: bBuf.length, pngBase64: bBuf.toString('base64') },
+        after: { ...pair.after, bytes: aBuf.length, pngBase64: aBuf.toString('base64') },
       };
     } catch {
       return null;

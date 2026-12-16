@@ -185,6 +185,11 @@ export class SkyMemory {
     }
   }
 
+  touchRun(gameId, now = new Date().toISOString()) {
+    const g = this.game(gameId);
+    g.lastRunAt = now;
+  }
+
   recordBlocker(gameId, code, reason = '', now = new Date().toISOString()) {
     const g = this.game(gameId);
     g.lastRunAt = now;

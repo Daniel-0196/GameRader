@@ -257,6 +257,16 @@ export function createSkyPhone({
       return readState({ checkTakeover: true });
     },
 
+    async forceRestart(game) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      await readState({ checkTakeover: true });
+      await adb(['shell', 'am', 'force-stop', pkg], { forceRoute: true, timeout: 5000 });
+      await sleep(800);
+      await refreshOwnActivityTs();
+      return this.launch(game);
+    },
+
     async launch(game) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
