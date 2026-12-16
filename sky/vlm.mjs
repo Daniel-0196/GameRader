@@ -44,7 +44,7 @@ Also report:
 - "grid": if a merge-2 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 (e.g. [64, 264, 936, 892, 7, 9]), otherwise null.
 - "event": if any live in-game event, album, season pass, tournament, or countdown timer is clearly visible, set {"name":"short_name","kind":"event|album|season|offer|milestone","countdown":"raw_timer_or_null"}, otherwise null.
 
-Output ONLY valid JSON (no markdown, no explanation):
+Output ONLY compact valid JSON (no markdown, no explanation, keep "reason" under 12 words):
 {
   "scene": "tutorial|board|story|popup|title|terms|event|loading|sensitive|unknown",
   "risk": "safe|payment|account|ad|unknown",
@@ -54,9 +54,9 @@ Output ONLY valid JSON (no markdown, no explanation):
   "point": [x, y],
   "duration_ms": 480,
   "confidence": 0.92,
-  "reason": "short_summary",
   "grid": null,
-  "event": null
+  "event": null,
+  "reason": "short_summary"
 }`;
 
 function clampCoord(pt) {
@@ -242,7 +242,7 @@ export async function planWithVlm({
     stream: false,
     temperature: 0,
     enable_thinking: false,
-    max_tokens: 280,
+    max_tokens: 450,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },
