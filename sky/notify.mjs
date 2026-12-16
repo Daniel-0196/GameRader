@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { skyGenreMeta } from './catalog.mjs';
+import { decodePng, frameStats } from './pixels.mjs';
 
 const WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}$/;
 const DEFAULT_CONFIG_PATH = join(homedir(), '.config', 'gamerader', 'sky-notify.json');
@@ -656,16 +657,27 @@ export function exportStatusMedia(status, mediaDir) {
     }
   }
   if (shots?.latestLive?.pngBase64) {
-    const lPath = join(mediaDir, 'latest-live-frame.png');
-    writeFileSync(lPath, Buffer.from(shots.latestLive.pngBase64, 'base64'));
-    out.livePng = lPath;
-    const liveNewer = !out.shotAt || Date.parse(shots.latestLive.at || 0) > Date.parse(out.shotAt || 0);
-    if (!out.previewPng || (latestGame && shots.latestLive.game === latestGame && out.shotGame !== latestGame) || (latestGame && shots.latestLive.game === latestGame && liveNewer)) {
-      out.previewPng = lPath;
-      out.shotGame = shots.latestLive.game;
-      out.shotAt = shots.latestLive.at;
-      const gName = GAME_NAMES[shots.latestLive.game] || shots.latestLive.game || 'Game';
-      out.caption = `${gName} 实机画面 (${shots.latestLive.tag || 'live'} · ${cstTime(shots.latestLive.at, false)})`;
+    const lBuf = Buffer.from(shots.latestLive.pngBase64, 'base64');
+    let liveBlank = lBuf.length < 4000;
+    if (!liveBlank) {
+      try {
+        const dec = decodePng(lBuf);
+        liveBlank = frameStats(dec).isBlank;
+        dec.rgb.fill(0);
+      } catch { /* keep as non-blank */ }
+    }
+    if (!liveBlank) {
+      const lPath = join(mediaDir, 'latest-live-frame.png');
+      writeFileSync(lPath, lBuf);
+      out.livePng = lPath;
+      const liveNewer = !out.shotAt || Date.parse(shots.latestLive.at || 0) > Date.parse(out.shotAt || 0);
+      if (!out.previewPng || (latestGame && shots.latestLive.game === latestGame && out.shotGame !== latestGame) || (latestGame && shots.latestLive.game === latestGame && liveNewer)) {
+        out.previewPng = lPath;
+        out.shotGame = shots.latestLive.game;
+        out.shotAt = shots.latestLive.at;
+        const gName = GAME_NAMES[shots.latestLive.game] || shots.latestLive.game || 'Game';
+        out.caption = `${gName} 实机画面 (${shots.latestLive.tag || 'live'} · ${cstTime(shots.latestLive.at, false)})`;
+      }
     }
   }
   const clip = status?.skyClip;

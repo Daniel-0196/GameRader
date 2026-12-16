@@ -17,18 +17,24 @@ function parseArgs(argv) {
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback;
   };
   return {
-    minutes: Math.max(1, Math.min(12, Number(get('--minutes', '8.2')) || 8.2)),
-    maxBursts: Math.max(1, Math.min(8, Number(get('--max-bursts', '5')) || 5)),
+    minutes: Math.max(1, Math.min(12, Number(get('--minutes', '8.5')) || 8.5)),
+    maxBursts: Math.max(1, Math.min(12, Number(get('--max-bursts', '10')) || 10)),
     sshConfig: get('--ssh-config', DEFAULT_SSH_CONFIG),
     skipNotify: argv.includes('--no-notify'),
   };
 }
 
 function runOneBurst(sshConfig) {
-  const raw = execFileSync('ssh', ['-T', '-F', sshConfig, 'gamerader-hk', 'watch'], {
+  const raw = execFileSync('ssh', [
+    '-T',
+    '-F', sshConfig,
+    '-o', 'ServerAliveInterval=30',
+    '-o', 'ServerAliveCountMax=6',
+    'gamerader-hk', 'watch',
+  ], {
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
-    timeout: 135_000,
+    timeout: 145_000,
   });
   return JSON.parse(raw);
 }
@@ -48,17 +54,20 @@ async function main() {
     costMicros: 0,
     elapsedMs: 0,
     lastStopReason: null,
-    stopWhy: 'completed',
+    stopWhy: 'window_complete',
   };
 
   let zeroConfirmedStreak = 0;
   let sshErrStreak = 0;
+  let attempts = 0;
 
-  for (let i = 1; i <= opts.maxBursts; i++) {
-    if (i > 1 && Date.now() >= deadlineMs - 25_000) {
+  // Run continuously back-to-back until the full ~8.5-min focus window completes!
+  while (session.bursts < opts.maxBursts && attempts < opts.maxBursts + 6) {
+    if (session.bursts > 0 && Date.now() >= deadlineMs - 20_000) {
       session.stopWhy = 'window_complete';
       break;
     }
+    attempts++;
     let out;
     try {
       out = runOneBurst(opts.sshConfig);
@@ -66,17 +75,16 @@ async function main() {
     } catch (err) {
       session.lastStopReason = 'ssh_error:' + String(err?.message || '').slice(0, 48);
       sshErrStreak++;
-      if (sshErrStreak >= 2) {
-        session.stopWhy = 'error';
+      if (sshErrStreak >= 3) {
+        session.stopWhy = 'ssh_error';
         break;
       }
-      await new Promise(r => setTimeout(r, 3000));
+      await new Promise(r => setTimeout(r, 4000));
       continue;
     }
 
     if (out?.stage === 'busy') {
-      // HK timer overlapped briefly; wait 8s and retry once
-      await new Promise(r => setTimeout(r, 8000));
+      await new Promise(r => setTimeout(r, 10_000));
       continue;
     }
 
@@ -90,7 +98,7 @@ async function main() {
     if (!session.game) {
       session.game = sky.game;
     } else if (sky.game !== session.game) {
-      // Focus window rotated cleanly to the next game on HK; stop so next 10-min slot owns it
+      // Focus window expired cleanly and rotated on HK; let next 10-min slot own the new game
       session.stopWhy = 'rotated_to_' + sky.game;
       break;
     }
@@ -109,7 +117,6 @@ async function main() {
       zeroConfirmedStreak = 0;
     }
 
-    // Stop early on hard blockers, budget halts, or 3 consecutive zero-progress bursts (so cold-boot loading never cuts short)
     if (
       sky.stopReason?.startsWith('vlm_unavailable') ||
       sky.stopReason?.startsWith('safety_') ||
