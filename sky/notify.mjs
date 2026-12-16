@@ -623,16 +623,16 @@ function fetchHkStatus(sshConfig = DEFAULT_SSH_CONFIG) {
   return { status: JSON.parse(raw), timerInfo };
 }
 
-export function exportStatusMedia(status, mediaDir) {
+export function exportStatusMedia(status, mediaDir, expectedGame = null) {
   if (!mediaDir) return null;
   mkdirSync(mediaDir, { recursive: true });
   const out = { previewPng: null, livePng: null, shotGame: null, shotAt: null, clipMp4: null, clipCoverPng: null, caption: '' };
-  const latestGame = status?.sky?.telemetry?.latestRun?.game || null;
+  const targetGame = expectedGame || status?.sky?.telemetry?.latestRun?.game || null;
   const shots = status?.skyShots;
-  // Choose the shot pair matching latestRun.game if available (prefer latestStep when milestone is from an older game!)
-  const pair = (shots?.latestStep?.inline && (!latestGame || shots.latestStep.game === latestGame))
+  // Strictly match shot game to targetGame so Game A's report can NEVER display Game B's screenshot!
+  const pair = (shots?.latestStep?.inline && (!targetGame || shots.latestStep.game === targetGame))
     ? shots.latestStep
-    : (shots?.inline ? shots : null);
+    : (shots?.inline && (!targetGame || shots.game === targetGame) ? shots : null);
 
   if (pair?.inline && pair.before?.pngBase64 && pair.after?.pngBase64) {
     const bPath = join(mediaDir, 'latest-before.png');
@@ -666,12 +666,12 @@ export function exportStatusMedia(status, mediaDir) {
         dec.rgb.fill(0);
       } catch { /* keep as non-blank */ }
     }
-    if (!liveBlank) {
+    if (!liveBlank && (!targetGame || shots.latestLive.game === targetGame)) {
       const lPath = join(mediaDir, 'latest-live-frame.png');
       writeFileSync(lPath, lBuf);
       out.livePng = lPath;
       const liveNewer = !out.shotAt || Date.parse(shots.latestLive.at || 0) > Date.parse(out.shotAt || 0);
-      if (!out.previewPng || (latestGame && shots.latestLive.game === latestGame && out.shotGame !== latestGame) || (latestGame && shots.latestLive.game === latestGame && liveNewer)) {
+      if (!out.previewPng || (targetGame && shots.latestLive.game === targetGame && out.shotGame !== targetGame) || (targetGame && shots.latestLive.game === targetGame && liveNewer)) {
         out.previewPng = lPath;
         out.shotGame = shots.latestLive.game;
         out.shotAt = shots.latestLive.at;
@@ -681,7 +681,7 @@ export function exportStatusMedia(status, mediaDir) {
     }
   }
   const clip = status?.skyClip;
-  if (clip?.inline && clip.h264Base64) {
+  if (clip?.inline && clip.h264Base64 && (!targetGame || clip.game === targetGame)) {
     const hPath = join(mediaDir, 'latest-clip.h264');
     const mPath = join(mediaDir, 'latest-live.mp4');
     const cPath = join(mediaDir, 'latest-live-cover.png');
@@ -818,7 +818,10 @@ async function main(argv) {
   } else {
     ({ status, timerInfo } = fetchHkStatus(getArg('--ssh-config') || DEFAULT_SSH_CONFIG));
   }
-  const media = exportDir ? exportStatusMedia(status, exportDir) : null;
+  const expectedGame = mode === 'game' || mode === 'auto'
+    ? (sessionStats?.game || status?.sky?.telemetry?.latestRun?.game || null)
+    : null;
+  const media = exportDir ? exportStatusMedia(status, exportDir, expectedGame) : null;
   const prevState = loadNotifyState(statePath);
   const mediaLinks = dryRun ? (prevState?.mediaLinks || null) : syncDriveMedia(status, media, cfg, prevState);
 
