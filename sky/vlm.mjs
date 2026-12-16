@@ -32,9 +32,10 @@ Coordinates:
 - For merge tutorials or merge boards:
   - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers).
   - ICON IDENTITY CHECK: Before choosing action="drag", inspect EVERY visible item in Image 2 carefully! Verify that "from" and "to" are the EXACT SAME object/level (identical shape & color family, even if the target is slightly greyed-out or draped under cloth/cobweb). NEVER drag two different items together (e.g. a yellow stall onto a green drink, or an item onto an empty square!).
-  - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item has bright selection brackets [ ] around it, inspect THAT tile FIRST as "from" and search ALL OTHER tiles (any row, any column!) for its exact twin! Greyed-out / cloth-covered / cobwebbed items MUST be "to", NEVER "from"!
-  - ANY LAYOUT IS VALID: Matching items can be stacked VERTICALLY (same X, different Y), HORIZONTALLY (same Y, different X), or DIAGONALLY (different X AND different Y, even 2-3 rows/cols apart!). NEVER assume a pair must be horizontal or vertical — visually match the actual icons!
-  - When action="drag", provide BOTH "from":[x1,y1] and "to":[x2,y2] (or "from_badge"+"to_badge") with distinct centers (>= 40 full-screen units apart).
+  - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / unsealed item TO the matching target item. Greyed-out, sealed, cloth-draped, cobwebbed, or dusty items CANNOT be picked up — they MUST be "to", NEVER "from" (even if a sealed item currently has a selection frame [ ] around it!).
+  - SINGLE-ITEM SPOTLIGHT RULE: If a spotlight circle highlights ONLY ONE single item/spawner (especially with lightning/sparkle, or text saying "Tap"), there is NO pair inside the spotlight — you MUST use action="tap" at that item's center, NEVER drag a single tile across itself!
+  - ANY LAYOUT IS VALID: Matching items can be stacked VERTICALLY (same X, ~65-85 units apart in Y), HORIZONTALLY (same Y, ~115-140 units apart in X), or DIAGONALLY (different X AND different Y!). NEVER drag two points <80 units apart horizontally on the same tile!
+  - When action="drag", provide BOTH "from":[x1,y1] and "to":[x2,y2] (or "from_badge"+"to_badge") at the EXACT centers of two DISTINCT tiles.
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
@@ -286,7 +287,9 @@ export async function planWithVlm({
   ];
   if (zoomMarks.length) {
     const list = zoomMarks.map(m => `${m.label}=[${m.nx},${m.ny}]`).join(', ');
-    userLines.push(`VERIFIED ITEM BADGES in Image 2: ${list}. In "observation", name the actual item at each badge (e.g. "A=orange cup in green brackets, ..."). Then set "coord_space":"full", "from_badge" (unlocked/green-bracketed item), "to_badge" (its exact twin in ANY row/col!), AND copy their exact [x,y] into "from"/"to"!`);
+    userLines.push(`VERIFIED ITEM BADGES in Image 2: ${list}. In "observation", name the actual item at each badge (e.g. "A=orange cup, ..."). Then set "coord_space":"full", "from_badge" (unlocked/bright item), "to_badge" (its exact twin in ANY row/col!), AND copy their exact [x,y] into "from"/"to"!`);
+  } else if (zoomInfo?.kind === 'spotlight' && (zoomInfo.bboxNorm[2] - zoomInfo.bboxNorm[0]) <= 290 && (zoomInfo.bboxNorm[3] - zoomInfo.bboxNorm[1]) <= 220) {
+    userLines.push('Note: the spotlight circle is small (fits only ONE single button or generator/spawner tile). Check if you should use action="tap" on that single highlighted element!');
   } else if (learnedGrid?.verified && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
     const cw = (learnedGrid.x1 - learnedGrid.x0) / learnedGrid.cols;
     const ch = (learnedGrid.y1 - learnedGrid.y0) / learnedGrid.rows;
