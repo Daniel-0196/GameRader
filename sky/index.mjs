@@ -55,7 +55,7 @@ export function skyShots({ telemetryPath = 'observer/sky-telemetry.json', shotsD
 export function skyClip({ telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {
   if (!lstatSync(telemetryPath, { throwIfNoEntry: false })?.isFile()) return undefined;
   const tel = new SkyTelemetry({ telemetryPath, shotsDir });
-  return tel.exportLatestClip({ maxBytes: 580 * 1024 }) || undefined;
+  return tel.exportLatestClip({ maxBytes: 750 * 1024 }) || undefined;
 }
 
 /**

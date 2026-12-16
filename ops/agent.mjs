@@ -420,7 +420,7 @@ async function watchFour(env) {
       try {
         const cached=cleanInventory(JSON.parse(read(inventoryFile,4096)));
         const age=Date.now()-Date.parse(cached.at);
-        if (age>=0 && age<30*60_000) device=cached;
+        if (age>=0 && age<24*60*60_000) device=cached;
       } catch { device=null; }
     }
     if (!device) device=await refreshInventory(phone,active);

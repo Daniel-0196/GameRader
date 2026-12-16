@@ -205,7 +205,7 @@ export async function runSkyTurn({
       ring.push(firstFrame, g0);
       // Record real hardware-encoded H.264 gameplay clip concurrently (0% HK server CPU!)
       if (recordClip && typeof phone.startClip === 'function' && left() > 25_000) {
-        clipHandle = phone.startClip(game, { seconds: 18, bitRate: 180000, size: '368x640', maxBytes: 560 * 1024 });
+        clipHandle = phone.startClip(game, { seconds: 16, bitRate: 180000, size: '272x480', maxBytes: 720 * 1024 });
       }
     }
 
