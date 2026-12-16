@@ -123,6 +123,7 @@ export function loadWebhookConfig({ env = process.env, configPath = DEFAULT_CONF
       driveFolderUrl: env.SKY_DRIVE_FOLDER_URL?.trim() || '',
       highlightsUrl: env.SKY_HIGHLIGHTS_URL?.trim() || '',
       mediaDir: env.SKY_MEDIA_DIR?.trim() || '',
+      chatId: env.SKY_FEISHU_CHAT_ID?.trim() || '',
     };
   }
   const st = lstatSync(configPath, { throwIfNoEntry: false });
@@ -135,6 +136,7 @@ export function loadWebhookConfig({ env = process.env, configPath = DEFAULT_CONF
     driveFolderUrl: String(parsed?.driveFolderUrl || '').trim(),
     highlightsUrl: String(parsed?.highlightsUrl || '').trim(),
     mediaDir: String(parsed?.mediaDir || '').trim(),
+    chatId: String(parsed?.chatId || '').trim(),
   };
 }
 
@@ -327,9 +329,9 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
       { name: 'game', display_name: '游戏', data_type: 'text', width: 'auto' },
       { name: 'genre', display_name: '品类', data_type: 'options', width: 'auto' },
       { name: 'status', display_name: '状态', data_type: 'options', width: 'auto' },
-      { name: 'core', display_name: '核心玩法', data_type: 'text', width: 'auto' },
-      { name: 'meta', display_name: 'Meta/引导', data_type: 'text', width: 'auto' },
-      { name: 'progress', display_name: '进度 / 棋盘 / 活动', data_type: 'text', width: 'auto' },
+      { name: 'core', display_name: '核心', data_type: 'text', width: 'auto' },
+      { name: 'meta', display_name: 'Meta', data_type: 'text', width: 'auto' },
+      { name: 'progress', display_name: '进度/棋盘', data_type: 'text', width: 'auto' },
       { name: 'active', display_name: '活跃', data_type: 'text', width: 'auto' },
     ],
     rows: gameRows,
@@ -494,7 +496,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
   }
   elements.push({
     tag: 'markdown',
-    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏，每 30 分钟推送看板与云盘录屏</font>`,
+    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次汇总推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏并附带图小报，每完成 1 整轮（6 款）推送本总看板</font>`,
   });
 
   return {
@@ -502,13 +504,67 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
     config: { wide_screen_mode: true },
     header: {
       template,
-      title: { tag: 'plain_text', content: `📊 GameRader 自主游玩看板 · ${nowCst}` },
+      title: { tag: 'plain_text', content: `📊 GameRader 整轮汇总看板 · ${nowCst}` },
       subtitle: { tag: 'plain_text', content: subtitleParts.join(' · ') },
     },
     body: {
       elements,
     },
   };
+}
+
+/**
+ * Format a concise single-game mini report (Markdown for Feishu post with inline real screenshot!)
+ * sent right after each 10-minute focused play turn.
+ */
+export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, roundProgress = '', now = new Date() } = {}) {
+  const sky = status?.sky;
+  if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
+  const tel = sky.telemetry || {};
+  const run = tel.latestRun || {};
+  const gameId = run.game || Object.keys(sky.games || {})[0] || 'tasty';
+  const g = sky.games?.[gameId] || {};
+  const gm = skyGenreMeta(gameId);
+  const name = GAME_NAMES[gameId] || gameId;
+  const budget = sky.budget || null;
+  const nowCst = cstTime(run.at || now.toISOString(), true);
+  const coreCnt = g.coreConfirmed ?? (gm.id === 'merge2' ? (g.mergesConfirmed || 0) : 0);
+  const metaCnt = g.metaConfirmed ?? Math.max(0, (g.actionsConfirmed || 0) - coreCnt);
+  const turnCost = fmtRmb(run.costMicros || 0, true);
+  const sec = run.elapsedMs ? `${(run.elapsedMs / 1000).toFixed(0)}s` : '—';
+
+  const progParts = [];
+  if (g.progress?.level) progParts.push(cleanText(g.progress.level, 18));
+  if (g.progress?.metaGoal) progParts.push(cleanText(g.progress.metaGoal, 28));
+  if (g.progress?.resources) progParts.push(cleanText(g.progress.resources, 28));
+  if (g.grid?.verified) progParts.push(`已学 ${g.grid.cols}×${g.grid.rows} 棋盘`);
+
+  const lines = [
+    `### 🎮 ${name} [${gm.label}] 单局推进小报 · ${nowCst}`,
+    `- **本局实机**：推进 **${run.actionsConfirmed ?? 0} / ${run.actionsSent ?? 0}** 步（耗时 ${sec} · VLM ${run.vlmCalls ?? 0} 次 · 花费 ${turnCost} · 结束：\`${run.stopReason || 'done'}\`）`,
+    `- **累计进度**：${gm.coreLabel} **${coreCnt}** · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${progParts.length ? ` · ${progParts.join(' / ')}` : ''}`,
+  ];
+  if (budget) {
+    lines.push(`- **额度余额**：剩余 **${fmtRmb(budget.availableRmb)}** / ${fmtRmb(budget.limitRmb)}（已用 ${fmtRmb(budget.spentRmb)}）${roundProgress ? `　·　**本轮进度**：${roundProgress}` : ''}`);
+  }
+  const gameSteps = (tel.recentSteps || []).filter(s => s.game === gameId).slice(-3).reverse();
+  if (gameSteps.length) {
+    const stepStr = gameSteps.map(s => {
+      const icon = s.verify?.verified ? '✅' : s.action === 'wait' ? '⏳' : '↩️';
+      const tier = s.tier === 'tier1' ? 'T1-0元' : s.tier === 'tier0' ? 'T0-0元' : 'VLM';
+      return `${icon} [${tier}] ${s.action} · ${cleanText(s.reason || s.verify?.stage || '', 34)}`;
+    }).join('\n  ');
+    lines.push(`- **关键动作**：\n  ${stepStr}`);
+  }
+  if (imgKey && /^img_[A-Za-z0-9_-]{8,128}$/.test(imgKey)) {
+    lines.push('', `![${name} 实机画面](${imgKey})`, '');
+  }
+  const linkParts = [];
+  if (mediaLinks?.clipUrl) linkParts.push(`[🎬 播放本局真机录屏](${mediaLinks.clipUrl})`);
+  if (mediaLinks?.previewUrl) linkParts.push(`[📷 高清原图](${mediaLinks.previewUrl})`);
+  if (mediaLinks?.folderUrl) linkParts.push(`[📂 全部录屏云盘](${mediaLinks.folderUrl})`);
+  if (linkParts.length) lines.push(linkParts.join('　｜　'));
+  return lines.join('\n');
 }
 
 export async function sendSkyCard(card, { webhook, secret = '', fetchImpl = globalThis.fetch } = {}) {
@@ -561,16 +617,24 @@ function fetchHkStatus(sshConfig = DEFAULT_SSH_CONFIG) {
 export function exportStatusMedia(status, mediaDir) {
   if (!mediaDir) return null;
   mkdirSync(mediaDir, { recursive: true });
-  const out = { previewPng: null, livePng: null, clipMp4: null, clipCoverPng: null, caption: '' };
+  const out = { previewPng: null, livePng: null, shotGame: null, shotAt: null, clipMp4: null, clipCoverPng: null, caption: '' };
+  const latestGame = status?.sky?.telemetry?.latestRun?.game || null;
   const shots = status?.skyShots;
-  if (shots?.inline && shots.before?.pngBase64 && shots.after?.pngBase64) {
+  // Choose the shot pair matching latestRun.game if available (prefer latestStep when milestone is from an older game!)
+  const pair = (shots?.latestStep?.inline && (!latestGame || shots.latestStep.game === latestGame))
+    ? shots.latestStep
+    : (shots?.inline ? shots : null);
+
+  if (pair?.inline && pair.before?.pngBase64 && pair.after?.pngBase64) {
     const bPath = join(mediaDir, 'latest-before.png');
     const aPath = join(mediaDir, 'latest-after.png');
     const pPath = join(mediaDir, 'latest-preview.png');
-    writeFileSync(bPath, Buffer.from(shots.before.pngBase64, 'base64'));
-    writeFileSync(aPath, Buffer.from(shots.after.pngBase64, 'base64'));
-    const gName = GAME_NAMES[shots.game] || shots.game || 'Game';
-    out.caption = `${gName} 实机对比 (${shots.action || 'step'} · ${cstTime(shots.at, false)})`;
+    writeFileSync(bPath, Buffer.from(pair.before.pngBase64, 'base64'));
+    writeFileSync(aPath, Buffer.from(pair.after.pngBase64, 'base64'));
+    const gName = GAME_NAMES[pair.game] || pair.game || 'Game';
+    out.shotGame = pair.game;
+    out.shotAt = pair.at;
+    out.caption = `${gName} 实机对比 (${pair.action || 'step'} · ${cstTime(pair.at, false)})`;
     try {
       execFileSync('ffmpeg', [
         '-y', '-loglevel', 'error',
@@ -587,7 +651,14 @@ export function exportStatusMedia(status, mediaDir) {
     const lPath = join(mediaDir, 'latest-live-frame.png');
     writeFileSync(lPath, Buffer.from(shots.latestLive.pngBase64, 'base64'));
     out.livePng = lPath;
-    if (!out.previewPng) out.previewPng = lPath;
+    const liveNewer = !out.shotAt || Date.parse(shots.latestLive.at || 0) > Date.parse(out.shotAt || 0);
+    if (!out.previewPng || (latestGame && shots.latestLive.game === latestGame && out.shotGame !== latestGame) || (latestGame && shots.latestLive.game === latestGame && liveNewer)) {
+      out.previewPng = lPath;
+      out.shotGame = shots.latestLive.game;
+      out.shotAt = shots.latestLive.at;
+      const gName = GAME_NAMES[shots.latestLive.game] || shots.latestLive.game || 'Game';
+      out.caption = `${gName} 实机画面 (${shots.latestLive.tag || 'live'} · ${cstTime(shots.latestLive.at, false)})`;
+    }
   }
   const clip = status?.skyClip;
   if (clip?.inline && clip.h264Base64) {
@@ -603,6 +674,37 @@ export function exportStatusMedia(status, mediaDir) {
     } catch { /* optional ffmpeg remux */ }
   }
   return out;
+}
+
+function uploadFeishuImImage(absFile) {
+  if (!absFile) return '';
+  const cwd = dirname(absFile);
+  const rel = './' + absFile.slice(cwd.length + 1);
+  try {
+    const raw = execFileSync('platform-cli', [
+      'lark', 'im', 'images', 'create',
+      '--as', 'user',
+      '--data', '{"image_type":"message"}',
+      '--file', rel,
+    ], { cwd, encoding: 'utf8', timeout: 25_000 });
+    const parsed = JSON.parse(raw);
+    return parsed?.ok ? (parsed.data?.image_key || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function sendFeishuImMarkdown(chatId, markdown) {
+  if (!chatId || !markdown) throw new Error('SKY_CHAT_ID_MISSING');
+  const raw = execFileSync('platform-cli', [
+    'lark', 'im', '+messages-send',
+    '--as', 'user',
+    '--chat-id', chatId,
+    '--markdown', markdown,
+  ], { encoding: 'utf8', timeout: 25_000 });
+  const parsed = JSON.parse(raw);
+  if (!parsed?.ok) throw new Error('SKY_IM_SEND_FAILED');
+  return parsed.data;
 }
 
 function uploadFileToFeishuDrive(absFile, folderToken, uploadName) {
@@ -642,8 +744,8 @@ function syncDriveMedia(status, media, cfg, prevState) {
   };
   if (!cfg.driveFolderToken || !media) return links;
 
-  const shotAt = status?.skyShots?.at || '';
-  const shotGame = status?.skyShots?.game || 'game';
+  const shotAt = media.shotAt || status?.skyShots?.at || '';
+  const shotGame = media.shotGame || status?.skyShots?.game || 'game';
   if (media.previewPng && shotAt && shotAt !== links.previewAt) {
     const stamp = cstTime(shotAt, true).replace(/[:\s]/g, '-');
     const up = uploadFileToFeishuDrive(media.previewPng, cfg.driveFolderToken, `${shotGame}-${stamp}-preview.png`);
@@ -677,7 +779,8 @@ async function main(argv) {
   };
   const configPath = getArg('--webhook-file') || DEFAULT_CONFIG_PATH;
   const statePath = getArg('--state-file') || DEFAULT_STATE_PATH;
-  const imgKey = getArg('--img-key') || '';
+  const mode = getArg('--mode') || 'summary'; // 'game' | 'summary' | 'auto'
+  const imgKeyArg = getArg('--img-key') || '';
   const dryRun = args.has('--dry-run');
   const fromStdin = args.has('--status-stdin');
 
@@ -693,22 +796,57 @@ async function main(argv) {
   const media = exportDir ? exportStatusMedia(status, exportDir) : null;
   const prevState = loadNotifyState(statePath);
   const mediaLinks = dryRun ? (prevState?.mediaLinks || null) : syncDriveMedia(status, media, cfg, prevState);
-  const card = formatSkyCard(status, { prevState, timerInfo, imgKey, imgCaption: media?.caption || '', mediaLinks });
+
+  // Track 1-round completion across all 6 primary games
+  const latestGame = status?.sky?.telemetry?.latestRun?.game || null;
+  const prevRoundGames = Array.isArray(prevState?.roundGames) ? prevState.roundGames : [];
+  const nextRoundGames = [...prevRoundGames];
+  if (latestGame && PRIMARY_ROSTER.includes(latestGame) && !nextRoundGames.includes(latestGame)) {
+    nextRoundGames.push(latestGame);
+  }
+  const roundCompleted = nextRoundGames.length >= PRIMARY_ROSTER.length;
+  const roundProgress = `${nextRoundGames.length}/${PRIMARY_ROSTER.length} 款`;
+
+  const shouldSendGame = mode === 'game' || mode === 'auto';
+  const shouldSendSummary = mode === 'summary' || (mode === 'auto' && roundCompleted);
 
   if (dryRun) {
-    console.log(JSON.stringify({ card, media, mediaLinks }, null, 2));
+    const out = { mode, roundProgress, roundCompleted, media, mediaLinks };
+    if (shouldSendGame) out.miniReport = formatGameMiniReport(status, { imgKey: imgKeyArg || 'img_dry_run', mediaLinks, roundProgress });
+    if (shouldSendSummary) out.card = formatSkyCard(status, { prevState, timerInfo, imgKey: imgKeyArg, imgCaption: media?.caption || '', mediaLinks });
+    console.log(JSON.stringify(out, null, 2));
     return;
   }
-  const result = await sendSkyCard(card, { webhook: cfg.webhook, secret: cfg.secret });
-  const nextSnapshot = { ...extractSnapshot(status), mediaLinks };
+
+  let gameSent = null;
+  let summarySent = null;
+  if (shouldSendGame && cfg.chatId) {
+    const imImgKey = imgKeyArg || (media?.previewPng ? uploadFeishuImImage(media.previewPng) : '');
+    const md = formatGameMiniReport(status, { imgKey: imImgKey, mediaLinks, roundProgress });
+    gameSent = sendFeishuImMarkdown(cfg.chatId, md);
+  }
+  if (shouldSendSummary) {
+    const card = formatSkyCard(status, { prevState, timerInfo, imgKey: imgKeyArg, imgCaption: media?.caption || '', mediaLinks });
+    summarySent = await sendSkyCard(card, { webhook: cfg.webhook, secret: cfg.secret });
+  }
+
+  const nextSnapshot = {
+    ...extractSnapshot(status),
+    mediaLinks,
+    roundGames: shouldSendSummary ? [] : nextRoundGames,
+    roundsCompleted: (prevState?.roundsCompleted || 0) + (shouldSendSummary && mode === 'auto' ? 1 : 0),
+  };
   saveNotifyState(nextSnapshot, statePath);
   console.log(JSON.stringify({
-    sent: true,
-    code: result.code,
+    mode,
+    gameSent: Boolean(gameSent),
+    gameMessageId: gameSent?.message_id || null,
+    summarySent: Boolean(summarySent),
+    summaryCode: summarySent?.code ?? null,
+    roundProgress: shouldSendSummary ? '6/6 (整轮已汇总，开启新一轮)' : roundProgress,
     turns: nextSnapshot.turns,
     coreConfirmed: nextSnapshot.coreConfirmed,
     metaConfirmed: nextSnapshot.metaConfirmed,
-    mergesConfirmed: nextSnapshot.mergesConfirmed,
     actionsConfirmed: nextSnapshot.actionsConfirmed,
     budgetSpentRmb: nextSnapshot.budgetSpentRmb,
     mediaLinks,

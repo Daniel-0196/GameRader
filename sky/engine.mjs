@@ -680,6 +680,10 @@ export async function runSkyTurn({
   } catch (err) {
     stopReason = 'error:' + (err?.code || err?.message || 'unknown').slice(0, 48);
   } finally {
+    // Guarantee every turn (even wait/hold/cap) leaves at least one live screenshot of this game!
+    if (game && ring.newest() && !stepResults.some(s => s.shots?.after)) {
+      try { telemetry.saveShot(ring.newest(), { game: game.id, tag: 'live-end', step: stepResults.length }); } catch { /* best effort */ }
+    }
     ring.clear();
     if (clipHandle) {
       try {

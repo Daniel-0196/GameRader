@@ -30,7 +30,7 @@ import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
 import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
 import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
 import { evaluateMatch3Matrix, findLocalMatch3Swap } from '../sky/match3.mjs';
-import { formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
+import { formatGameMiniReport, formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
 import { skyReview } from '../play.mjs';
 
 function makeSolidFrame(w, h, r, g, b) {
@@ -741,6 +741,22 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
     assert.match(md, /"tag":"img","img_key":"img_v3_0123456789abcdef"/);
     assert.doesNotMatch(JSON.stringify(rmRow), /合成/);
     assert.doesNotMatch(JSON.stringify(mgRow), /合成/);
+
+    const mini = formatGameMiniReport({
+      sky: {
+        engine: 'sky-engine/v1',
+        budget: { limitRmb: 30, spentRmb: 1.34, availableRmb: 28.66 },
+        games: s,
+        telemetry: {
+          latestRun: { game: 'royalmatch', at: '2026-12-16T06:00:00Z', elapsedMs: 42000, actionsSent: 3, actionsConfirmed: 2, vlmCalls: 2, costMicros: 20000, stopReason: 'completed' },
+          recentSteps: [{ game: 'royalmatch', tier: 'tier1', action: 'drag', verify: { verified: true }, reason: 'tier1_match3_rocket_4' }],
+        },
+      },
+    }, { imgKey: 'img_v3_0123456789abcdef', mediaLinks: { clipUrl: 'https://kbcineyoxn.feishu.cn/file/abc' }, roundProgress: '4/6 款' });
+    assert.match(mini, /Royal Match \[三消\] 单局推进小报/);
+    assert.match(mini, /!\[Royal Match 实机画面\]\(img_v3_0123456789abcdef\)/);
+    assert.match(mini, /消除 \*\*1\*\*/);
+    assert.match(mini, /4\/6 款/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
