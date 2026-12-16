@@ -116,7 +116,14 @@ export function saveNotifyState(snapshot, statePath = DEFAULT_STATE_PATH) {
 
 export function loadWebhookConfig({ env = process.env, configPath = DEFAULT_CONFIG_PATH } = {}) {
   if (env.SKY_FEISHU_WEBHOOK) {
-    return { webhook: env.SKY_FEISHU_WEBHOOK.trim(), secret: env.SKY_FEISHU_SECRET?.trim() || '' };
+    return {
+      webhook: env.SKY_FEISHU_WEBHOOK.trim(),
+      secret: env.SKY_FEISHU_SECRET?.trim() || '',
+      driveFolderToken: env.SKY_DRIVE_FOLDER_TOKEN?.trim() || '',
+      driveFolderUrl: env.SKY_DRIVE_FOLDER_URL?.trim() || '',
+      highlightsUrl: env.SKY_HIGHLIGHTS_URL?.trim() || '',
+      mediaDir: env.SKY_MEDIA_DIR?.trim() || '',
+    };
   }
   const st = lstatSync(configPath, { throwIfNoEntry: false });
   if (!st?.isFile() || st.size > 8192) throw new Error('SKY_NOTIFY_CONFIG_MISSING');
@@ -124,6 +131,10 @@ export function loadWebhookConfig({ env = process.env, configPath = DEFAULT_CONF
   return {
     webhook: String(parsed?.webhook || '').trim(),
     secret: String(parsed?.secret || '').trim(),
+    driveFolderToken: String(parsed?.driveFolderToken || '').trim(),
+    driveFolderUrl: String(parsed?.driveFolderUrl || '').trim(),
+    highlightsUrl: String(parsed?.highlightsUrl || '').trim(),
+    mediaDir: String(parsed?.mediaDir || '').trim(),
   };
 }
 
@@ -164,7 +175,7 @@ export function extractSnapshot(status) {
  * Format a Feishu Card JSON 2.0 executive dashboard with KPI columns, VChart stacked bar chart,
  * and native structured tables for all 6 games, Meta-play progress, budget, and recent actions.
  */
-export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey = '', imgCaption = '', now = new Date() } = {}) {
+export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey = '', imgCaption = '', mediaLinks = null, now = new Date() } = {}) {
   const sky = status?.sky;
   if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
   const tel = sky.telemetry || {};
@@ -405,6 +416,50 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
       alt: { tag: 'plain_text', content: cleanText(imgCaption || '最新云手机实机画面', 64) },
     });
   }
+  // Clickable Feishu Cloud Drive links for real screenshots & MP4 recordings (opens natively in Feishu!)
+  if (mediaLinks && (mediaLinks.previewUrl || mediaLinks.clipUrl || mediaLinks.highlightsUrl || mediaLinks.folderUrl)) {
+    const btnCols = [];
+    const addBtn = (label, url, type = 'default') => {
+      if (!url || !/^https:\/\/[a-z0-9.-]*feishu\.cn\//i.test(url)) return;
+      btnCols.push({
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'button',
+          text: { tag: 'plain_text', content: label },
+          type,
+          size: 'small',
+          width: 'fill',
+          behaviors: [{ type: 'open_url', default_url: url }],
+        }],
+      });
+    };
+    addBtn('📷 最新实机截图', mediaLinks.previewUrl, 'primary_filled');
+    addBtn('🎬 最新真机录屏', mediaLinks.clipUrl, 'primary_filled');
+    addBtn('🏆 精选合集录屏', mediaLinks.highlightsUrl, 'default');
+    addBtn('📂 全部录屏云盘', mediaLinks.folderUrl, 'default');
+
+    const extraLinks = [];
+    if (mediaLinks.flambeImgUrl) extraLinks.push(`[🖼️ Flambé 首秀对比图](${mediaLinks.flambeImgUrl})`);
+    if (mediaLinks.flambeClipUrl) extraLinks.push(`[🎞️ Flambé 实机](${mediaLinks.flambeClipUrl})`);
+    if (mediaLinks.tastyClipUrl) extraLinks.push(`[🎞️ Tasty 实机](${mediaLinks.tastyClipUrl})`);
+    if (mediaLinks.foodstarsClipUrl) extraLinks.push(`[🎞️ Foodstars 实机](${mediaLinks.foodstarsClipUrl})`);
+
+    const captionNote = mediaLinks.caption ? `（${cleanText(mediaLinks.caption, 42)}）` : '';
+    elements.push({
+      tag: 'markdown',
+      content: `**🎬 实机截图与录屏直达**${captionNote}` + (extraLinks.length ? `\n${extraLinks.join('　·　')}` : ''),
+    });
+    if (btnCols.length) {
+      elements.push({
+        tag: 'column_set',
+        flex_mode: 'none',
+        horizontal_spacing: 'small',
+        columns: btnCols,
+      });
+    }
+  }
   elements.push(
     { tag: 'markdown', content: '**🎮 各游戏最新进度（按品类与 Meta 维度）**' },
     gameTable,
@@ -550,6 +605,70 @@ export function exportStatusMedia(status, mediaDir) {
   return out;
 }
 
+function uploadFileToFeishuDrive(absFile, folderToken, uploadName) {
+  if (!absFile || !folderToken) return null;
+  const cwd = dirname(absFile);
+  const rel = './' + absFile.slice(cwd.length + 1);
+  try {
+    const raw = execFileSync('platform-cli', [
+      'lark', 'drive', '+upload',
+      '--as', 'user',
+      '--folder-token', folderToken,
+      '--name', uploadName,
+      '--file', rel,
+    ], { cwd, encoding: 'utf8', timeout: 30_000 });
+    const parsed = JSON.parse(raw);
+    if (parsed?.ok && parsed.data?.url) {
+      return { url: parsed.data.url, token: parsed.data.file_token || null };
+    }
+  } catch { /* best-effort upload */ }
+  return null;
+}
+
+function syncDriveMedia(status, media, cfg, prevState) {
+  const prevLinks = prevState?.mediaLinks || {};
+  const links = {
+    folderUrl: cfg.driveFolderUrl || prevLinks.folderUrl || '',
+    highlightsUrl: cfg.highlightsUrl || prevLinks.highlightsUrl || '',
+    previewUrl: prevLinks.previewUrl || '',
+    previewAt: prevLinks.previewAt || '',
+    clipUrl: prevLinks.clipUrl || '',
+    clipAt: prevLinks.clipAt || '',
+    flambeImgUrl: prevLinks.flambeImgUrl || '',
+    flambeClipUrl: prevLinks.flambeClipUrl || '',
+    tastyClipUrl: prevLinks.tastyClipUrl || '',
+    foodstarsClipUrl: prevLinks.foodstarsClipUrl || '',
+    caption: media?.caption || prevLinks.caption || '',
+  };
+  if (!cfg.driveFolderToken || !media) return links;
+
+  const shotAt = status?.skyShots?.at || '';
+  const shotGame = status?.skyShots?.game || 'game';
+  if (media.previewPng && shotAt && shotAt !== links.previewAt) {
+    const stamp = cstTime(shotAt, true).replace(/[:\s]/g, '-');
+    const up = uploadFileToFeishuDrive(media.previewPng, cfg.driveFolderToken, `${shotGame}-${stamp}-preview.png`);
+    if (up?.url) {
+      links.previewUrl = up.url;
+      links.previewAt = shotAt;
+    }
+  }
+
+  const clipAt = status?.skyClip?.at || '';
+  const clipGame = status?.skyClip?.game || 'game';
+  if (media.clipMp4 && clipAt && clipAt !== links.clipAt) {
+    const stamp = cstTime(clipAt, true).replace(/[:\s]/g, '-');
+    const up = uploadFileToFeishuDrive(media.clipMp4, cfg.driveFolderToken, `${clipGame}-${stamp}-live.mp4`);
+    if (up?.url) {
+      links.clipUrl = up.url;
+      links.clipAt = clipAt;
+      if (clipGame === 'flambe') links.flambeClipUrl = up.url;
+      else if (clipGame === 'tasty') links.tastyClipUrl = up.url;
+      else if (clipGame === 'foodstars') links.foodstarsClipUrl = up.url;
+    }
+  }
+  return links;
+}
+
 async function main(argv) {
   const args = new Set(argv);
   const getArg = flag => {
@@ -558,10 +677,12 @@ async function main(argv) {
   };
   const configPath = getArg('--webhook-file') || DEFAULT_CONFIG_PATH;
   const statePath = getArg('--state-file') || DEFAULT_STATE_PATH;
-  const exportDir = getArg('--export-media') || null;
   const imgKey = getArg('--img-key') || '';
   const dryRun = args.has('--dry-run');
   const fromStdin = args.has('--status-stdin');
+
+  const cfg = dryRun ? (() => { try { return loadWebhookConfig({ configPath }); } catch { return {}; } })() : loadWebhookConfig({ configPath });
+  const exportDir = getArg('--export-media') || cfg.mediaDir || null;
 
   let status, timerInfo = '';
   if (fromStdin) {
@@ -571,15 +692,15 @@ async function main(argv) {
   }
   const media = exportDir ? exportStatusMedia(status, exportDir) : null;
   const prevState = loadNotifyState(statePath);
-  const card = formatSkyCard(status, { prevState, timerInfo, imgKey, imgCaption: media?.caption || '' });
+  const mediaLinks = dryRun ? (prevState?.mediaLinks || null) : syncDriveMedia(status, media, cfg, prevState);
+  const card = formatSkyCard(status, { prevState, timerInfo, imgKey, imgCaption: media?.caption || '', mediaLinks });
 
   if (dryRun) {
-    console.log(JSON.stringify({ card, media }, null, 2));
+    console.log(JSON.stringify({ card, media, mediaLinks }, null, 2));
     return;
   }
-  const { webhook, secret } = loadWebhookConfig({ configPath });
-  const result = await sendSkyCard(card, { webhook, secret });
-  const nextSnapshot = extractSnapshot(status);
+  const result = await sendSkyCard(card, { webhook: cfg.webhook, secret: cfg.secret });
+  const nextSnapshot = { ...extractSnapshot(status), mediaLinks };
   saveNotifyState(nextSnapshot, statePath);
   console.log(JSON.stringify({
     sent: true,
@@ -590,7 +711,7 @@ async function main(argv) {
     mergesConfirmed: nextSnapshot.mergesConfirmed,
     actionsConfirmed: nextSnapshot.actionsConfirmed,
     budgetSpentRmb: nextSnapshot.budgetSpentRmb,
-    media,
+    mediaLinks,
   }));
 }
 
