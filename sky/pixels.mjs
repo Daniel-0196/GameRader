@@ -1,0 +1,536 @@
+// Pure-Node zero-dependency image & lightweight CV engine for SkyEngine.
+// Supports arbitrary resolutions (portrait/landscape), raw Android screencap & PNG.
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
+
+const PNG_SIG = Buffer.from('89504e470d0a1a0a', 'hex');
+
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/**
+ * Parse raw `adb exec-out screencap` output into { width, height, rgb }.
+ * Handles both Android <=8 (12-byte header) and Android >=9 (16-byte header).
+ * Always converts to packed RGB (3 bytes/px) to cut RAM by 25% vs RGBA.
+ */
+export function parseRawScreencap(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16) throw new Error('RAW_TOO_SMALL');
+  const width = buf.readUInt32LE(0);
+  const height = buf.readUInt32LE(4);
+  const format = buf.readUInt32LE(8);
+  // PIXEL_FORMAT_RGBA_8888 = 1, PIXEL_FORMAT_RGBX_8888 = 2, PIXEL_FORMAT_RGB_888 = 3
+  if (width < 64 || height < 64 || width > 4096 || height > 4096 || width * height > 8_000_000) {
+    throw new Error('RAW_BAD_DIMS');
+  }
+  const bpp = format === 3 ? 3 : format === 1 || format === 2 ? 4 : 0;
+  if (!bpp) throw new Error('RAW_UNSUPPORTED_FORMAT_' + format);
+  const payload = width * height * bpp;
+  const headerLen = buf.length - payload;
+  if (headerLen !== 12 && headerLen !== 16) throw new Error('RAW_BAD_LENGTH');
+  const rgb = Buffer.allocUnsafe(width * height * 3);
+  if (bpp === 3) {
+    buf.copy(rgb, 0, headerLen, headerLen + payload);
+  } else {
+    for (let src = headerLen, dst = 0, end = headerLen + payload; src < end; src += 4, dst += 3) {
+      rgb[dst] = buf[src];
+      rgb[dst + 1] = buf[src + 1];
+      rgb[dst + 2] = buf[src + 2];
+    }
+  }
+  return { width, height, rgb };
+}
+
+/**
+ * Decode any standard 8-bit RGB/RGBA PNG into { width, height, rgb }.
+ */
+export function decodePng(png) {
+  if (!Buffer.isBuffer(png) || png.length < 33 || !png.subarray(0, 8).equals(PNG_SIG)) {
+    throw new Error('PNG_BAD_SIG');
+  }
+  let width = 0, height = 0, colorType = 0;
+  const idat = [];
+  let sawEnd = false;
+  for (let at = 8, n = 0; at + 12 <= png.length && n++ < 4096;) {
+    const len = png.readUInt32BE(at);
+    const end = at + 8 + len;
+    if (end + 4 > png.length) throw new Error('PNG_TRUNCATED');
+    if (crc32(png.subarray(at + 4, end)) !== png.readUInt32BE(end)) throw new Error('PNG_BAD_CRC');
+    const type = png.toString('latin1', at + 4, at + 8);
+    if (at === 8) {
+      if (type !== 'IHDR' || len !== 13) throw new Error('PNG_BAD_IHDR');
+      width = png.readUInt32BE(16);
+      height = png.readUInt32BE(20);
+      const bitDepth = png[24];
+      colorType = png[25];
+      if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || png[26] !== 0 || png[27] !== 0 || png[28] !== 0) {
+        throw new Error('PNG_UNSUPPORTED_FMT');
+      }
+      if (width < 1 || height < 1 || width > 4096 || height > 4096 || width * height > 8_000_000) {
+        throw new Error('PNG_BAD_DIMS');
+      }
+    } else if (type === 'IDAT') {
+      if (len > 0) idat.push(png.subarray(at + 8, end));
+    } else if (type === 'IEND') {
+      if (len !== 0 || end + 4 !== png.length) throw new Error('PNG_BAD_IEND');
+      sawEnd = true;
+      break;
+    }
+    at = end + 4;
+  }
+  if (!sawEnd || !idat.length) throw new Error('PNG_INCOMPLETE');
+  const ch = colorType === 6 ? 4 : 3;
+  const stride = 1 + width * ch;
+  const raw = inflateSync(Buffer.concat(idat), { maxOutputLength: stride * height });
+  if (raw.length !== stride * height) throw new Error('PNG_RAW_SIZE');
+  for (let i = 0; i < raw.length; i += stride) {
+    const f = raw[i];
+    if (f > 4) throw new Error('PNG_BAD_FILTER');
+    for (let j = i + 1; j < i + stride; j++) {
+      const a = j > i + ch ? raw[j - ch] : 0;
+      const b = i ? raw[j - stride] : 0;
+      const c = i && j > i + ch ? raw[j - ch - stride] : 0;
+      const delta = f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0;
+      raw[j] = (raw[j] + delta) & 255;
+    }
+  }
+  const rgb = Buffer.allocUnsafe(width * height * 3);
+  try {
+    let dst = 0;
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * stride + 1;
+      if (ch === 3) {
+        raw.copy(rgb, dst, rowStart, rowStart + width * 3);
+        dst += width * 3;
+      } else {
+        for (let x = 0, src = rowStart; x < width; x++, src += 4, dst += 3) {
+          rgb[dst] = raw[src];
+          rgb[dst + 1] = raw[src + 1];
+          rgb[dst + 2] = raw[src + 2];
+        }
+      }
+    }
+  } finally {
+    raw.fill(0);
+  }
+  return { width, height, rgb };
+}
+
+/**
+ * Downscale RGB frame by integer factor (fast box filter) or arbitrary target size (bilinear-ish box).
+ */
+export function downscaleRgb(frame, targetW, targetH) {
+  const { width, height, rgb } = frame;
+  if (targetW === width && targetH === height) {
+    return { width, height, rgb: Buffer.from(rgb) };
+  }
+  const out = Buffer.allocUnsafe(targetW * targetH * 3);
+  // Fast exact 2x box filter path (720x1280 -> 360x640)
+  if (targetW * 2 === width && targetH * 2 === height) {
+    const rowBytes = width * 3;
+    let dst = 0;
+    for (let y = 0; y < height; y += 2) {
+      const r0 = y * rowBytes;
+      const r1 = r0 + rowBytes;
+      for (let x = 0; x < rowBytes; x += 6) {
+        const i00 = r0 + x, i01 = i00 + 3, i10 = r1 + x, i11 = i10 + 3;
+        out[dst++] = (rgb[i00] + rgb[i01] + rgb[i10] + rgb[i11] + 2) >> 2;
+        out[dst++] = (rgb[i00 + 1] + rgb[i01 + 1] + rgb[i10 + 1] + rgb[i11 + 1] + 2) >> 2;
+        out[dst++] = (rgb[i00 + 2] + rgb[i01 + 2] + rgb[i10 + 2] + rgb[i11 + 2] + 2) >> 2;
+      }
+    }
+    return { width: targetW, height: targetH, rgb: out };
+  }
+  const sx = width / targetW;
+  const sy = height / targetH;
+  let dst = 0;
+  for (let ty = 0; ty < targetH; ty++) {
+    const y0 = Math.floor(ty * sy);
+    const y1 = Math.min(height, Math.max(y0 + 1, Math.floor((ty + 1) * sy)));
+    for (let tx = 0; tx < targetW; tx++) {
+      const x0 = Math.floor(tx * sx);
+      const x1 = Math.min(width, Math.max(x0 + 1, Math.floor((tx + 1) * sx)));
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let y = y0; y < y1; y++) {
+        let p = (y * width + x0) * 3;
+        for (let x = x0; x < x1; x++, p += 3) {
+          r += rgb[p]; g += rgb[p + 1]; b += rgb[p + 2]; n++;
+        }
+      }
+      out[dst++] = Math.round(r / n);
+      out[dst++] = Math.round(g / n);
+      out[dst++] = Math.round(b / n);
+    }
+  }
+  return { width: targetW, height: targetH, rgb: out };
+}
+
+function pngChunk(type, data) {
+  const chunk = Buffer.allocUnsafe(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 4, 'latin1');
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+  return chunk;
+}
+
+/**
+ * Pure-Node canonical RGB PNG encoder using Sub filter + fast zlib deflate.
+ */
+export function encodePngRgb({ width, height, rgb }, level = 3) {
+  const stride = 1 + width * 3;
+  const scan = Buffer.allocUnsafe(height * stride);
+  try {
+    for (let y = 0; y < height; y++) {
+      const dstRow = y * stride;
+      const srcRow = y * width * 3;
+      scan[dstRow] = 1; // Sub filter
+      scan[dstRow + 1] = rgb[srcRow];
+      scan[dstRow + 2] = rgb[srcRow + 1];
+      scan[dstRow + 3] = rgb[srcRow + 2];
+      for (let i = 3, end = width * 3; i < end; i++) {
+        scan[dstRow + 1 + i] = (rgb[srcRow + i] - rgb[srcRow + i - 3]) & 255;
+      }
+    }
+    const idat = deflateSync(scan, { level });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    return Buffer.concat([
+      PNG_SIG,
+      pngChunk('IHDR', ihdr),
+      pngChunk('IDAT', idat),
+      pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+  } finally {
+    scan.fill(0);
+  }
+}
+
+/**
+ * Compute 96x60 grayscale ChangeGate thumbnail directly from RGB frame (~0.3ms).
+ */
+export function thumbnailGray(frame, tw = 96, th = 60) {
+  const { width, height, rgb } = frame;
+  const out = new Uint8Array(tw * th);
+  const sx = width / tw;
+  const sy = height / th;
+  let k = 0;
+  for (let y = 0; y < th; y++) {
+    const py = Math.min(height - 1, Math.floor((y + 0.5) * sy));
+    const rowOff = py * width * 3;
+    for (let x = 0; x < tw; x++) {
+      const px = Math.min(width - 1, Math.floor((x + 0.5) * sx));
+      const p = rowOff + px * 3;
+      // Fast Rec.601 luma integer approximation
+      out[k++] = (77 * rgb[p] + 150 * rgb[p + 1] + 29 * rgb[p + 2]) >> 8;
+    }
+  }
+  return out;
+}
+
+/**
+ * Mean absolute difference (0..255) between two thumbnails.
+ */
+export function madDiff(a, b) {
+  if (!a || !b || a.length !== b.length) return 255;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - b[i];
+    sum += d < 0 ? -d : d;
+  }
+  return sum / a.length;
+}
+
+/**
+ * 64-bit structural difference hash (9x8 grayscale grid -> 16-char hex).
+ */
+export function dHash64(frame) {
+  const g = thumbnailGray(frame, 9, 8);
+  let hi = 0, lo = 0;
+  for (let y = 0; y < 8; y++) {
+    const row = y * 9;
+    for (let x = 0; x < 8; x++) {
+      const bit = g[row + x] > g[row + x + 1] ? 1 : 0;
+      const idx = y * 8 + x;
+      if (idx < 32) hi = (hi << 1) | bit;
+      else lo = (lo << 1) | bit;
+    }
+  }
+  return (hi >>> 0).toString(16).padStart(8, '0') + (lo >>> 0).toString(16).padStart(8, '0');
+}
+
+export function hammingHex64(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== 16 || b.length !== 16) return 64;
+  let dist = 0;
+  for (let part = 0; part < 2; part++) {
+    let v = (parseInt(a.slice(part * 8, part * 8 + 8), 16) ^ parseInt(b.slice(part * 8, part * 8 + 8), 16)) >>> 0;
+    while (v) { v &= v - 1; dist++; }
+  }
+  return dist;
+}
+
+/**
+ * Coarse block-level motion detection between two frames (default 12x20 grid).
+ * Returns active blocks, overall motion score, and normalized [0..999] motion bbox.
+ */
+export function motionBlocks(frameA, frameB, cols = 12, rows = 20, blockThreshold = 10) {
+  const { width, height, rgb: a } = frameA;
+  const { rgb: b } = frameB;
+  if (width !== frameB.width || height !== frameB.height) {
+    return { activeCount: cols * rows, totalBlocks: cols * rows, meanMad: 255, bboxNorm: [0, 0, 999, 999], localized: false };
+  }
+  const bw = width / cols;
+  const bh = height / rows;
+  let activeCount = 0;
+  let totalMad = 0;
+  let minC = cols, maxC = -1, minR = rows, maxR = -1;
+  const stepX = Math.max(2, Math.floor(bw / 8));
+  const stepY = Math.max(2, Math.floor(bh / 8));
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = Math.floor(r * bh);
+    const y1 = Math.min(height, Math.floor((r + 1) * bh));
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.floor(c * bw);
+      const x1 = Math.min(width, Math.floor((c + 1) * bw));
+      let sum = 0, n = 0;
+      for (let y = y0; y < y1; y += stepY) {
+        const rowOff = y * width * 3;
+        for (let x = x0; x < x1; x += stepX) {
+          const p = rowOff + x * 3;
+          sum += Math.abs(a[p] - b[p]) + Math.abs(a[p + 1] - b[p + 1]) + Math.abs(a[p + 2] - b[p + 2]);
+          n += 3;
+        }
+      }
+      const mad = n ? sum / n : 0;
+      totalMad += mad;
+      if (mad >= blockThreshold) {
+        activeCount++;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+    }
+  }
+  const totalBlocks = cols * rows;
+  const meanMad = totalMad / totalBlocks;
+  const bboxNorm = activeCount > 0 ? [
+    Math.round((minC / cols) * 999),
+    Math.round((minR / rows) * 999),
+    Math.round(((maxC + 1) / cols) * 999),
+    Math.round(((maxR + 1) / rows) * 999),
+  ] : null;
+  // Localized animation (e.g. tutorial finger or glowing cell): 1..35% of screen moving
+  const localized = activeCount >= 1 && activeCount <= Math.floor(totalBlocks * 0.35);
+  return {
+    activeCount,
+    totalBlocks,
+    meanMad: Number(meanMad.toFixed(2)),
+    bboxNorm,
+    localized,
+  };
+}
+
+/**
+ * Inspect frame brightness & detail to detect blank/splash/black loading screens.
+ */
+export function frameStats(frame) {
+  const thumb = thumbnailGray(frame, 48, 30);
+  let sum = 0, sum2 = 0, dark = 0, bright = 0;
+  for (let i = 0; i < thumb.length; i++) {
+    const v = thumb[i];
+    sum += v;
+    sum2 += v * v;
+    if (v <= 14) dark++;
+    if (v >= 242) bright++;
+  }
+  const n = thumb.length;
+  const mean = sum / n;
+  const std = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+  const darkRatio = dark / n;
+  const brightRatio = bright / n;
+  const isBlank = std < 6 && (darkRatio > 0.9 || brightRatio > 0.9);
+  return {
+    mean: Number(mean.toFixed(1)),
+    std: Number(std.toFixed(1)),
+    darkRatio: Number(darkRatio.toFixed(3)),
+    brightRatio: Number(brightRatio.toFixed(3)),
+    isBlank,
+  };
+}
+
+/**
+ * Compare a square patch centered at (cx, cy) between before and after frames.
+ * Used to verify whether a drag/tap genuinely cleared or upgraded a tile/control.
+ */
+export function patchMetrics(frameBefore, frameAfter, cx, cy, radius = 36) {
+  const { width, height, rgb: a } = frameBefore;
+  const { rgb: b } = frameAfter;
+  const x0 = Math.max(0, Math.round(cx - radius));
+  const y0 = Math.max(0, Math.round(cy - radius));
+  const x1 = Math.min(width - 1, Math.round(cx + radius));
+  const y1 = Math.min(height - 1, Math.round(cy + radius));
+  const step = 2;
+
+  let n = 0, diffSum = 0, changed = 0;
+  let sumA = 0, sumB = 0, sumA2 = 0, sumB2 = 0, sumAB = 0;
+  let edgeA = 0, edgeB = 0, edgeN = 0;
+
+  for (let y = y0; y <= y1; y += step) {
+    const row = y * width * 3;
+    for (let x = x0; x <= x1; x += step) {
+      const p = row + x * 3;
+      const dr = Math.abs(a[p] - b[p]);
+      const dg = Math.abs(a[p + 1] - b[p + 1]);
+      const db = Math.abs(a[p + 2] - b[p + 2]);
+      const maxD = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+      diffSum += (dr + dg + db) / 3;
+      if (maxD > 20) changed++;
+      const la = (77 * a[p] + 150 * a[p + 1] + 29 * a[p + 2]) >> 8;
+      const lb = (77 * b[p] + 150 * b[p + 1] + 29 * b[p + 2]) >> 8;
+      sumA += la; sumB += lb;
+      sumA2 += la * la; sumB2 += lb * lb;
+      sumAB += la * lb;
+      n++;
+      if (x + step <= x1 && y + step <= y1) {
+        const pr = p + step * 3;
+        const pd = p + step * width * 3;
+        const laR = (77 * a[pr] + 150 * a[pr + 1] + 29 * a[pr + 2]) >> 8;
+        const laD = (77 * a[pd] + 150 * a[pd + 1] + 29 * a[pd + 2]) >> 8;
+        const lbR = (77 * b[pr] + 150 * b[pr + 1] + 29 * b[pr + 2]) >> 8;
+        const lbD = (77 * b[pd] + 150 * b[pd + 1] + 29 * b[pd + 2]) >> 8;
+        edgeA += Math.abs(la - laR) + Math.abs(la - laD);
+        edgeB += Math.abs(lb - lbR) + Math.abs(lb - lbD);
+        edgeN++;
+      }
+    }
+  }
+  if (!n) return { mad: 0, changedRatio: 0, corr: 1, beforeStd: 0, afterStd: 0, beforeEdge: 0, afterEdge: 0 };
+  const meanA = sumA / n, meanB = sumB / n;
+  const varA = Math.max(0, sumA2 / n - meanA * meanA);
+  const varB = Math.max(0, sumB2 / n - meanB * meanB);
+  const denom = Math.sqrt(varA * varB);
+  const cov = sumAB / n - meanA * meanB;
+  const corr = denom > 1e-3 ? Math.max(-1, Math.min(1, cov / denom)) : (Math.abs(meanA - meanB) < 5 ? 1 : 0);
+  return {
+    mad: Number((diffSum / n).toFixed(2)),
+    changedRatio: Number((changed / n).toFixed(3)),
+    corr: Number(corr.toFixed(3)),
+    beforeStd: Number(Math.sqrt(varA).toFixed(1)),
+    afterStd: Number(Math.sqrt(varB).toFixed(1)),
+    beforeEdge: Number((edgeN ? edgeA / edgeN : 0).toFixed(1)),
+    afterEdge: Number((edgeN ? edgeB / edgeN : 0).toFixed(1)),
+  };
+}
+
+/**
+ * Generic cross-game Tier-1 Local Merge-Pair Finder.
+ * Given a learned board grid ({ x0, y0, x1, y1, cols, rows } in 0..999 normalized coords),
+ * scans all cells in pure Node (~5ms, 0 VLM calls) to find the highest-confidence matching pair.
+ */
+export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
+  if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return null;
+  if (grid.cols < 4 || grid.cols > 10 || grid.rows < 4 || grid.rows > 12) return null;
+  const { width, height, rgb } = frame;
+  const gx0 = (grid.x0 / 1000) * width;
+  const gy0 = (grid.y0 / 1000) * height;
+  const gx1 = (grid.x1 / 1000) * width;
+  const gy1 = (grid.y1 / 1000) * height;
+  const cellW = (gx1 - gx0) / grid.cols;
+  const cellH = (gy1 - gy0) / grid.rows;
+  if (cellW < 36 || cellH < 36 || cellW > 200 || cellH > 200) return null;
+
+  const S = 12; // 12x12 inner patch per cell
+  const cells = [];
+  for (let r = 0; r < grid.rows; r++) {
+    for (let c = 0; c < grid.cols; c++) {
+      const cx = gx0 + (c + 0.5) * cellW;
+      const cy = gy0 + (r + 0.5) * cellH;
+      const rx = cellW * 0.34;
+      const ry = cellH * 0.34;
+      const vec = new Float32Array(S * S * 3);
+      let lumSum = 0, lumSum2 = 0, satSum = 0, idx = 0;
+      for (let sy = 0; sy < S; sy++) {
+        const py = Math.min(height - 1, Math.max(0, Math.round(cy - ry + ((sy + 0.5) / S) * 2 * ry)));
+        const rowOff = py * width * 3;
+        for (let sx = 0; sx < S; sx++) {
+          const px = Math.min(width - 1, Math.max(0, Math.round(cx - rx + ((sx + 0.5) / S) * 2 * rx)));
+          const p = rowOff + px * 3;
+          const R = rgb[p], G = rgb[p + 1], B = rgb[p + 2];
+          vec[idx++] = R; vec[idx++] = G; vec[idx++] = B;
+          const l = 0.299 * R + 0.587 * G + 0.114 * B;
+          lumSum += l; lumSum2 += l * l;
+          const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+          satSum += mx > 0 ? (mx - mn) / mx : 0;
+        }
+      }
+      const n = S * S;
+      const meanL = lumSum / n;
+      const stdL = Math.sqrt(Math.max(0, lumSum2 / n - meanL * meanL));
+      const meanSat = satSum / n;
+      // Occupied mergeable item: bright enough (not dimmed/locked) with real texture & color
+      const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.12;
+      if (occupied) {
+        // Normalize vector for fast cosine/NCC
+        let vMean = 0;
+        for (let i = 0; i < vec.length; i++) vMean += vec[i];
+        vMean /= vec.length;
+        let norm2 = 0;
+        const centered = new Float32Array(vec.length);
+        for (let i = 0; i < vec.length; i++) {
+          const d = vec[i] - vMean;
+          centered[i] = d;
+          norm2 += d * d;
+        }
+        const norm = Math.sqrt(norm2) || 1;
+        cells.push({
+          r, c,
+          nx: Math.round((cx / width) * 1000),
+          ny: Math.round((cy / height) * 1000),
+          vec, centered, norm, meanL, stdL,
+        });
+      }
+    }
+  }
+
+  let best = null;
+  for (let i = 0; i < cells.length; i++) {
+    for (let j = i + 1; j < cells.length; j++) {
+      const a = cells[i], b = cells[j];
+      const key1 = `${a.r},${a.c}->${b.r},${b.c}`;
+      const key2 = `${b.r},${b.c}->${a.r},${a.c}`;
+      if (excludedPairs.has(key1) || excludedPairs.has(key2)) continue;
+      let dot = 0, madSum = 0;
+      for (let k = 0; k < a.vec.length; k++) {
+        dot += a.centered[k] * b.centered[k];
+        madSum += Math.abs(a.vec[k] - b.vec[k]);
+      }
+      const ncc = dot / (a.norm * b.norm);
+      const mad = madSum / a.vec.length;
+      if (ncc >= 0.91 && mad <= 16) {
+        const manhattan = Math.abs(a.r - b.r) + Math.abs(a.c - b.c);
+        const score = ncc - mad * 0.004 - (manhattan === 1 ? 0 : 0.015);
+        if (!best || score > best.score) {
+          best = {
+            score: Number(score.toFixed(4)),
+            ncc: Number(ncc.toFixed(3)),
+            mad: Number(mad.toFixed(2)),
+            fromCell: [a.r, a.c],
+            toCell: [b.r, b.c],
+            from: [a.nx, a.ny],
+            to: [b.nx, b.ny],
+            pairKey: key1,
+          };
+        }
+      }
+    }
+  }
+  return best;
+}

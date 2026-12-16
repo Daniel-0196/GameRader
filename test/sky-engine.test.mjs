@@ -1,0 +1,463 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { budgetStatus, initBudget } from '../budget.mjs';
+import { ChangeGate, FrameRing, StallGuard } from '../sky/gate.mjs';
+import { SkyMemory } from '../sky/memory.mjs';
+import { createSkyPhone, parsePhoneState } from '../sky/phone.mjs';
+import {
+  decodePng,
+  dHash64,
+  downscaleRgb,
+  encodePngRgb,
+  findLocalMergePair,
+  frameStats,
+  hammingHex64,
+  madDiff,
+  motionBlocks,
+  parseRawScreencap,
+  patchMetrics,
+  thumbnailGray,
+} from '../sky/pixels.mjs';
+import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
+import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
+import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
+import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { skyReview } from '../play.mjs';
+
+function makeSolidFrame(w, h, r, g, b) {
+  const rgb = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < rgb.length; i += 3) {
+    rgb[i] = r; rgb[i + 1] = g; rgb[i + 2] = b;
+  }
+  return { width: w, height: h, rgb };
+}
+
+function paintRect(frame, x0, y0, rw, rh, fn) {
+  const { width, height, rgb } = frame;
+  for (let y = Math.max(0, y0); y < Math.min(height, y0 + rh); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(width, x0 + rw); x++) {
+      const [r, g, b] = fn(x - x0, y - y0);
+      const p = (y * width + x) * 3;
+      rgb[p] = r; rgb[p + 1] = g; rgb[p + 2] = b;
+    }
+  }
+}
+
+function makeBoardFrame(w = 720, h = 1280, { pairPresent = true, upgraded = false, handOffsetX = 0 } = {}) {
+  const f = makeSolidFrame(w, h, 38, 42, 54);
+  // Paint subtle grid background
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 7; c++) {
+      const shade = (r + c) % 2 === 0 ? 52 : 60;
+      paintRect(f, 46 + c * 90, 338 + r * 90, 86, 86, () => [shade, shade + 6, shade + 12]);
+    }
+  }
+  // Identical colorful item texture (strawberry/cake-like pattern) at cell (4,2) & (4,3)
+  const itemA = (x, y) => {
+    const cx = x - 36, cy = y - 36;
+    const d = Math.hypot(cx, cy);
+    if (d < 28) return [230, Math.min(255, 60 + Math.round(d * 4)), 75];
+    return [70, 90, 85];
+  };
+  const itemUpgraded = (x, y) => {
+    const cx = x - 36, cy = y - 36;
+    const d = Math.hypot(cx, cy);
+    if (d < 30) return [55, 210, Math.min(255, 180 + Math.round(Math.abs(cx) * 2))];
+    return [240, 220, 60];
+  };
+  // Cell (r=4, c=2): x=46+2*90=226, y=338+4*90=698, center (271, 743)
+  // Cell (r=4, c=3): x=46+3*90=316, y=338+4*90=698, center (361, 743)
+  if (pairPresent) {
+    paintRect(f, 235, 707, 72, 72, itemA);
+    paintRect(f, 325, 707, 72, 72, itemA);
+  } else if (upgraded) {
+    // Source cleared, target upgraded!
+    paintRect(f, 325, 707, 72, 72, itemUpgraded);
+  }
+  if (handOffsetX > 0) {
+    // Small white tutorial pointer sliding between the two cells
+    paintRect(f, 255 + handOffsetX, 755, 42, 54, () => [250, 250, 250]);
+  }
+  return f;
+}
+
+function makeRawBuffer(frame, headerLen = 16) {
+  const out = Buffer.alloc(headerLen + frame.width * frame.height * 4);
+  out.writeUInt32LE(frame.width, 0);
+  out.writeUInt32LE(frame.height, 4);
+  out.writeUInt32LE(1, 8); // RGBA_8888
+  for (let i = 0, j = headerLen; i < frame.rgb.length; i += 3, j += 4) {
+    out[j] = frame.rgb[i];
+    out[j + 1] = frame.rgb[i + 1];
+    out[j + 2] = frame.rgb[i + 2];
+    out[j + 3] = 255;
+  }
+  return out;
+}
+
+test('pixels: raw screencap (12B & 16B), PNG roundtrip, ChangeGate, dHash, motion, local merge finder', () => {
+  const f1 = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 0 });
+  const f2 = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 55 });
+
+  // 16-byte & 12-byte Android screencap headers
+  for (const hlen of [12, 16]) {
+    const parsed = parseRawScreencap(makeRawBuffer(f1, hlen));
+    assert.equal(parsed.width, 720);
+    assert.equal(parsed.height, 1280);
+    assert.equal(madDiff(thumbnailGray(f1), thumbnailGray(parsed)), 0);
+  }
+
+  // Downscale + PNG roundtrip
+  const small = downscaleRgb(f1, 360, 640);
+  const png = encodePngRgb(small, 3);
+  const dec = decodePng(png);
+  assert.equal(dec.width, 360);
+  assert.equal(dec.height, 640);
+  assert.equal(madDiff(thumbnailGray(small), thumbnailGray(dec)), 0);
+
+  // Motion blocks detect localized tutorial hand
+  const motion = motionBlocks(f1, f2);
+  assert.equal(motion.localized, true);
+  assert.ok(motion.activeCount >= 1 && motion.activeCount <= 12);
+  assert.ok(Array.isArray(motion.bboxNorm) && motion.bboxNorm.length === 4);
+
+  // dHash identical on identical frames
+  assert.equal(hammingHex64(dHash64(f1), dHash64(f1)), 0);
+
+  // Blank screen check
+  assert.equal(frameStats(makeSolidFrame(720, 1280, 0, 0, 0)).isBlank, true);
+  assert.equal(frameStats(f1).isBlank, false);
+
+  // Cross-game local merge pair finder finds (4,2) & (4,3)
+  const grid = { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 };
+  const best = findLocalMergePair(f1, grid);
+  assert.ok(best, 'expected local merge pair');
+  assert.deepEqual(best.fromCell, [4, 2]);
+  assert.deepEqual(best.toCell, [4, 3]);
+  assert.ok(best.ncc >= 0.95);
+});
+
+test('verifyDrag distinguishes real merge from unchanged looping hand', () => {
+  const before = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 0 });
+  const handMid = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 55 });
+  const afterMerged = makeBoardFrame(720, 1280, { pairPresent: false, upgraded: true });
+
+  const fromPx = [271, 743];
+  const toPx = [361, 743];
+
+  // Unchanged board (only hand moved in one frame then returned) -> NOT verified
+  const noChange = verifyDrag(before, handMid, before, fromPx, toPx);
+  assert.equal(noChange.verified, false);
+  assert.equal(noChange.stage, 'unchanged');
+
+  // Real merge (source cleared + target upgraded across BOTH settled frames) -> VERIFIED
+  const merged = verifyDrag(before, afterMerged, afterMerged, fromPx, toPx);
+  assert.equal(merged.verified, true);
+  assert.equal(merged.stage, 'source-clear-target-changed');
+  assert.ok(merged.from.mad >= 20);
+  assert.ok(merged.to.mad >= 20);
+});
+
+test('gate & ring zero-wipe evicted buffers and guard against repeated failures', () => {
+  const ring = new FrameRing(2);
+  const gate = new ChangeGate();
+  const f1 = makeSolidFrame(120, 200, 10, 20, 30);
+  const f2 = makeSolidFrame(120, 200, 100, 110, 120);
+  const f3 = makeSolidFrame(120, 200, 200, 210, 220);
+  const ref1 = f1.rgb;
+  ring.push(f1, gate.check(f1, 1000), 1000);
+  ring.push(f2, gate.check(f2, 2000), 2000);
+  ring.push(f3, gate.check(f3, 3000), 3000);
+  assert.equal(ring.frames.length, 2);
+  assert.ok(ref1.every(v => v === 0), 'evicted RGB buffer must be zeroed');
+
+  const stall = new StallGuard();
+  const h = dHash64(f2);
+  const act = { action: 'drag', from: [376, 580], to: [501, 580] };
+  assert.equal(stall.isRepeatedFailure(h, act), false);
+  stall.record({ dhash: h, action: act, verified: false, stage: 'unchanged', feedback: 'no change' });
+  assert.equal(stall.isRepeatedFailure(h, { action: 'drag', from: [380, 582], to: [505, 578] }), true);
+  assert.match(stall.recentFeedback(h), /no change/);
+});
+
+test('vlm safety gate hard-blocks payments, ads, accounts, and settles budget cleanly even on HTTP failure', async () => {
+  const pay = parseVlmDecision(JSON.stringify({
+    scene: 'popup', risk: 'payment', action: 'tap', point: [500, 700], confidence: 0.99, reason: 'Buy $4.99 pack',
+  }));
+  assert.equal(evaluateSafety(pay).allowed, false);
+
+  const disguised = parseVlmDecision(JSON.stringify({
+    scene: 'popup', risk: 'safe', action: 'tap', point: [500, 700], confidence: 0.95, reason: 'Tap to spend 20 gems',
+  }));
+  assert.equal(evaluateSafety(disguised).allowed, false);
+  assert.equal(evaluateSafety(disguised).code, 'forbidden_intent');
+
+  const safeMerge = parseVlmDecision(JSON.stringify({
+    scene: 'tutorial', risk: 'safe', action: 'drag', from: [376, 580], to: [501, 580], duration_ms: 480, confidence: 0.94,
+    reason: 'Merge highlighted items', grid: [64, 264, 939, 686, 7, 6],
+    event: { name: 'Summer Feast', kind: 'event', countdown: '2d 4h' },
+  }));
+  assert.equal(evaluateSafety(safeMerge).allowed, true);
+  assert.deepEqual(safeMerge.grid, { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 });
+  assert.equal(safeMerge.event.name, 'Summer Feast');
+
+  // Test budget settlement on success AND on HTTP 500 (must NOT deadlock reservedMicros!)
+  const vault = mkdtempSync(join(tmpdir(), 'sky-vault-'));
+  try {
+    initBudget(vault);
+    writeFileSync(join(vault, 'pilot-hk.key'), 'sk-testkey1234567890abcdefghij123456', { mode: 0o600 });
+    const f = makeBoardFrame(720, 1280);
+
+    // 1. Success call -> settles exact 1 fen
+    const okRes = await planWithVlm({
+      gameName: 'Tasty Travels',
+      frames: [f],
+      vault,
+      fetchImpl: async () => ({
+        ok: true, status: 200, redirected: false,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ scene: 'tutorial', risk: 'safe', action: 'drag', from: [376, 580], to: [501, 580], confidence: 0.95, reason: 'Merge tutorial items' }) } }],
+          usage: { prompt_tokens: 620, completion_tokens: 48, total_tokens: 668 },
+        }),
+      }),
+    });
+    assert.equal(okRes.feeMicros, 10_000);
+    assert.equal(budgetStatus(vault).reservedMicros, 0);
+    assert.equal(budgetStatus(vault).spentMicros, 10_000);
+
+    // 2. HTTP 500 -> settles hold conservatively, does NOT leave reservedMicros > 0
+    await assert.rejects(() => planWithVlm({
+      gameName: 'Tasty Travels',
+      frames: [f],
+      vault,
+      fetchImpl: async () => ({ ok: false, status: 500, redirected: false }),
+    }), /VLM_HTTP_500/);
+    const afterErr = budgetStatus(vault);
+    assert.equal(afterErr.halted, false);
+    assert.equal(afterErr.canReserve, true);
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+  }
+});
+
+test('phone driver validates route/identity, supports recent own-input continuity, and aborts on human takeover', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sky-phone-'));
+  const sessionFile = join(dir, 'session.json');
+  const androidId = '0123456789abcdef';
+  const digest = createHash('sha256').update(androidId).digest('hex');
+  let activityTs = 5_000_000;
+  let activityAge = 90_000;
+  const f = makeBoardFrame(720, 1280);
+  const rawFrame = makeRawBuffer(f, 16);
+
+  const makeExec = () => async (file, args) => {
+    if (file === '/usr/sbin/ip') {
+      return { stdout: Buffer.from('10.97.42.2 dev grphone src 10.97.42.1\n'), stderr: Buffer.alloc(0) };
+    }
+    const joined = args.join(' ');
+    if (args[0] === 'connect') return { stdout: Buffer.from('connected to 10.97.42.2:5555\n'), stderr: Buffer.alloc(0) };
+    if (joined.includes('android_id')) return { stdout: Buffer.from(androidId + '\n'), stderr: Buffer.alloc(0) };
+    if (joined.includes('dumpsys window policy')) {
+      return {
+        stdout: Buffer.from(
+          `  showing=false\n  inputRestricted=false\n  mWakefulness=Awake\n  mLastUserActivityTime=${activityTs} (${activityAge} ms ago)\n  mCurrentFocus=Window{abc u0 com.fatmerge.global/com.unity3d.player.UnityPlayerActivity}\n`,
+        ),
+        stderr: Buffer.alloc(0),
+      };
+    }
+    if (joined.includes('screencap -p')) return { stdout: encodePngRgb(f, 1), stderr: Buffer.alloc(0) };
+    if (joined.includes('exec-out screencap')) return { stdout: rawFrame, stderr: Buffer.alloc(0) };
+    if (joined.includes('input swipe')) {
+      activityTs += 500;
+      activityAge = 50;
+      return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    }
+    return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  };
+
+  try {
+    const phone = createSkyPhone({
+      env: { RADAR_PRIVATE_WINDOW: 'unattended', RADAR_DEVICE_SHA256: digest },
+      execFile: makeExec(),
+      sleep: async () => {},
+      sessionFile,
+      captureMode: 'raw',
+    });
+    const tasty = { id: 'tasty', name: 'Tasty Travels', pkg: 'com.fatmerge.global' };
+    await phone.beginSession();
+    const cap = await phone.capture(tasty);
+    assert.equal(cap.mode, 'raw');
+    const receipt = await phone.drag(tasty, 271, 743, 361, 743, 480);
+    assert.equal(receipt.ok, true);
+
+    // Start a second session immediately (activityAge is 50ms from OUR swipe) -> allowed!
+    const phone2 = createSkyPhone({
+      env: { RADAR_PRIVATE_WINDOW: 'unattended', RADAR_DEVICE_SHA256: digest },
+      execFile: makeExec(),
+      sleep: async () => {},
+      sessionFile,
+      captureMode: 'raw',
+    });
+    await phone2.beginSession();
+
+    // Now simulate a HUMAN touching the phone (+5000ms jump in activityTs!) -> immediately aborts!
+    activityTs += 5000;
+    await assert.rejects(() => phone2.capture(tasty), /HUMAN_TAKEOVER/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('end-to-end runSkyTurn: Tasty tutorial merge -> verified -> Tier-1 local merge (0 VLM) -> play-cli bridge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sky-e2e-'));
+  const memoryPath = join(dir, 'sky-memory.json');
+  const telemetryPath = join(dir, 'sky-telemetry.json');
+  const shotsDir = join(dir, 'sky-shots');
+
+  let boardState = 'tutorial';
+  let frameTick = 0;
+  let vlmCallCount = 0;
+
+  // Board 1: tutorial pair at (4,2)->(4,3)
+  // Board 2: after merge #1, another matching pair at (2,1)->(2,2) so Tier-1 local scanner handles it with 0 VLM!
+  function renderState() {
+    frameTick++;
+    if (boardState === 'tutorial') {
+      return makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: frameTick % 2 === 0 ? 50 : 0 });
+    }
+    if (boardState === 'after_merge_1') {
+      const f = makeBoardFrame(720, 1280, { pairPresent: false, upgraded: true });
+      // Add a second identical bright sprite pair at (2,1) and (2,2)
+      const itemB = (x, y) => Math.hypot(x - 36, y - 36) < 26 ? [40, 180 + (x % 30), 235] : [54, 60, 66];
+      paintRect(f, 46 + 1 * 90 + 9, 338 + 2 * 90 + 9, 72, 72, itemB);
+      paintRect(f, 46 + 2 * 90 + 9, 338 + 2 * 90 + 9, 72, 72, itemB);
+      return f;
+    }
+    return makeBoardFrame(720, 1280, { pairPresent: false, upgraded: true });
+  }
+
+  const fakePhone = {
+    getCaptureMode: () => 'raw',
+    async launch() { return { launched: false, alreadyForeground: true }; },
+    async getState() { return { pkg: 'com.fatmerge.global', sensitive: false }; },
+    async capture() { return { ...renderState(), captureMs: 65, mode: 'raw' }; },
+    async drag(game, x1, y1, x2, y2, durationMs) {
+      if (boardState === 'tutorial' && Math.hypot(x1 - 271, y1 - 743) < 40 && Math.hypot(x2 - 361, y2 - 743) < 40) {
+        boardState = 'after_merge_1';
+      } else if (boardState === 'after_merge_1') {
+        boardState = 'after_merge_2';
+      }
+      return { ok: true, kind: 'drag', coords: [x1, y1, x2, y2], durationMs, sentAt: new Date().toISOString(), actMs: 510 };
+    },
+    async tap() { return { ok: true, kind: 'tap', coords: [360, 640], sentAt: new Date().toISOString(), actMs: 40 }; },
+    async back() { return { ok: true, kind: 'back', sentAt: new Date().toISOString(), actMs: 40 }; },
+  };
+
+  try {
+    const result = await runSkyTurn({
+      device: { apps: [{ game: 'tasty', playInstalled: true, version: '70.0.0' }] },
+      phone: fakePhone,
+      sleep: async () => {},
+      vlmReadyCheck: () => ({ ready: true }),
+      vlmPlanner: async () => {
+        vlmCallCount++;
+        return {
+          decision: {
+            scene: 'board',
+            risk: 'safe',
+            action: 'drag',
+            from: [376, 580],
+            to: [501, 580],
+            point: null,
+            durationMs: 480,
+            confidence: 0.96,
+            reason: 'Merge highlighted items',
+            grid: { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 },
+            event: { name: 'Travel Album', kind: 'album', countdown: '5d 12h' },
+          },
+          vlmMs: 1120,
+          feeMicros: 10_000,
+          tokens: { in: 680, out: 65 },
+        };
+      },
+      memoryPath,
+      telemetryPath,
+      shotsDir,
+      maxSteps: 2,
+      maxVlmCalls: 2,
+    });
+
+    assert.equal(result.game, 'tasty');
+    assert.equal(result.actionsSent, 2);
+    assert.equal(result.actionsConfirmed, 2);
+    // Step 1 used VLM (1 call) & learned grid; Step 2 used Tier-1 Local Merge Scanner (0 VLM calls)!
+    assert.equal(vlmCallCount, 1);
+    assert.equal(result.steps[0].tier, 'vlm');
+    assert.equal(result.steps[0].verify.verified, true);
+    assert.equal(result.steps[1].tier, 'tier1');
+    assert.equal(result.steps[1].verify.verified, true);
+    assert.equal(result.memory.mergesConfirmed, 2);
+    assert.equal(result.memory.events[0].name, 'Travel Album');
+
+    // Verify real screenshot files & play-cli bridge export
+    const tel = new SkyTelemetry({ telemetryPath, shotsDir });
+    const exported = tel.exportLatestShots();
+    assert.equal(exported.inline, true);
+    assert.ok(existsSync(join(shotsDir, exported.before.file)));
+    assert.ok(existsSync(join(shotsDir, exported.after.file)));
+
+    const bridge = skyReview({
+      sky: { engine: 'sky-engine/v1', games: { tasty: result.memory }, telemetry: tel.summary() },
+      skyShots: exported,
+    });
+    assert.equal(bridge.schema, 'sky-play-bridge/v1');
+    assert.equal(bridge.playEvidence.verdict, 'PASS');
+    assert.equal(bridge.playEvidence.metrics.confirmed, 2);
+    assert.equal(bridge.hasRealScreenshots, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('local performance benchmark: pure-Node vision pipeline speed & memory footprint', () => {
+  const beforeMem = sampleSystemMetrics();
+  const f1 = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 0 });
+  const f2 = makeBoardFrame(720, 1280, { pairPresent: false, upgraded: true });
+  const grid = { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 };
+
+  const tGate = performance.now();
+  const th1 = thumbnailGray(f1);
+  const th2 = thumbnailGray(f2);
+  const mad = madDiff(th1, th2);
+  const hash = dHash64(f1);
+  const gateMs = performance.now() - tGate;
+
+  const tEncode = performance.now();
+  const scaled = downscaleRgb(f1, 360, 640);
+  const png = encodePngRgb(scaled, 3);
+  const encodeMs = performance.now() - tEncode;
+
+  const tScan = performance.now();
+  const pair = findLocalMergePair(f1, grid);
+  const scanMs = performance.now() - tScan;
+
+  const tVerify = performance.now();
+  const ver = verifyDrag(f1, f2, f2, [271, 743], [361, 743]);
+  const verifyMs = performance.now() - tVerify;
+
+  const afterMem = sampleSystemMetrics();
+  assert.ok(mad >= 0 && hash.length === 16 && png.length > 500 && pair && ver.verified);
+  // Sanity bounds for low-spec CPU
+  assert.ok(gateMs < 50, `ChangeGate+dHash too slow: ${gateMs.toFixed(1)}ms`);
+  assert.ok(encodeMs < 250, `Downscale+PNG too slow: ${encodeMs.toFixed(1)}ms`);
+  assert.ok(scanMs < 50, `Local merge scan too slow: ${scanMs.toFixed(1)}ms`);
+  assert.ok(verifyMs < 50, `VerifyDrag too slow: ${verifyMs.toFixed(1)}ms`);
+  assert.ok(afterMem.peakRssMiB < 220, `Peak RSS too high: ${afterMem.peakRssMiB} MiB`);
+  console.log(
+    `[SkyEngine Bench] gate+dHash=${gateMs.toFixed(2)}ms | downscale+PNG(${(png.length / 1024).toFixed(1)}KB)=${encodeMs.toFixed(1)}ms | localScan=${scanMs.toFixed(2)}ms | verifyDrag=${verifyMs.toFixed(2)}ms | idleRSS=${beforeMem.rssMiB}MiB | peakRSS=${afterMem.peakRssMiB}MiB`,
+  );
+});

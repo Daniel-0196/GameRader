@@ -567,7 +567,45 @@ export function feedbackReview(lab,status) {
     lab:{scope:'separate-environment',intent:retest,evidence:labCheck.review[0].labEvidence,verdict:labCheck.labVerdict}};
 }
 
+export function skyReview(status, lab = null) {
+  check(record(status) && record(status.sky) && status.sky.engine === 'sky-engine/v1');
+  const tel = status.sky.telemetry || {};
+  const ev = tel.playEvidence || { schema, source: 'cloud-sky', verdict: 'INCONCLUSIVE', steps: [], metrics: countResults([]) };
+  const gamesOut = {};
+  for (const [id, g] of Object.entries(status.sky.games || {})) {
+    gamesOut[id] = {
+      stage: g.stage,
+      mergesConfirmed: g.mergesConfirmed,
+      actionsSent: g.actionsSent,
+      actionsConfirmed: g.actionsConfirmed,
+      compiledSkills: g.compiledSkills,
+      hasGrid: g.hasGrid,
+      events: g.events || [],
+      milestones: g.milestones || [],
+      lastBlocker: g.lastBlocker || null,
+    };
+  }
+  const out = {
+    schema: 'sky-play-bridge/v1',
+    engine: status.sky.engine,
+    playEvidence: ev,
+    performance: tel.totals || null,
+    latestRun: tel.latestRun || null,
+    games: gamesOut,
+    hasRealScreenshots: Boolean(status.skyShots?.inline || tel.latestMilestoneShotPair),
+  };
+  if (lab) {
+    out.labReview = review(lab, ev);
+  }
+  return out;
+}
+
 function main([op, ...args]) {
+  if (op === 'sky' && (args.length === 1 || args.length === 2)) {
+    const status = args[0] === '-' ? pipedStatus() : readTrace(args[0]);
+    const lab = args[1] ? readTrace(args[1]) : null;
+    return skyReview(status, lab);
+  }
   if (op === 'feedback' && args.length === 2 && args[1] === '-') return feedbackReview(readTrace(args[0]),pipedStatus());
   if (op === 'vision' && args.length === 2 && args[1] === '-') return visionReview(readTrace(args[0]),pipedStatus());
   if (op === 'focus' && args.length === 2) return focusReview(...args.map(readTrace));

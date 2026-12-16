@@ -1,0 +1,497 @@
+// SkyEngine — Unified Low-Footprint Autonomous Mobile Game Agent.
+// Architecture:
+//   Layer 0: Fast Private-ADB + Pure-Node FrameRing + ChangeGate (0 VLM, ~0.5ms CPU)
+//   Layer 1: Hard Code-Enforced OS & Financial/Account Safety Gate
+//   Layer 2: Tier-0 Compiled Skill Cache + Tier-1 Local Merge-Pair CV Scanner (0 VLM)
+//   Layer 3: Tier-2 On-Demand HK Qwen3-VL-Plus (1-2 compact frames, native [0..999] grounding)
+//   Layer 4: Real ADB Execution + Dual-Frame Visual Verification + Self-Correction + Play-CLI Bridge
+import { setTimeout as wait } from 'node:timers/promises';
+import { selectedGames } from '../phone-catalog.mjs';
+import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
+import { SkyMemory } from './memory.mjs';
+import { createSkyPhone } from './phone.mjs';
+import { findLocalMergePair, frameStats, madDiff } from './pixels.mjs';
+import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
+import { normToPx, verifyDrag, verifyTap } from './verify.mjs';
+import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
+
+const PLAYABLE_IDS = ['tasty', 'foodstars', 'gossip'];
+const BLOCK_COOLDOWN_MS = 45 * 60_000;
+
+/**
+ * Pick the next game to advance:
+ * 1. Prioritize Tasty Travels until its first verified merge milestone is achieved.
+ * 2. Otherwise round-robin across playable installed games, skipping games on blocker cooldown.
+ */
+export function selectNextGame(installedIds, memory, now = Date.now()) {
+  const candidates = PLAYABLE_IDS.filter(id => installedIds.includes(id));
+  if (!candidates.length) return null;
+
+  // Milestone #1 priority: complete Tasty Travels' first verified merge first!
+  if (candidates.includes('tasty')) {
+    const tasty = memory.game('tasty');
+    if (tasty.mergesConfirmed === 0 && tasty.consecutiveBlocks < 4) {
+      return selectedGames.find(g => g.id === 'tasty');
+    }
+  }
+
+  const eligible = candidates.filter(id => {
+    const g = memory.game(id);
+    if (g.consecutiveBlocks >= 3 && g.lastBlocker?.at) {
+      const age = now - Date.parse(g.lastBlocker.at);
+      if (age >= 0 && age < BLOCK_COOLDOWN_MS) return false;
+    }
+    return true;
+  });
+  const pool = eligible.length ? eligible : candidates;
+  pool.sort((a, b) => {
+    const ta = Date.parse(memory.game(a).lastRunAt || 0) || 0;
+    const tb = Date.parse(memory.game(b).lastRunAt || 0) || 0;
+    return ta - tb;
+  });
+  return selectedGames.find(g => g.id === pool[0]) || null;
+}
+
+/**
+ * Wait until launched app reaches foreground and stops showing a blank/splash screen.
+ */
+async function waitForAppReady(phone, game, { active, left, sleep, maxWaitMs = 18_000 }) {
+  const start = performance.now();
+  let lastFrame = null;
+  while (active() && performance.now() - start < maxWaitMs && left() > 20_000) {
+    try {
+      const st = await phone.getState();
+      if (st.pkg === game.pkg && !st.sensitive) {
+        const frame = await phone.capture(game);
+        const stats = frameStats(frame);
+        if (!stats.isBlank) {
+          if (lastFrame) lastFrame.rgb.fill(0);
+          return frame;
+        }
+        if (lastFrame) lastFrame.rgb.fill(0);
+        lastFrame = frame;
+      }
+    } catch { /* app still transitioning */ }
+    await sleep(900);
+  }
+  return lastFrame;
+}
+
+export async function runSkyTurn({
+  env,
+  device,
+  active = () => true,
+  left = () => 95_000,
+  sleep = wait,
+  phone: injectedPhone = null,
+  vlmPlanner = planWithVlm,
+  vlmReadyCheck = canUseVlm,
+  vault = DEFAULT_VAULT,
+  memoryPath,
+  telemetryPath,
+  shotsDir,
+  maxSteps = 5,
+  maxVlmCalls = 4,
+  targetGameId = null,
+} = {}) {
+  const turnStart = performance.now();
+  const cpuStart = process.cpuUsage();
+  const idleMetrics = sampleSystemMetrics();
+
+  const memory = new SkyMemory(memoryPath);
+  const telemetry = new SkyTelemetry({ telemetryPath, shotsDir });
+  const gate = new ChangeGate({ threshold: 1.5, settleThreshold: 0.85, heartbeatMs: 2500 });
+  const ring = new FrameRing(5);
+  const stall = new StallGuard();
+
+  const installedIds = (device?.apps || [])
+    .filter(a => a.playInstalled === true && a.version)
+    .map(a => a.game);
+
+  const game = targetGameId
+    ? selectedGames.find(g => g.id === targetGameId && installedIds.includes(g.id))
+    : selectNextGame(installedIds, memory);
+
+  if (!game) {
+    return { stage: 'no-game', executed: 0, confirmed: 0, vlmCalls: 0 };
+  }
+
+  const phone = injectedPhone || createSkyPhone({ env, active, remaining: left, sleep });
+  const stepResults = [];
+  const stepHistoryText = [];
+  let vlmCalls = 0;
+  let totalCostMicros = 0;
+  let stopReason = 'completed';
+  let captureBenchmark = null;
+  let waitCount = 0;
+
+  try {
+    if (!injectedPhone) {
+      await phone.beginSession();
+    }
+    const launchRes = await phone.launch(game);
+    const firstFrame = await waitForAppReady(phone, game, {
+      active,
+      left,
+      sleep,
+      maxWaitMs: launchRes.alreadyForeground ? 6000 : 20_000,
+    });
+    if (!firstFrame) {
+      stopReason = 'app_not_ready';
+      memory.recordBlocker(game.id, 'app_not_ready', 'Foreground or non-blank frame unavailable');
+    } else {
+      if (firstFrame.benchmark) captureBenchmark = firstFrame.benchmark;
+      const g0 = gate.check(firstFrame);
+      ring.push(firstFrame, g0);
+    }
+
+    const excludedLocalPairs = new Set();
+
+    for (let step = 1; firstFrame && step <= maxSteps; step++) {
+      if (!active() || left() < 16_000) {
+        stopReason = 'time_budget';
+        break;
+      }
+      const stepT0 = performance.now();
+      const clocks = { captureMs: 0, gateMs: 0, vlmMs: 0, actMs: 0, verifyMs: 0, totalMs: 0 };
+
+      // 1. Capture a fresh comparison pair (~450ms apart) so ChangeGate detects both
+      //    settle transitions AND localized tutorial hand animations!
+      if (step > 1) {
+        const fA = await phone.capture(game);
+        clocks.captureMs += fA.captureMs || 0;
+        const gStart = performance.now();
+        ring.push(fA, gate.check(fA));
+        clocks.gateMs += Math.round(performance.now() - gStart);
+      }
+      await sleep(450);
+      if (!active() || left() < 14_000) { stopReason = 'time_budget'; break; }
+
+      const fB = await phone.capture(game);
+      clocks.captureMs += fB.captureMs || 0;
+      const gStart2 = performance.now();
+      const gateB = gate.check(fB);
+      ring.push(fB, gateB);
+      clocks.gateMs += Math.round(performance.now() - gStart2);
+
+      // If whole screen is mid-transition (heavy diff > 18), wait briefly once to settle
+      if (gateB.score > 18 && left() > 16_000) {
+        await sleep(900);
+        const fC = await phone.capture(game);
+        clocks.captureMs += fC.captureMs || 0;
+        ring.push(fC, gate.check(fC));
+      }
+
+      const view = ring.analyzeRecent();
+      const primary = view.primary;
+      const gMem = memory.game(game.id);
+      const feedback = stall.recentFeedback(primary.dhash);
+
+      // 2. Hierarchical Planner: Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
+      let tier = null;
+      let plan = null;
+      let stepCostMicros = 0;
+      let tokens = null;
+
+      // Tier-0: Compiled Skill Cache (0 VLM calls, 0 RMB)
+      if (!feedback) {
+        const compiled = memory.lookupSkill(game.id, primary.dhash);
+        if (compiled) {
+          tier = 'tier0';
+          plan = {
+            scene: compiled.scene,
+            risk: 'safe',
+            action: compiled.action,
+            from: null,
+            to: null,
+            point: compiled.point,
+            durationMs: 460,
+            confidence: 0.95,
+            reason: `tier0:${compiled.reason}`,
+            grid: null,
+            event: null,
+          };
+        }
+      }
+
+      // Tier-1: Cross-game Local Merge-Pair CV Scanner (when board grid is already learned & active_play/board)
+      if (!plan && !feedback && gMem.grid && gMem.lastScene === 'board' && !view.motion?.localized) {
+        const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
+        if (localPair) {
+          tier = 'tier1';
+          plan = {
+            scene: 'board',
+            risk: 'safe',
+            action: 'drag',
+            from: localPair.from,
+            to: localPair.to,
+            point: null,
+            durationMs: 480,
+            confidence: Math.min(0.95, localPair.ncc),
+            reason: `tier1_local_merge(${localPair.fromCell}->${localPair.toCell},ncc=${localPair.ncc})`,
+            grid: null,
+            event: null,
+            _localPairKey: localPair.pairKey,
+          };
+        }
+      }
+
+      // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding
+      if (!plan) {
+        if (vlmCalls >= maxVlmCalls) {
+          stopReason = 'vlm_turn_cap';
+          break;
+        }
+        const vlmStatus = vlmReadyCheck(vault);
+        if (!vlmStatus.ready) {
+          stopReason = 'vlm_unavailable:' + vlmStatus.reason;
+          break;
+        }
+        tier = 'vlm';
+        const framesForVlm = view.secondary ? [view.primary, view.secondary] : [view.primary];
+        const vlmRes = await vlmPlanner({
+          gameName: game.name,
+          frames: framesForVlm,
+          motionHint: view.motion,
+          feedback,
+          stepHistory: stepHistoryText,
+          vault,
+        });
+        vlmCalls++;
+        clocks.vlmMs = vlmRes.vlmMs;
+        stepCostMicros = vlmRes.feeMicros || 0;
+        totalCostMicros += stepCostMicros;
+        tokens = vlmRes.tokens;
+        plan = vlmRes.decision;
+
+        // Continuously learn board grid & live events from VLM observations!
+        if (plan.grid) memory.recordGrid(game.id, plan.grid);
+        if (plan.event) {
+          memory.recordEvent(game.id, plan.event);
+          telemetry.saveShot(primary, { game: game.id, tag: 'event', step });
+        }
+      }
+
+      // 3. Code-Enforced Safety Gate
+      const safety = evaluateSafety(plan, gMem);
+      if (!safety.allowed) {
+        memory.recordBlocker(game.id, safety.code, plan.reason);
+        clocks.totalMs = Math.round(performance.now() - stepT0);
+        const rec = {
+          at: new Date().toISOString(),
+          game: game.id,
+          step,
+          tier,
+          scene: plan.scene,
+          action: plan.action,
+          risk: plan.risk,
+          reason: plan.reason,
+          safety,
+          costMicros: stepCostMicros,
+          tokens,
+          clocks,
+        };
+        telemetry.recordStep(rec);
+        stepResults.push(rec);
+        stopReason = 'safety_' + safety.code;
+        break;
+      }
+
+      if (plan.action === 'wait') {
+        waitCount++;
+        clocks.totalMs = Math.round(performance.now() - stepT0);
+        const rec = {
+          at: new Date().toISOString(),
+          game: game.id,
+          step,
+          tier,
+          scene: plan.scene,
+          action: 'wait',
+          reason: plan.reason,
+          safety,
+          costMicros: stepCostMicros,
+          tokens,
+          clocks,
+        };
+        telemetry.recordStep(rec);
+        stepResults.push(rec);
+        if (waitCount >= 2 || left() < 15_000) {
+          stopReason = 'waiting_scene';
+          break;
+        }
+        await sleep(2200);
+        continue;
+      }
+
+      if (plan.action === 'hold') {
+        memory.recordBlocker(game.id, 'model_hold', plan.reason);
+        clocks.totalMs = Math.round(performance.now() - stepT0);
+        const rec = {
+          at: new Date().toISOString(),
+          game: game.id,
+          step,
+          tier,
+          scene: plan.scene,
+          action: 'hold',
+          reason: plan.reason,
+          safety,
+          costMicros: stepCostMicros,
+          tokens,
+          clocks,
+        };
+        telemetry.recordStep(rec);
+        stepResults.push(rec);
+        stopReason = 'model_hold';
+        break;
+      }
+
+      // 4. Anti-Repeat Check
+      if (stall.isRepeatedFailure(primary.dhash, plan)) {
+        stopReason = 'repeat_stall';
+        break;
+      }
+
+      // 5. Save real BEFORE screenshot & execute real ADB action
+      const beforeShot = telemetry.saveShot(primary, { game: game.id, tag: `before-${plan.action}`, step });
+      let receipt = null;
+      let pxFrom = null, pxTo = null, pxPt = null;
+
+      if (plan.action === 'drag') {
+        pxFrom = normToPx(plan.from, primary.width, primary.height);
+        pxTo = normToPx(plan.to, primary.width, primary.height);
+        // Self-correction: if an earlier drag failed on this screen, slightly slow the swipe for Unity/Cocos drag threshold
+        const dur = feedback ? Math.min(720, (plan.durationMs || 480) + 140) : (plan.durationMs || 480);
+        receipt = await phone.drag(game, pxFrom[0], pxFrom[1], pxTo[0], pxTo[1], dur);
+      } else if (plan.action === 'tap') {
+        pxPt = normToPx(plan.point, primary.width, primary.height);
+        receipt = await phone.tap(game, pxPt[0], pxPt[1]);
+      } else if (plan.action === 'back') {
+        receipt = await phone.back(game);
+      }
+      clocks.actMs = receipt?.actMs || 0;
+
+      // 6. Settle & Dual-Frame Independent Visual Verification
+      const verT0 = performance.now();
+      await sleep(850);
+      const after1 = await phone.capture(game);
+      await sleep(600);
+      const after2 = await phone.capture(game);
+
+      let verify;
+      if (plan.action === 'drag') {
+        verify = verifyDrag(primary, after1, after2, pxFrom, pxTo);
+      } else {
+        verify = verifyTap(primary, after1, after2, pxPt);
+      }
+      clocks.verifyMs = Math.round(performance.now() - verT0);
+      clocks.totalMs = Math.round(performance.now() - stepT0);
+
+      const afterShot = telemetry.saveShot(after2, {
+        game: game.id,
+        tag: `after-${plan.action}-${verify.verified ? 'ok' : verify.stage}`,
+        step,
+      });
+
+      // Push settled frame into ring & zero intermediate buffer
+      after1.rgb.fill(0);
+      ring.push(after2, gate.check(after2));
+
+      // 7. Update Memory, Self-Correction Guard, and Telemetry
+      memory.recordOutcome(game.id, {
+        dhash: primary.dhash,
+        scene: plan.scene,
+        action: plan.action,
+        from: plan.from,
+        to: plan.to,
+        point: plan.point,
+        durationMs: plan.durationMs,
+        verified: verify.verified,
+        stage: verify.stage,
+        reason: plan.reason,
+      });
+      if (!verify.verified && plan._localPairKey) {
+        excludedLocalPairs.add(plan._localPairKey);
+      }
+      stall.record({
+        dhash: primary.dhash,
+        action: plan,
+        verified: verify.verified,
+        stage: verify.stage,
+        feedback: verify.feedback,
+      });
+
+      const rec = {
+        at: receipt?.sentAt || new Date().toISOString(),
+        game: game.id,
+        step,
+        tier,
+        scene: plan.scene,
+        action: plan.action,
+        normCoords: plan.action === 'drag' ? { from: plan.from, to: plan.to } : plan.point ? { point: plan.point } : null,
+        reason: plan.reason,
+        confidence: plan.confidence,
+        event: plan.event || null,
+        safety,
+        receipt,
+        verify,
+        shots: { before: beforeShot, after: afterShot },
+        costMicros: stepCostMicros,
+        tokens,
+        clocks,
+      };
+      telemetry.recordStep(rec);
+      stepResults.push(rec);
+      stepHistoryText.push(
+        `s${step}:${plan.action}(${plan.scene})=>${verify.verified ? 'OK:' + verify.stage : 'FAIL:' + verify.stage}`,
+      );
+
+      if (stall.consecutiveFailures() >= 2) {
+        stopReason = 'consecutive_failures';
+        break;
+      }
+    }
+  } catch (err) {
+    stopReason = 'error:' + (err?.code || err?.message || 'unknown').slice(0, 48);
+  } finally {
+    ring.clear();
+  }
+
+  const endMetrics = sampleSystemMetrics();
+  const cpuDiff = process.cpuUsage(cpuStart);
+  const cpuMs = Math.round((cpuDiff.user + cpuDiff.system) / 1000);
+  const elapsedMs = Math.round(performance.now() - turnStart);
+  const executed = stepResults.filter(s => s.receipt?.ok).length;
+  const confirmed = stepResults.filter(s => s.verify?.verified).length;
+
+  const runSummary = {
+    at: new Date().toISOString(),
+    game: game.id,
+    stopReason,
+    elapsedMs,
+    cpuMs,
+    idleRssMiB: idleMetrics.rssMiB,
+    peakRssMiB: endMetrics.peakRssMiB,
+    endRssMiB: endMetrics.rssMiB,
+    sysTotalMiB: endMetrics.sysTotalMiB,
+    sysFreeMiB: endMetrics.sysFreeMiB,
+    captureMode: phone.getCaptureMode(),
+    captureBenchmark,
+    gateStats: gate.stats(),
+    stepsExecuted: stepResults.length,
+    actionsSent: executed,
+    actionsConfirmed: confirmed,
+    vlmCalls,
+    costMicros: totalCostMicros,
+  };
+
+  telemetry.recordRunSummary(runSummary);
+  memory.save();
+  telemetry.save();
+
+  return {
+    schema: 'sky-turn/v1',
+    ...runSummary,
+    steps: stepResults,
+    memory: memory.summary()[game.id],
+  };
+}

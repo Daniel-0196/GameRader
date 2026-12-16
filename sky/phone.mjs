@@ -1,0 +1,418 @@
+// Fast, hardened Private-ADB Cloud Phone driver for SkyEngine.
+// Keeps WireGuard route pinning, Android ID SHA-256 verification, sensitive-window
+// blocking, and human-takeover detection WITHOUT the legacy 68.5s blind sleep.
+import { execFile as exec } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { promisify } from 'node:util';
+import { setTimeout as wait } from 'node:timers/promises';
+import { selectedGames } from '../phone-catalog.mjs';
+import { decodePng, parseRawScreencap } from './pixels.mjs';
+
+const execute = promisify(exec);
+const ADDRESS = '10.97.42.2';
+const SERIAL = ADDRESS + ':5555';
+const MAX_RAW_BUFFER = 8 * 1024 * 1024;
+const LAUNCHER = '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER';
+
+const SENSITIVE_WINDOW = /login|signin|sign_in|auth|credential|register|consent|permission|account|password|verification|passkey|billing|payment|checkout|purchase|wallet|webview|proxybilling/i;
+const EXISTING_ACTIVITY = new Set([
+  'Warning: Activity not started, its current task has been brought to the front',
+  'Warning: Activity not started, intent has been delivered to currently running top-most instance.',
+]);
+
+// Single batched read-only state probe (~50ms total instead of 400ms across 4 calls)
+const STATE_CMD = [
+  "dumpsys window policy | grep -E '^[[:space:]]*(showing|inputRestricted)='",
+  "dumpsys power | grep -E '^[[:space:]]*(mWakefulness|(mLast|last)UserActivityTime(NoChangeLights)?)='",
+  "dumpsys window | grep '^[[:space:]]*mCurrentFocus='",
+].join('\n');
+
+function ensure(ok, code = 'PHONE_GUARD') {
+  if (!ok) {
+    const err = new Error(code);
+    err.code = code;
+    throw err;
+  }
+}
+
+export function parsePhoneState(text) {
+  let showing = null, inputRestricted = null, wakefulness = null;
+  let activityTs = null, activityAgeMs = null, focusLine = null;
+  let pkg = null, activity = null;
+
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('showing=')) {
+      showing = line.slice(8);
+    } else if (line.startsWith('inputRestricted=')) {
+      inputRestricted = line.slice(16);
+    } else if (line.startsWith('mWakefulness=')) {
+      wakefulness = line.slice(13);
+    } else if (/^(?:mLast|last)UserActivityTime=/.test(line)) {
+      const m = /=(\d+)\s+\((\d{1,15})\s+ms ago\)$/.exec(line);
+      if (m && activityTs === null) {
+        activityTs = Number(m[1]);
+        activityAgeMs = Number(m[2]);
+      }
+    } else if (line.startsWith('mCurrentFocus=')) {
+      focusLine = line;
+      const m = /^mCurrentFocus=Window\{[\da-fA-F]+ u0 ([\w.]+)\/([\w.$]+)\}$/.exec(line);
+      if (m) {
+        pkg = m[1];
+        activity = m[2];
+      }
+    }
+  }
+  const unlocked = showing === 'false' && inputRestricted === 'false';
+  const awake = wakefulness === 'Awake';
+  const sensitive = Boolean(activity && SENSITIVE_WINDOW.test(activity));
+  return { unlocked, awake, activityTs, activityAgeMs, focusLine, pkg, activity, sensitive };
+}
+
+export function createSkyPhone({
+  env = process.env,
+  execFile = execute,
+  active = () => true,
+  remaining = () => 95_000,
+  sleep = wait,
+  captureMode = 'auto', // 'auto' | 'raw' | 'png'
+  sessionFile = 'observer/sky-session.json',
+} = {}) {
+  const packages = new Map(selectedGames.map(g => [g.id, g.pkg]));
+  const digest = env.RADAR_DEVICE_SHA256;
+
+  let sessionVerified = false;
+  let lastOwnActivityTs = null;
+  let preferredCapture = captureMode === 'auto' ? null : captureMode;
+  let routeCheckedAt = 0;
+
+  function loadSavedActivity() {
+    if (!sessionFile) return null;
+    try {
+      const st = lstatSync(sessionFile, { throwIfNoEntry: false });
+      if (!st?.isFile() || st.size > 1024) return null;
+      const obj = JSON.parse(readFileSync(sessionFile, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
+      if (Number.isSafeInteger(obj?.lastOwnActivityTs) && Number.isSafeInteger(obj?.savedAtMs)) {
+        return obj;
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  function saveOwnActivity(ts) {
+    if (!sessionFile || !Number.isSafeInteger(ts)) return;
+    try {
+      const dir = dirname(sessionFile);
+      if (dir && dir !== '.' && !lstatSync(dir, { throwIfNoEntry: false })) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      const tmp = `${sessionFile}.${randomUUID()}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ lastOwnActivityTs: ts, savedAtMs: Date.now() }) + '\n', { mode: 0o600, flag: 'wx', flush: true });
+      renameSync(tmp, sessionFile);
+    } catch { /* best effort */ }
+  }
+
+  function checkAllowed() {
+    ensure(active() !== false, 'SESSION_INACTIVE');
+    ensure(
+      env.RADAR_PRIVATE_WINDOW === 'unattended' &&
+      typeof digest === 'string' &&
+      /^[a-f0-9]{64}$/.test(digest),
+      'DEVICE_POLICY',
+    );
+  }
+
+  async function runCmd(file, args, maxBuffer = 8192, timeout = 5000, isLaunch = false) {
+    checkAllowed();
+    const bounded = Math.min(timeout, Math.floor(remaining()));
+    ensure(Number.isSafeInteger(bounded) && bounded > 200, 'DEADLINE');
+    const { stdout, stderr } = await execFile(file, args, {
+      encoding: 'buffer',
+      timeout: bounded,
+      maxBuffer,
+      killSignal: 'SIGKILL',
+      shell: false,
+      cwd: '/',
+      env: { LANG: 'C', PATH: '/usr/bin:/bin', HOME: '/nonexistent' },
+    });
+    checkAllowed();
+    if (stderr?.length) {
+      const msg = stderr.toString('utf8').trim();
+      ensure(isLaunch && EXISTING_ACTIVITY.has(msg), 'ADB_STDERR');
+    }
+    return stdout;
+  }
+
+  async function checkRoute(force = false) {
+    const now = performance.now();
+    if (!force && now - routeCheckedAt < 1500) return;
+    const out = await runCmd('/usr/sbin/ip', ['route', 'get', ADDRESS], 1024, 2000);
+    ensure(
+      /^10\.97\.42\.2 dev grphone src 10\.97\.42\.1(?: uid \d+)?(?:\s+cache)?$/.test(
+        out.toString('utf8').trim(),
+      ),
+      'ROUTE_MISMATCH',
+    );
+    routeCheckedAt = now;
+  }
+
+  async function adb(args, { binary = false, timeout = 5000, maxBuffer = 8192, isLaunch = false, forceRoute = false } = {}) {
+    await checkRoute(forceRoute);
+    const out = await runCmd('/usr/bin/adb', ['-s', SERIAL, ...args], maxBuffer, timeout, isLaunch);
+    return binary ? out : out.toString('utf8').trim();
+  }
+
+  async function verifyIdentity() {
+    const id = await adb(['shell', 'settings', 'get', 'secure', 'android_id'], { forceRoute: true });
+    ensure(
+      /^[a-f0-9]{16}$/i.test(id) &&
+      !/^0+$/.test(id) &&
+      createHash('sha256').update(id).digest('hex') === digest,
+      'IDENTITY_MISMATCH',
+    );
+  }
+
+  async function readState({ requireInitialIdle = false, checkTakeover = true } = {}) {
+    const raw = await adb(['shell', STATE_CMD]);
+    const st = parsePhoneState(raw);
+    ensure(st.unlocked && st.awake, 'PHONE_LOCKED_OR_ASLEEP');
+    if (requireInitialIdle) {
+      const idleOk = st.activityAgeMs !== null && st.activityAgeMs >= 60_000;
+      const prev = !idleOk ? loadSavedActivity() : null;
+      const recentOwnOk = Boolean(
+        prev &&
+        st.activityTs !== null &&
+        Date.now() - prev.savedAtMs >= 0 &&
+        Date.now() - prev.savedAtMs <= 180_000 &&
+        Math.abs(st.activityTs - prev.lastOwnActivityTs) <= 1800,
+      );
+      ensure(idleOk || recentOwnOk, 'PHONE_NOT_IDLE');
+      lastOwnActivityTs = st.activityTs;
+    } else if (checkTakeover && lastOwnActivityTs !== null && st.activityTs !== null) {
+      // Detect unexpected human touch between our own inputs!
+      // Allow small clock jitter (<= 1800ms) from Android power stats latency.
+      if (st.activityTs > lastOwnActivityTs + 1800) {
+        ensure(false, 'HUMAN_TAKEOVER');
+      }
+    }
+    return st;
+  }
+
+  async function refreshOwnActivityTs() {
+    const raw = await adb(['shell', STATE_CMD]);
+    const st = parsePhoneState(raw);
+    if (st.activityTs !== null) {
+      lastOwnActivityTs = st.activityTs;
+      saveOwnActivity(st.activityTs);
+    }
+    return st;
+  }
+
+  function targetPkg(game) {
+    const pkg = packages.get(game?.id);
+    ensure(pkg && pkg === game.pkg && /^[a-z0-9_.]+$/.test(pkg), 'UNPINNED_GAME');
+    return pkg;
+  }
+
+  async function captureRawOnce() {
+    const t0 = performance.now();
+    const buf = await adb(['exec-out', 'screencap'], { binary: true, timeout: 8000, maxBuffer: MAX_RAW_BUFFER });
+    try {
+      const frame = parseRawScreencap(buf);
+      return { ...frame, captureMs: Math.round(performance.now() - t0), mode: 'raw' };
+    } finally {
+      buf.fill(0);
+    }
+  }
+
+  async function capturePngOnce() {
+    const t0 = performance.now();
+    const buf = await adb(['exec-out', 'screencap', '-p'], { binary: true, timeout: 10000, maxBuffer: MAX_RAW_BUFFER });
+    try {
+      const frame = decodePng(buf);
+      return { ...frame, captureMs: Math.round(performance.now() - t0), mode: 'png' };
+    } finally {
+      buf.fill(0);
+    }
+  }
+
+  return {
+    async beginSession() {
+      await checkRoute(true);
+      const conn = await runCmd('/usr/bin/adb', ['connect', SERIAL], 1024, 6000);
+      const msg = conn.toString('utf8').trim();
+      ensure(msg === 'connected to ' + SERIAL || msg === 'already connected to ' + SERIAL, 'ADB_CONNECT_FAIL');
+      await verifyIdentity();
+      const st = await readState({ requireInitialIdle: true });
+      sessionVerified = true;
+      return st;
+    },
+
+    async getState() {
+      ensure(sessionVerified, 'NO_SESSION');
+      return readState({ checkTakeover: true });
+    },
+
+    async launch(game) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      const st = await readState({ checkTakeover: true });
+      if (st.pkg === pkg && !st.sensitive) {
+        return { launched: false, alreadyForeground: true, focus: st.focusLine };
+      }
+      const cmd = [
+        'p=' + pkg,
+        'a=$(cmd package query-activities --brief --components ' + LAUNCHER + ' -p "$p") || exit 1',
+        '[ "${a%%/*}" = "$p" ] && [ "${a#*/}" != "$a" ] || exit 1',
+        "case \"${a#*/}\" in ''|*[!A-Za-z0-9_.$]*) exit 1;; esac",
+        'am start ' + LAUNCHER + ' -n "$a"',
+      ].join('\n');
+      const out = await adb(['shell', cmd], { isLaunch: true, forceRoute: true });
+      const firstLine = out.split(/\r?\n/)[0] || '';
+      ensure(
+        firstLine.startsWith('Starting: Intent {') &&
+        firstLine.includes(' cmp=' + pkg + '/') &&
+        !/error|exception|failure|unable to resolve/i.test(firstLine),
+        'LAUNCH_FAILED',
+      );
+      await sleep(300);
+      const after = await refreshOwnActivityTs();
+      return { launched: true, alreadyForeground: false, focus: after.focusLine };
+    },
+
+    async capture(game) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      const before = await readState({ checkTakeover: true });
+      ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+
+      let frame;
+      if (preferredCapture === 'raw') {
+        try {
+          frame = await captureRawOnce();
+        } catch {
+          preferredCapture = 'png';
+          frame = await capturePngOnce();
+        }
+      } else if (preferredCapture === 'png') {
+        frame = await capturePngOnce();
+      } else {
+        // Auto-benchmark raw vs png once per session to pick fastest on this link!
+        let rawRes = null, pngRes = null;
+        try { rawRes = await captureRawOnce(); } catch { rawRes = null; }
+        try { pngRes = await capturePngOnce(); } catch { pngRes = null; }
+        if (rawRes && pngRes) {
+          if (rawRes.captureMs <= pngRes.captureMs) {
+            preferredCapture = 'raw';
+            pngRes.rgb.fill(0);
+            frame = rawRes;
+          } else {
+            preferredCapture = 'png';
+            rawRes.rgb.fill(0);
+            frame = pngRes;
+          }
+          frame.benchmark = { rawMs: rawRes.captureMs, pngMs: pngRes.captureMs, chosen: preferredCapture };
+        } else if (rawRes) {
+          preferredCapture = 'raw';
+          frame = rawRes;
+        } else if (pngRes) {
+          preferredCapture = 'png';
+          frame = pngRes;
+        } else {
+          ensure(false, 'CAPTURE_FAILED');
+        }
+      }
+
+      const after = await readState({ checkTakeover: true });
+      if (after.pkg !== pkg || after.sensitive) {
+        frame.rgb.fill(0);
+        ensure(false, 'FOREGROUND_CHANGED');
+      }
+      return frame;
+    },
+
+    async tap(game, x, y) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      const ix = Math.round(x), iy = Math.round(y);
+      ensure(ix >= 10 && ix <= 710 && iy >= 32 && iy <= 1250, 'COORDS_OUT_OF_BOUNDS');
+      const before = await readState({ checkTakeover: true });
+      ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+      const t0 = performance.now();
+      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { forceRoute: true, timeout: 5000 });
+      const actMs = Math.round(performance.now() - t0);
+      const sentAt = new Date().toISOString();
+      const after = await refreshOwnActivityTs();
+      return {
+        ok: out.length === 0,
+        kind: 'tap',
+        coords: [ix, iy],
+        sentAt,
+        actMs,
+        focusBefore: before.pkg,
+        focusAfter: after.pkg,
+      };
+    },
+
+    async drag(game, x1, y1, x2, y2, durationMs = 460) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      const ix1 = Math.round(x1), iy1 = Math.round(y1);
+      const ix2 = Math.round(x2), iy2 = Math.round(y2);
+      const dur = Math.max(200, Math.min(1200, Math.round(durationMs)));
+      ensure(
+        ix1 >= 10 && ix1 <= 710 && ix2 >= 10 && ix2 <= 710 &&
+        iy1 >= 32 && iy1 <= 1250 && iy2 >= 32 && iy2 <= 1250 &&
+        Math.hypot(ix2 - ix1, iy2 - iy1) >= 24,
+        'DRAG_OUT_OF_BOUNDS',
+      );
+      const before = await readState({ checkTakeover: true });
+      ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+      const t0 = performance.now();
+      const out = await adb(
+        ['shell', 'input', 'swipe', String(ix1), String(iy1), String(ix2), String(iy2), String(dur)],
+        { forceRoute: true, timeout: 6000 },
+      );
+      const actMs = Math.round(performance.now() - t0);
+      const sentAt = new Date().toISOString();
+      const after = await refreshOwnActivityTs();
+      return {
+        ok: out.length === 0,
+        kind: 'drag',
+        coords: [ix1, iy1, ix2, iy2],
+        durationMs: dur,
+        sentAt,
+        actMs,
+        focusBefore: before.pkg,
+        focusAfter: after.pkg,
+      };
+    },
+
+    async back(game) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      const before = await readState({ checkTakeover: true });
+      ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+      const t0 = performance.now();
+      const out = await adb(['shell', 'input', 'keyevent', '4'], { forceRoute: true, timeout: 5000 });
+      const actMs = Math.round(performance.now() - t0);
+      const sentAt = new Date().toISOString();
+      const after = await refreshOwnActivityTs();
+      return {
+        ok: out.length === 0,
+        kind: 'back',
+        sentAt,
+        actMs,
+        focusBefore: before.pkg,
+        focusAfter: after.pkg,
+      };
+    },
+
+    getCaptureMode() {
+      return preferredCapture || 'auto';
+    },
+  };
+}

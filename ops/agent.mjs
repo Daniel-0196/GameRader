@@ -32,6 +32,7 @@ import {inspector, observe, settings} from './guide-status.mjs';
 import {plan} from './observer-policy.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 import {benchmark} from './agent-replay.mjs';
+import {appendSkyHistory, runSkyTurn, skyShots, skySummary} from '../sky/index.mjs';
 
 const python = fileURLToPath(new URL('../../venv/bin/python',import.meta.url));
 const digest = '7224463e610f7333957395724cf282c0b5641aaee16a64930cf0a5737b8ed053';
@@ -239,6 +240,8 @@ export function summary() {
   }
   data.coverage=coverage(rows);
   if(data.pilot?.enabled && enabledFor(data.focus))data.experience=experience(data,rows);
+  const sky=skySummary();
+  if(sky)data.sky=sky;
   if (rows.length) {
     const {at,game,current:c}=rows.at(-1);
     const status=c.observed?c.phase:c.reason;
@@ -410,15 +413,33 @@ async function watchFour(env) {
   try {
     if (focusStatus()?.unavailable) return {stage:'check-device'};
     const pilot=enabledFor(focusStatus());
-    if (pilot && !scheduled()) return {pilot:pilotStatus(focusStatus()),executed:0};
-    if (pilot && !trialStatus()) {
-      const visionTrial=prepareTrial({python,active:()=>active()&&scheduled()&&enabledFor(focusStatus()),left:remaining});
-      if (visionTrial) return {visionTrial,executed:0};
-    }
     const scope={...env,RADAR_SCREEN_GAMES:selectedIds.join(',')};
     const phone=selectedPhone({env:scope,active,reviewPage,remaining,sleep:wait});
-    const device=await refreshInventory(phone,active);
+    let device=null;
+    if (pilot && stat(inventoryFile)) {
+      try {
+        const cached=cleanInventory(JSON.parse(read(inventoryFile,4096)));
+        const age=Date.now()-Date.parse(cached.at);
+        if (age>=0 && age<30*60_000) device=cached;
+      } catch { device=null; }
+    }
+    if (!device) device=await refreshInventory(phone,active);
     const grant=focusStatus();
+    if (pilot) {
+      const valid=()=>active() && enabledFor(focusStatus());
+      need(valid());
+      const turn=await runSkyTurn({
+        env:scope,
+        device,
+        active:valid,
+        left:remaining,
+        sleep:wait,
+        maxSteps:5,
+        maxVlmCalls:4,
+      });
+      try { appendSkyHistory(turn); } catch { /* secondary history sync */ }
+      return {sky:turn,executed:turn.actionsSent||0,confirmed:turn.actionsConfirmed||0,vlmCalls:turn.vlmCalls||0};
+    }
     const observeTitle=async(expected,allowed)=>{
       let pixels;
       try {
@@ -435,79 +456,6 @@ async function watchFour(env) {
         return saved;
       } finally {pixels?.fill(0);}
     };
-    if (pilot) {
-      const valid=()=>active() && enabledFor(focusStatus()) && scheduled();
-      need(valid());
-      const advisor=advisorStatus();
-      const context={device,pilot:pilotStatus(grant),advisor,phone,active:valid,left:remaining,wait,python};
-      const entry=await noticeStudy(context);
-      if(entry)return {notice:entry.stage,executed:0,modelCalls:0};
-      let reviewed=false;
-      const series=await boardSeries({...context,visibility:auditVisibility,
-        previewHand:(...args)=>previewTeaching(context,...args),
-        previewBatch:(study,trace,view,images,uncovered,verified)=>
-          previewTeaching(context,study,trace,images,maskedForVision,rememberBatch,{view,uncovered,verified}),
-        reviewMotion:async input=>{
-        reviewed=true;
-        await reviewGesture(context,input);
-      }});
-      const still=series?.still;
-      if (series && !still?.proof) {
-        if (series.stage==='decoration')await examineBlock(context);
-        // The ledger counts reservations. A pending reservation cannot be
-        // represented as zero calls, even when no device action was performed.
-        const after=reviewed?advisorStatus().budget:undefined;
-        const diff=after?.requests-advisor.budget?.requests;
-        const modelCalls=!reviewed?0:after?.reservedMicros===0 && [0,1].includes(diff)?diff:null;
-        return {boardStudy:series.stage,executed:0,modelCalls};
-      }
-      if(!series && remaining()>80000){
-        // A prior diagnostic crop was ambiguous. Compare fresh narrow and
-        // broad readings before switching apps. No gesture can be issued by
-        // this operation, and it cannot renew the original study time.
-        const held=stillStatus();
-        if(held?.stage==='decoration' && held.occlusion && !held.background &&
-            held.contextCode===7 && [3,7].includes(held.layerHold)){
-          const report=await examineBlock(context,{prior:held});
-          if(report && remaining()<86000)return {boardStudy:report.stage,executed:0,modelCalls:0};
-        }
-      }
-      let firstReview;
-      if (advisor.stage==='ready' && advisor.budget?.requests===0) {
-        try { firstReview={advisor,last:recent().at(-1)}; }
-        catch { /* Unavailable history cannot nominate a first review. */ }
-      }
-      let result,postPixels,postAt;
-      const onFrame=(frame,at)=>{
-        if(!valid() || postPixels)return;
-        const {small,pixels}=maskedForVision(frame,python,remaining);
-        small.fill(0);
-        postPixels=pixels;
-        postAt=at;
-      };
-      try {
-        result=await cycle({device,phone,python,active:valid,wait,left:remaining,firstReview,advisor,
-          lastStudy:still?undefined:stillStatus(),
-          tutorial:still?.proof,postStudy:prior=>postStudy(context,prior,{onFrame}),
-          record:async (id,fact,{localOnly=false}={})=>{
-            await wait(1800);
-            const observation=await observeTitle(id,valid);
-            if(localOnly)return observation;
-            const view=observation.current;
-            if (fact==='unknown' && id==='tasty' && view?.observed===false && view.reason==='unclassified' &&
-                view.reading==='no-cue' && !view.guard && remaining()<20500)return {layoutTimeShort:true};
-            if (fact==='unknown') await reviewUnknown({observation,active:valid,phone,python,
-              game:games.find(g=>g.id===id),left:remaining,
-              onBoard:(receipt,pixels,capturedAt)=>{if(valid())rememberBoard(receipt,pixels,device,capturedAt);}});
-            return observation;
-          },
-          read:id=>entryStudy({device,phone,active:valid,inspect:inspectEntry,wanted:id})});
-        if(postPixels && valid()){
-          try {rememberEffect(result,postPixels,device,postAt);} catch { /* no matching receipt */ }
-        }
-      } finally {postPixels?.fill(0);finishStill(still);}
-      return {pilot:result,executed:Number(result.outcome==='submitted')};
-    }
     if (grant?.state?.stage==='manual-review' && !process.env.INVOCATION_ID) {
       const review=await entryStudy({device,phone,active:()=>active()&&focusStatus()?.since===grant.since,
         inspect:inspectEntry});
@@ -548,6 +496,8 @@ async function main(op) {
     if(!process.stdout.isTTY && !scheduled() && result.enrolled && enabledFor(result.focus) && available()){
       const shot=privateBoard(result);
       if(shot)result.privateBoard=shot;
+      const shots=skyShots();
+      if(shots)result.skyShots=shots;
     }
     return result;
   }

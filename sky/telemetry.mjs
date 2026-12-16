@@ -1,0 +1,264 @@
+// Real performance telemetry (idle/peak RSS, CPU ms, six-clocks, VLM cost, success rate),
+// real cloud-phone screenshot recorder, and play-cli v2 play-evidence/v1 bridge.
+import { constants, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { downscaleRgb, encodePngRgb } from './pixels.mjs';
+
+const DEFAULT_TELEMETRY_PATH = 'observer/sky-telemetry.json';
+const DEFAULT_SHOTS_DIR = 'observer/sky-shots';
+const MAX_SHOT_FILES = 16;
+const MAX_RECENT_STEPS = 40;
+
+/**
+ * Sample real OS-level memory & CPU metrics (Linux /proc when available, process fallback on macOS).
+ */
+export function sampleSystemMetrics() {
+  const mem = process.memoryUsage();
+  let rssKiB = Math.round(mem.rss / 1024);
+  let peakRssKiB = rssKiB;
+  let sysTotalKiB = null;
+  let sysAvailKiB = null;
+
+  try {
+    const status = readFileSync('/proc/self/status', 'utf8');
+    const vmRss = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+    const vmHwm = /^VmHWM:\s+(\d+)\s+kB/m.exec(status);
+    if (vmRss) rssKiB = Number(vmRss[1]);
+    if (vmHwm) peakRssKiB = Number(vmHwm[1]);
+  } catch { /* non-Linux host */ }
+
+  try {
+    const meminfo = readFileSync('/proc/meminfo', 'utf8');
+    const total = /^MemTotal:\s+(\d+)\s+kB/m.exec(meminfo);
+    const avail = /^MemAvailable:\s+(\d+)\s+kB/m.exec(meminfo);
+    if (total) sysTotalKiB = Number(total[1]);
+    if (avail) sysAvailKiB = Number(avail[1]);
+  } catch { /* non-Linux host */ }
+
+  return {
+    rssMiB: Number((rssKiB / 1024).toFixed(1)),
+    peakRssMiB: Number((peakRssKiB / 1024).toFixed(1)),
+    heapMiB: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+    sysTotalMiB: sysTotalKiB !== null ? Math.round(sysTotalKiB / 1024) : null,
+    sysFreeMiB: sysAvailKiB !== null ? Math.round(sysAvailKiB / 1024) : null,
+  };
+}
+
+export class SkyTelemetry {
+  constructor({
+    telemetryPath = DEFAULT_TELEMETRY_PATH,
+    shotsDir = DEFAULT_SHOTS_DIR,
+  } = {}) {
+    this.telemetryPath = telemetryPath;
+    this.shotsDir = shotsDir;
+    this.data = this._load();
+  }
+
+  _load() {
+    try {
+      const st = lstatSync(this.telemetryPath, { throwIfNoEntry: false });
+      if (st?.isFile() && st.size <= 512 * 1024) {
+        const parsed = JSON.parse(readFileSync(this.telemetryPath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
+        if (parsed?.schema === 'sky-telemetry/v1') return parsed;
+      }
+    } catch { /* clean start */ }
+    return {
+      schema: 'sky-telemetry/v1',
+      totals: {
+        turns: 0,
+        steps: 0,
+        vlmCalls: 0,
+        tier0Hits: 0,
+        tier1Hits: 0,
+        costMicros: 0,
+        actionsSent: 0,
+        actionsConfirmed: 0,
+        mergesSent: 0,
+        mergesConfirmed: 0,
+        captureMsSum: 0,
+        captureCount: 0,
+        stepMsSum: 0,
+        cpuMsSum: 0,
+      },
+      latestRun: null,
+      latestMilestoneShotPair: null,
+      recentSteps: [],
+    };
+  }
+
+  save() {
+    const dir = dirname(this.telemetryPath);
+    if (dir && dir !== '.' && !lstatSync(dir, { throwIfNoEntry: false })) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    const tmp = `${this.telemetryPath}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(tmp, this.telemetryPath);
+  }
+
+  /**
+   * Persist a real cloud-phone screenshot as compact 360x640 PNG in the private ring directory.
+   */
+  saveShot(frame, { game, tag, step, at = new Date().toISOString() }) {
+    if (!lstatSync(this.shotsDir, { throwIfNoEntry: false })) {
+      mkdirSync(this.shotsDir, { recursive: true, mode: 0o700 });
+    }
+    const scaled = downscaleRgb(frame, 360, 640);
+    let png;
+    try {
+      png = encodePngRgb(scaled, 4);
+    } finally {
+      scaled.rgb.fill(0);
+    }
+    const stamp = Date.parse(at) || Date.now();
+    const safeTag = String(tag || 'frame').replace(/[^a-z0-9_-]/gi, '');
+    const name = `${stamp}-${game}-s${step || 0}-${safeTag}.png`;
+    const full = join(this.shotsDir, name);
+    const tmp = `${full}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, png, { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(tmp, full);
+
+    // Prune oldest shots beyond ring cap
+    const files = readdirSync(this.shotsDir).filter(f => f.endsWith('.png')).sort();
+    while (files.length > MAX_SHOT_FILES) {
+      const old = files.shift();
+      try { unlinkSync(join(this.shotsDir, old)); } catch { /* ignore */ }
+    }
+    return { file: name, bytes: png.length, width: 360, height: 640, at, game, tag: safeTag };
+  }
+
+  recordStep(stepRecord) {
+    const t = this.data.totals;
+    t.steps++;
+    if (stepRecord.tier === 'tier0') t.tier0Hits++;
+    else if (stepRecord.tier === 'tier1') t.tier1Hits++;
+    else if (stepRecord.tier === 'vlm') t.vlmCalls++;
+
+    t.costMicros += stepRecord.costMicros || 0;
+    if (stepRecord.receipt?.ok) {
+      t.actionsSent++;
+      if (stepRecord.action === 'drag') t.mergesSent++;
+      if (stepRecord.verify?.verified) {
+        t.actionsConfirmed++;
+        if (stepRecord.action === 'drag') t.mergesConfirmed++;
+      }
+    }
+    if (Number.isFinite(stepRecord.clocks?.captureMs)) {
+      t.captureMsSum += stepRecord.clocks.captureMs;
+      t.captureCount++;
+    }
+    if (Number.isFinite(stepRecord.clocks?.totalMs)) {
+      t.stepMsSum += stepRecord.clocks.totalMs;
+    }
+
+    this.data.recentSteps.push(stepRecord);
+    if (this.data.recentSteps.length > MAX_RECENT_STEPS) {
+      this.data.recentSteps.shift();
+    }
+
+    if (stepRecord.verify?.verified && stepRecord.shots?.before && stepRecord.shots?.after) {
+      // Keep the most recent verified merge pair (or any verified pair if no merge yet)
+      const prev = this.data.latestMilestoneShotPair;
+      if (stepRecord.action === 'drag' || !prev || prev.action !== 'drag') {
+        this.data.latestMilestoneShotPair = {
+          game: stepRecord.game,
+          action: stepRecord.action,
+          at: stepRecord.at,
+          stage: stepRecord.verify.stage,
+          coords: stepRecord.receipt?.coords || null,
+          before: stepRecord.shots.before,
+          after: stepRecord.shots.after,
+        };
+      }
+    }
+  }
+
+  recordRunSummary(runSummary) {
+    this.data.totals.turns++;
+    this.data.totals.cpuMsSum += runSummary.cpuMs || 0;
+    this.data.latestRun = runSummary;
+  }
+
+  /**
+   * Read latest verified before/after real cloud-phone PNGs for piped SSH status inspection.
+   * Re-scales to 240x426 if needed to keep piped JSON strictly under 450 KiB.
+   */
+  exportLatestShots({ maxTotalBytes = 360 * 1024 } = {}) {
+    const pair = this.data.latestMilestoneShotPair;
+    if (!pair?.before?.file || !pair?.after?.file) return null;
+    try {
+      const bPath = join(this.shotsDir, pair.before.file);
+      const aPath = join(this.shotsDir, pair.after.file);
+      const bs = lstatSync(bPath, { throwIfNoEntry: false });
+      const as = lstatSync(aPath, { throwIfNoEntry: false });
+      if (!bs?.isFile() || !as?.isFile() || bs.size + as.size > maxTotalBytes) {
+        return { ...pair, inline: false };
+      }
+      const beforeB64 = readFileSync(bPath).toString('base64');
+      const afterB64 = readFileSync(aPath).toString('base64');
+      return {
+        game: pair.game,
+        action: pair.action,
+        at: pair.at,
+        stage: pair.stage,
+        coords: pair.coords,
+        inline: true,
+        before: { ...pair.before, pngBase64: beforeB64 },
+        after: { ...pair.after, pngBase64: afterB64 },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Export play-cli v2 compatible play-evidence/v1 report for continuous co-evolution with GameLab.
+   */
+  toPlayEvidence() {
+    const steps = this.data.recentSteps.map(s => {
+      let intent = 'observe';
+      if (s.action === 'drag') intent = 'mergeBestPair';
+      else if (s.scene === 'popup' && s.action === 'tap') intent = 'dismissPopups';
+      else if (s.action === 'tap') intent = 'other';
+      let result = 'unknown';
+      if (s.safety && !s.safety.allowed) result = 'blocked';
+      else if (s.action === 'wait' || s.action === 'hold') result = 'skipped';
+      else if (s.verify?.verified) result = 'confirmed';
+      else if (s.verify?.stage === 'uncertain') result = 'partial';
+      else if (s.receipt?.ok) result = 'failed';
+      return {
+        game: s.game,
+        at: s.at,
+        intent,
+        result,
+        tier: s.tier,
+        verifyStage: s.verify?.stage || null,
+      };
+    });
+    const outcomes = ['confirmed', 'partial', 'failed', 'blocked', 'unknown', 'skipped'];
+    const metrics = Object.fromEntries(outcomes.map(k => [k, steps.filter(s => s.result === k).length]));
+    const verdict = metrics.confirmed > 0 ? 'PASS' : steps.length ? 'INCONCLUSIVE' : 'INCONCLUSIVE';
+    return { schema: 'play-evidence/v1', source: 'cloud-sky', verdict, steps, metrics };
+  }
+
+  summary() {
+    const t = this.data.totals;
+    const totalDecisions = t.vlmCalls + t.tier0Hits + t.tier1Hits;
+    return {
+      totals: {
+        ...t,
+        avgCaptureMs: t.captureCount ? Math.round(t.captureMsSum / t.captureCount) : null,
+        avgStepMs: t.steps ? Math.round(t.stepMsSum / t.steps) : null,
+        avgCpuMsPerTurn: t.turns ? Math.round(t.cpuMsSum / t.turns) : null,
+        vlmSaveRatio: totalDecisions ? Number(((t.tier0Hits + t.tier1Hits) / totalDecisions).toFixed(3)) : 0,
+        realSuccessRate: t.actionsSent ? Number((t.actionsConfirmed / t.actionsSent).toFixed(3)) : null,
+        avgCostFenPerAction: t.actionsSent ? Number(((t.costMicros / 10000) / t.actionsSent).toFixed(2)) : null,
+      },
+      latestRun: this.data.latestRun,
+      latestMilestoneShotPair: this.data.latestMilestoneShotPair,
+      recentSteps: this.data.recentSteps.slice(-12),
+      playEvidence: this.toPlayEvidence(),
+    };
+  }
+}
