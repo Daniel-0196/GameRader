@@ -15,6 +15,7 @@ import {
   downscaleRgb,
   encodePngRgb,
   findActiveRegionNorm,
+  findAllLocalMergePairs,
   findLocalMergePair,
   frameStats,
   hammingHex64,
@@ -753,10 +754,37 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
         },
       },
     }, { imgKey: 'img_v3_0123456789abcdef', mediaLinks: { clipUrl: 'https://kbcineyoxn.feishu.cn/file/abc' }, roundProgress: '4/6 款' });
-    assert.match(mini, /Royal Match \[三消\] 单局推进小报/);
+    assert.match(mini, /Royal Match \[三消\] 10 分钟专注推进小报/);
     assert.match(mini, /!\[Royal Match 实机画面\]\(img_v3_0123456789abcdef\)/);
     assert.match(mini, /消除 \*\*1\*\*/);
     assert.match(mini, /4\/6 款/);
+
+    // 4. SkyDive v4.0: Multi-pair disjoint volley finder + VLM followups + 10-min focus lock
+    const f2 = makeBoardFrame(720, 1280, { pairPresent: true });
+    const itemC = (x, y) => Math.hypot(x - 36, y - 36) < 26 ? [35, 195 + (x % 20), 235] : [54, 60, 66];
+    paintRect(f2, 46 + 0 * 90 + 9, 338 + 1 * 90 + 9, 72, 72, itemC);
+    paintRect(f2, 46 + 1 * 90 + 9, 338 + 1 * 90 + 9, 72, 72, itemC);
+    const allPairs = findAllLocalMergePairs(f2, { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 }, new Set(), 4);
+    assert.equal(allPairs.length, 2, 'expected 2 disjoint merge pairs for 1-trip volley');
+
+    const withFollowups = parseVlmDecision(JSON.stringify({
+      scene: 'board', risk: 'safe', action: 'tap', point: [500, 880], confidence: 0.95, reason: 'Tap Monopoly GO roll',
+      followups: [
+        { action: 'tap', point: [500, 880], reason: 'Roll again' },
+        { action: 'tap', point: [500, 880], reason: 'Buy $4.99 dice pack' }, // MUST be stripped by safety filter!
+      ],
+    }));
+    assert.equal(withFollowups.followups.length, 1);
+    assert.equal(withFollowups.followups[0].reason, 'Roll again');
+
+    // Focus slot lock keeps selecting same game during 9-min window
+    const t0 = Date.now();
+    const locked1 = selectNextGame(['tasty', 'flambe', 'royalmatch'], mem, t0, { focusWindowMs: 9 * 60_000 });
+    mem.touchRun(locked1.id, new Date(t0 + 60_000).toISOString());
+    const locked2 = selectNextGame(['tasty', 'flambe', 'royalmatch'], mem, t0 + 90_000, { focusWindowMs: 9 * 60_000 });
+    assert.equal(locked2.id, locked1.id, 'expected 10-min focus lock to stay on same game across bursts');
+    const rotated = selectNextGame(['tasty', 'flambe', 'royalmatch'], mem, t0 + 10 * 60_000, { focusWindowMs: 9 * 60_000 });
+    assert.notEqual(rotated.id, locked1.id, 'expected clean rotation after focus window expires');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -517,12 +517,12 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
  * Format a concise single-game mini report (Markdown for Feishu post with inline real screenshot!)
  * sent right after each 10-minute focused play turn.
  */
-export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, roundProgress = '', now = new Date() } = {}) {
+export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, roundProgress = '', sessionStats = null, now = new Date() } = {}) {
   const sky = status?.sky;
   if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
   const tel = sky.telemetry || {};
   const run = tel.latestRun || {};
-  const gameId = run.game || Object.keys(sky.games || {})[0] || 'tasty';
+  const gameId = sessionStats?.game || run.game || Object.keys(sky.games || {})[0] || 'tasty';
   const g = sky.games?.[gameId] || {};
   const gm = skyGenreMeta(gameId);
   const name = GAME_NAMES[gameId] || gameId;
@@ -530,8 +530,16 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
   const nowCst = cstTime(run.at || now.toISOString(), true);
   const coreCnt = g.coreConfirmed ?? (gm.id === 'merge2' ? (g.mergesConfirmed || 0) : 0);
   const metaCnt = g.metaConfirmed ?? Math.max(0, (g.actionsConfirmed || 0) - coreCnt);
-  const turnCost = fmtRmb(run.costMicros || 0, true);
-  const sec = run.elapsedMs ? `${(run.elapsedMs / 1000).toFixed(0)}s` : '—';
+  const sConfirmed = sessionStats ? (sessionStats.actionsConfirmed ?? 0) : (run.actionsConfirmed ?? 0);
+  const sSent = sessionStats ? (sessionStats.actionsSent ?? 0) : (run.actionsSent ?? 0);
+  const sVlm = sessionStats ? (sessionStats.vlmCalls ?? 0) : (run.vlmCalls ?? 0);
+  const turnCost = fmtRmb(sessionStats ? (sessionStats.costMicros || 0) : (run.costMicros || 0), true);
+  const rawMs = sessionStats ? (sessionStats.elapsedMs || 0) : (run.elapsedMs || 0);
+  const durStr = rawMs >= 60_000
+    ? `${Math.floor(rawMs / 60_000)}m${Math.round((rawMs % 60_000) / 1000)}s`
+    : (rawMs ? `${Math.round(rawMs / 1000)}s` : '—');
+  const burstTag = sessionStats?.bursts > 1 ? ` · 连打 ${sessionStats.bursts} 段` : '';
+  const endTag = sessionStats?.stopWhy || run.stopReason || 'done';
 
   const progParts = [];
   if (g.progress?.level) progParts.push(cleanText(g.progress.level, 18));
@@ -540,8 +548,8 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
   if (g.grid?.verified) progParts.push(`已学 ${g.grid.cols}×${g.grid.rows} 棋盘`);
 
   const lines = [
-    `### 🎮 ${name} [${gm.label}] 单局推进小报 · ${nowCst}`,
-    `- **本局实机**：推进 **${run.actionsConfirmed ?? 0} / ${run.actionsSent ?? 0}** 步（耗时 ${sec} · VLM ${run.vlmCalls ?? 0} 次 · 花费 ${turnCost} · 结束：\`${run.stopReason || 'done'}\`）`,
+    `### 🎮 ${name} [${gm.label}] 10 分钟专注推进小报 · ${nowCst}`,
+    `- **本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
     `- **累计进度**：${gm.coreLabel} **${coreCnt}** · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${progParts.length ? ` · ${progParts.join(' / ')}` : ''}`,
   ];
   if (budget) {
@@ -781,6 +789,11 @@ async function main(argv) {
   const statePath = getArg('--state-file') || DEFAULT_STATE_PATH;
   const mode = getArg('--mode') || 'summary'; // 'game' | 'summary' | 'auto'
   const imgKeyArg = getArg('--img-key') || '';
+  const sessionRaw = getArg('--session-json') || '';
+  let sessionStats = null;
+  if (sessionRaw) {
+    try { sessionStats = JSON.parse(sessionRaw); } catch { sessionStats = null; }
+  }
   const dryRun = args.has('--dry-run');
   const fromStdin = args.has('--status-stdin');
 
@@ -798,7 +811,7 @@ async function main(argv) {
   const mediaLinks = dryRun ? (prevState?.mediaLinks || null) : syncDriveMedia(status, media, cfg, prevState);
 
   // Track 1-round completion across all 6 primary games
-  const latestGame = status?.sky?.telemetry?.latestRun?.game || null;
+  const latestGame = sessionStats?.game || status?.sky?.telemetry?.latestRun?.game || null;
   const prevRoundGames = Array.isArray(prevState?.roundGames) ? prevState.roundGames : [];
   const nextRoundGames = [...prevRoundGames];
   if (latestGame && PRIMARY_ROSTER.includes(latestGame) && !nextRoundGames.includes(latestGame)) {
@@ -812,7 +825,7 @@ async function main(argv) {
 
   if (dryRun) {
     const out = { mode, roundProgress, roundCompleted, media, mediaLinks };
-    if (shouldSendGame) out.miniReport = formatGameMiniReport(status, { imgKey: imgKeyArg || 'img_dry_run', mediaLinks, roundProgress });
+    if (shouldSendGame) out.miniReport = formatGameMiniReport(status, { imgKey: imgKeyArg || 'img_dry_run', mediaLinks, roundProgress, sessionStats });
     if (shouldSendSummary) out.card = formatSkyCard(status, { prevState, timerInfo, imgKey: imgKeyArg, imgCaption: media?.caption || '', mediaLinks });
     console.log(JSON.stringify(out, null, 2));
     return;
@@ -822,7 +835,7 @@ async function main(argv) {
   let summarySent = null;
   if (shouldSendGame && cfg.chatId) {
     const imImgKey = imgKeyArg || (media?.previewPng ? uploadFeishuImImage(media.previewPng) : '');
-    const md = formatGameMiniReport(status, { imgKey: imImgKey, mediaLinks, roundProgress });
+    const md = formatGameMiniReport(status, { imgKey: imImgKey, mediaLinks, roundProgress, sessionStats });
     gameSent = sendFeishuImMarkdown(cfg.chatId, md);
   }
   if (shouldSendSummary) {

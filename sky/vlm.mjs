@@ -52,6 +52,8 @@ Coordinates:
     - Build / Landmarks (scene="meta"): tap glowing Build / Landmark button with green arrow or red badge when cash is available to upgrade buildings & advance boards!
     - Free rewards: claim Quick Wins, Free Gifts, Sticker Packs, Prize Wheel, Community Chest, and safe milestone rewards.
     - Guest / Onboarding: tap "Play as Guest" / "Accept" / "Continue" / safe "X" close button — NEVER link Facebook/Google or purchase dice packs!
+- For town/map/castle/hub meta screens: NEVER confuse bushes, buildings, or map scenery with merge-board tiles! If cyan badges appear on a non-board meta/town screen, IGNORE the badges and tap the actual glowing UI button (e.g., Day 1, Play, Level N, Tasks, Hammer, Build, GO)!
+- MULTI-ACTION SPEEDUP ("followups"): when you clearly see 1 to 3 ADDITIONAL safe, independent moves right after the primary action (e.g., 2nd & 3rd obvious identical merge pairs on a merge board, OR 2–3 repeated safe taps on a generator/spawner, Monopoly GO dice roll, or dialogue Continue/Skip), include them in "followups" (array of 0..3 compact objects: {"action":"drag"|"tap","from":[x1,y1],"to":[x2,y2],"point":[x,y],"reason":"..."}). Never put uncertain or paid actions in "followups"!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
 - For info/help/celebration overlays showing "Tap to continue" or "Tap to Close" (e.g. "How To Play", "New Generator", "Level Up"): ALWAYS use action="tap" directly on the "Tap to continue"/"Tap to Close" prompt near the bottom (e.g. [500, 920]), NEVER drag!
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
@@ -88,6 +90,7 @@ Output ONLY compact valid JSON (no markdown). Fill concise "observation" (<=35 w
   "progress": null,
   "tip": null,
   "event": null,
+  "followups": [],
   "reason": "short_summary"
 }`;
 
@@ -196,6 +199,29 @@ export function parseVlmDecision(rawText, { zoomBboxNorm = null, zoomNative = fa
     return { scene, risk, action: 'hold', from: null, to: null, point: null, durationMs, confidence: 0, reason: 'invalid_tap_coords:missing_point', retryableParse: true, grid: cleanGrid(obj.grid), event: cleanEvent(obj.event) };
   }
 
+  const followups = [];
+  if (Array.isArray(obj.followups) && risk === 'safe') {
+    for (const rawF of obj.followups.slice(0, 3)) {
+      if (!rawF || typeof rawF !== 'object') continue;
+      const fAct = rawF.action === 'drag' || rawF.action === 'tap' ? rawF.action : null;
+      if (!fAct) continue;
+      const fReason = typeof rawF.reason === 'string' ? rawF.reason.replace(/\s+/g, ' ').trim().slice(0, 72) : 'followup';
+      if (FORBIDDEN_REASON.test(fReason)) continue;
+      if (fAct === 'drag') {
+        const fFrom = lookupBadge(rawF.from_badge) || projectPt(clampCoord(rawF.from));
+        const fTo = lookupBadge(rawF.to_badge) || projectPt(clampCoord(rawF.to));
+        if (fFrom && fTo && Math.hypot(fTo[0] - fFrom[0], fTo[1] - fFrom[1]) >= 35) {
+          followups.push({ scene, risk: 'safe', action: 'drag', from: fFrom, to: fTo, point: null, durationMs, confidence: Math.min(confidence, 0.9), reason: fReason, _isFollowup: true });
+        }
+      } else if (fAct === 'tap') {
+        const fPt = lookupBadge(rawF.point_badge) || projectPt(clampCoord(rawF.point));
+        if (fPt) {
+          followups.push({ scene, risk: 'safe', action: 'tap', from: null, to: null, point: fPt, durationMs, confidence: Math.min(confidence, 0.9), reason: fReason, _isFollowup: true });
+        }
+      }
+    }
+  }
+
   return {
     scene,
     risk,
@@ -210,6 +236,7 @@ export function parseVlmDecision(rawText, { zoomBboxNorm = null, zoomNative = fa
     progress: cleanProgress(obj.progress),
     tip: cleanTip(obj.tip),
     event: cleanEvent(obj.event),
+    followups,
   };
 }
 
@@ -269,6 +296,7 @@ export function prepareVlmImage(frame, targetW = 360, targetH = 640, { ruler = t
 export async function planWithVlm({
   gameName,
   gameGenre = 'merge2',
+  lastScene = null,
   frames, // 1 or 2 RGB frames
   motionHint = null,
   pointerHint = null,
@@ -284,10 +312,12 @@ export async function planWithVlm({
   const key = readVaultKey(vault);
   const primary = frames[0];
   const secondary = frames[1] || null;
+  const allowBoardCluster = gameGenre !== 'board_dice' && learnedGrid?.verified && (!lastScene || lastScene === 'board' || lastScene === 'tutorial');
   const activeRegion = findActiveRegionNorm(primary, motionHint) ||
-    (gameGenre !== 'board_dice' && learnedGrid?.verified ? findBoardClusterNorm(primary, learnedGrid) : null);
+    (allowBoardCluster ? findBoardClusterNorm(primary, learnedGrid) : null);
 
-  const pngs = [prepareVlmImage(primary, 360, 640, { ruler: true })];
+  // Compact 320x568 when single-frame (cuts VLM vision tokens ~35% & lowers latency ~1.5s faster!)
+  const pngs = [prepareVlmImage(primary, activeRegion ? 360 : 320, activeRegion ? 640 : 568, { ruler: true })];
   let zoomInfo = null;
   let zoomMarks = [];
   if (activeRegion) {

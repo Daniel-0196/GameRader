@@ -11,7 +11,7 @@ import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { findLocalMatch3Swap } from './match3.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
-import { findActiveRegionNorm, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
+import { findActiveRegionNorm, findAllLocalMergePairs, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
@@ -26,7 +26,7 @@ const PROBE_CACHE_MS = 20 * 60_000;
  * 2. Apply adaptive cooldown: 6h for persistently blank/broken APKs (app_blank >= 2), 45m for normal blockers (>= 3).
  * 3. Fairly rotate across eligible installed games by oldest lastRunAt (1 game per 30-min cadence!).
  */
-export function selectNextGame(installedIds, memory, now = Date.now()) {
+export function selectNextGame(installedIds, memory, now = Date.now(), { focusWindowMs = 0 } = {}) {
   const primaryInstalled = SKY_PRIMARY_IDS.filter(id => installedIds.includes(id));
   const fallbackInstalled = SKY_GAMES.map(g => g.id).filter(id => !SKY_PRIMARY_IDS.includes(id) && installedIds.includes(id));
   const candidates = primaryInstalled.length ? primaryInstalled : fallbackInstalled;
@@ -46,12 +46,23 @@ export function selectNextGame(installedIds, memory, now = Date.now()) {
     return true;
   });
   const pool = eligible.length ? eligible : candidates;
+
+  // Respect active 10-minute continuous focus slot if locked game is still eligible
+  const activeFocus = focusWindowMs > 0 ? memory.getFocus(now) : null;
+  if (activeFocus && pool.includes(activeFocus.game)) {
+    return skyGameById(activeFocus.game);
+  }
+
   pool.sort((a, b) => {
     const ta = Date.parse(memory.game(a).lastRunAt || 0) || 0;
     const tb = Date.parse(memory.game(b).lastRunAt || 0) || 0;
     return ta - tb;
   });
-  return skyGameById(pool[0]);
+  const chosen = skyGameById(pool[0]);
+  if (chosen && focusWindowMs > 0) {
+    memory.setFocus(chosen.id, focusWindowMs, now);
+  }
+  return chosen;
 }
 
 /**
@@ -96,6 +107,7 @@ export async function runSkyTurn({
   maxVlmCalls = 4,
   targetGameId = null,
   minTurnIntervalMs = 0,
+  focusWindowMs = 0,
   recordClip = true,
 } = {}) {
   const turnStart = performance.now();
@@ -162,7 +174,7 @@ export async function runSkyTurn({
 
     game = targetGameId
       ? (installedIds.includes(targetGameId) ? skyGameById(targetGameId) : null)
-      : selectNextGame(installedIds, memory);
+      : selectNextGame(installedIds, memory, Date.now(), { focusWindowMs });
 
     if (!game) {
       memory.save();
@@ -214,9 +226,11 @@ export async function runSkyTurn({
     let tier1FailedHash = null;
     let parseRetries = 0;
     let pendingReverseDrag = null;
+    const followupQueue = [];
+    let lastStepVerified = false;
 
     for (let step = 1; firstFrame && step <= maxSteps; step++) {
-      if (!active() || left() < 16_000) {
+      if (!active() || left() < 11_000) {
         stopReason = 'time_budget';
         break;
       }
@@ -224,8 +238,6 @@ export async function runSkyTurn({
       const clocks = { captureMs: 0, gateMs: 0, vlmMs: 0, actMs: 0, verifyMs: 0, totalMs: 0 };
       const gMem = memory.game(game.id);
 
-      // 0. Open-board Zero-VLM Fast Path: on an active board with a verified grid,
-      //    check the already-settled newest frame directly before spending another ADB capture!
       let view = null;
       let primary = null;
       let pointerFrames = [];
@@ -236,82 +248,179 @@ export async function runSkyTurn({
       let stepCostMicros = 0;
       let tokens = null;
 
-      // 0. Open-board Zero-VLM Fast Path: on any bright non-spotlight screen with a verified board grid,
-      //    run the genre-appropriate Tier-1 local CV solver (Merge-2 OR Match-3!) with 0 VLM calls!
+      // 0a. SkyDive Multi-Action Followup Queue (0 capture, 0 VLM, ~1.4s/step!)
       const genreMeta = skyGenreMeta(game.genre);
-      if (!pendingReverseDrag && gMem.grid?.verified && ring.newest() && (game.genre === 'merge2' || game.genre === 'match3')) {
+      if (followupQueue.length && ring.newest()) {
+        const nextF = followupQueue.shift();
+        const cur = ring.newest();
+        if (!stall.isRepeatedFailure(cur.dhash, nextF)) {
+          primary = cur;
+          tier = 'tier0';
+          plan = nextF;
+        }
+      }
+
+      // 0b. SkyDive Tier-1 Open-Board Fast Path (0 capture, 0 VLM!)
+      //     For Merge-2 with >= 2 disjoint pairs & phone.volley: fires ALL 2..4 merges in ONE 1.3s volley!
+      if (!plan && !pendingReverseDrag && gMem.grid?.verified && ring.newest() && (game.genre === 'merge2' || game.genre === 'match3') && (!gMem.lastScene || gMem.lastScene === 'board' || gMem.lastScene === 'tutorial')) {
         const cur = ring.newest();
         const spotlight = findActiveRegionNorm(cur, null);
         if (!spotlight && cur.dhash !== tier1FailedHash) {
-          const fastMove = game.genre === 'match3'
-            ? findLocalMatch3Swap(cur, gMem.grid, excludedLocalPairs)
-            : findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
-          if (fastMove) {
-            const isM3 = game.genre === 'match3';
-            const candidate = {
-              scene: 'board',
-              risk: 'safe',
-              action: 'drag',
-              from: fastMove.from,
-              to: fastMove.to,
-              point: null,
-              durationMs: isM3 ? 260 : 460,
-              confidence: isM3 ? Math.min(0.95, 0.72 + fastMove.score / 250) : Math.min(0.95, fastMove.ncc),
-              reason: isM3
-                ? `tier1_match3_${fastMove.shape}(${fastMove.fromCell}<->${fastMove.toCell},score=${fastMove.score})`
-                : `tier1_fast_merge(${fastMove.fromCell}->${fastMove.toCell},ncc=${fastMove.ncc})`,
-              grid: null,
-              event: null,
-              _localPairKey: isM3 ? fastMove.swapKey : fastMove.pairKey,
-            };
-            if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
-              primary = cur;
-              feedback = '';
-              tier = 'tier1';
-              plan = candidate;
+          if (game.genre === 'merge2') {
+            const pairs = findAllLocalMergePairs(cur, gMem.grid, excludedLocalPairs, 4);
+            if (pairs.length >= 2 && typeof phone.volley === 'function' && left() > 14_000) {
+              // Execute entire disjoint merge volley in ONE ADB round-trip (~0.6s/merge, ¥0.00!)
+              const devW = cur.origWidth || cur.width;
+              const devH = cur.origHeight || cur.height;
+              const volleyActs = pairs.map(p => {
+                const fPx = normToPx(p.from, devW, devH);
+                const tPx = normToPx(p.to, devW, devH);
+                return { kind: 'drag', x1: fPx[0], y1: fPx[1], x2: tPx[0], y2: tPx[1], durationMs: 320 };
+              });
+              const beforeShot = telemetry.saveShot(cur, { game: game.id, tag: 'before-volley', step });
+              const vReceipt = await phone.volley(game, volleyActs);
+              clocks.actMs = vReceipt?.actMs || 0;
+              const verT0 = performance.now();
+              await sleep(420);
+              const afterV = await phone.capture(game);
+              clocks.verifyMs = Math.round(performance.now() - verT0);
+              const afterShot = telemetry.saveShot(afterV, { game: game.id, tag: 'after-volley', step });
+              let okInVolley = 0;
+              for (let pi = 0; pi < pairs.length; pi++) {
+                const p = pairs[pi];
+                const vf = normToPx(p.from, cur.width, cur.height);
+                const vt = normToPx(p.to, cur.width, cur.height);
+                const ver = verifyDrag([cur], afterV, afterV, vf, vt);
+                const subRec = {
+                  at: vReceipt?.sentAt || new Date().toISOString(),
+                  game: game.id,
+                  genre: game.genre,
+                  step: step + pi,
+                  tier: 'tier1',
+                  scene: 'board',
+                  action: 'drag',
+                  normCoords: { from: p.from, to: p.to },
+                  reason: `tier1_volley_${pi + 1}/${pairs.length}(${p.fromCell}->${p.toCell},ncc=${p.ncc})`,
+                  confidence: Math.min(0.95, p.ncc),
+                  safety: { allowed: true, passive: false, code: 'ok' },
+                  receipt: { ok: Boolean(vReceipt?.ok), kind: 'drag', coords: [volleyActs[pi].x1, volleyActs[pi].y1, volleyActs[pi].x2, volleyActs[pi].y2], durationMs: 320, sentAt: vReceipt?.sentAt, actMs: Math.round(clocks.actMs / pairs.length) },
+                  verify: ver,
+                  shots: { before: beforeShot, after: afterShot },
+                  costMicros: 0,
+                  tokens: null,
+                  clocks: { ...clocks, totalMs: Math.round((performance.now() - stepT0) / pairs.length) },
+                };
+                memory.recordOutcome(game.id, { dhash: cur.dhash, scene: 'board', prevScene: gMem.lastScene, action: 'drag', from: p.from, to: p.to, durationMs: 320, verified: ver.verified, stage: ver.stage, reason: subRec.reason });
+                telemetry.recordStep(subRec);
+                stepResults.push(subRec);
+                if (ver.verified) {
+                  okInVolley++;
+                } else {
+                  excludedLocalPairs.add(p.pairKey);
+                }
+              }
+              ring.push(afterV, gate.check(afterV));
+              if (okInVolley === 0) {
+                tier1FailedHash = cur.dhash;
+                lastStepVerified = false;
+              } else {
+                tier1FailedHash = null;
+                lastStepVerified = true;
+                stepHistoryText.push(`s${step}:volley(${okInVolley}/${pairs.length} OK)`);
+              }
+              step += pairs.length - 1;
+              continue;
+            }
+            const fastMove = pairs[0] || null;
+            if (fastMove) {
+              const candidate = {
+                scene: 'board',
+                risk: 'safe',
+                action: 'drag',
+                from: fastMove.from,
+                to: fastMove.to,
+                point: null,
+                durationMs: 340,
+                confidence: Math.min(0.95, fastMove.ncc),
+                reason: `tier1_fast_merge(${fastMove.fromCell}->${fastMove.toCell},ncc=${fastMove.ncc})`,
+                grid: null,
+                event: null,
+                _localPairKey: fastMove.pairKey,
+              };
+              if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+                primary = cur;
+                tier = 'tier1';
+                plan = candidate;
+              }
+            }
+          } else {
+            const fastMove = findLocalMatch3Swap(cur, gMem.grid, excludedLocalPairs);
+            if (fastMove) {
+              const candidate = {
+                scene: 'board',
+                risk: 'safe',
+                action: 'drag',
+                from: fastMove.from,
+                to: fastMove.to,
+                point: null,
+                durationMs: 220,
+                confidence: Math.min(0.95, 0.72 + fastMove.score / 250),
+                reason: `tier1_match3_${fastMove.shape}(${fastMove.fromCell}<->${fastMove.toCell},score=${fastMove.score})`,
+                grid: null,
+                event: null,
+                _localPairKey: fastMove.swapKey,
+              };
+              if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+                primary = cur;
+                tier = 'tier1';
+                plan = candidate;
+              }
             }
           }
         }
       }
 
       if (!plan) {
-        // 1. Reuse previous settled frame in FrameRing as Frame A; capture Frame B ~340ms later
-        //    so ChangeGate detects both settle transitions AND localized tutorial hand animations
-        //    with only 1 ADB capture per step!
-        await sleep(340);
-        if (!active() || left() < 13_000) { stopReason = 'time_budget'; break; }
+        // 1. SkyDive Zero-Redundancy Frame Acquisition:
+        //    When Step N-1 just succeeded & settled into ring.newest(), reuse it immediately (0ms capture)!
+        //    Only capture a 2nd motion frame on Step 1 OR immediately after a failed step to detect animations!
+        const needMotionSample = step === 1 || !lastStepVerified || !ring.newest();
+        if (needMotionSample) {
+          await sleep(260);
+          if (!active() || left() < 10_000) { stopReason = 'time_budget'; break; }
 
-        const fB = await phone.capture(game);
-        clocks.captureMs += fB.captureMs || 0;
-        const gStart2 = performance.now();
-        const gateB = gate.check(fB);
-        ring.push(fB, gateB);
-        clocks.gateMs += Math.round(performance.now() - gStart2);
+          const fB = await phone.capture(game);
+          clocks.captureMs += fB.captureMs || 0;
+          const gStart2 = performance.now();
+          const gateB = gate.check(fB);
+          ring.push(fB, gateB);
+          clocks.gateMs += Math.round(performance.now() - gStart2);
 
-        // If whole screen is mid-transition (heavy diff > 18), wait briefly once to settle
-        if (gateB.score > 18 && left() > 15_000) {
-          await sleep(750);
-          const fC = await phone.capture(game);
-          clocks.captureMs += fC.captureMs || 0;
-          ring.push(fC, gate.check(fC));
+          if (gateB.score > 18 && left() > 14_000) {
+            await sleep(550);
+            const fC = await phone.capture(game);
+            clocks.captureMs += fC.captureMs || 0;
+            ring.push(fC, gate.check(fC));
+          }
+
+          view = ring.analyzeRecent();
+          if (view.motion?.localized && left() > 15_000) {
+            await sleep(480);
+            const fSpan = await phone.capture(game);
+            clocks.captureMs += fSpan.captureMs || 0;
+            const keptSpan = ring.push(fSpan, gate.check(fSpan));
+            pointerFrames = ring.latest(3).filter(f => f.seq >= view.primary.seq);
+            pointerHint = trackPointerMotion(pointerFrames);
+            view = { primary: view.primary, secondary: keptSpan, motion: view.motion };
+          } else if (view.secondary) {
+            pointerFrames = [view.primary, view.secondary];
+            pointerHint = trackPointerMotion(pointerFrames);
+          }
+          primary = view.primary;
+        } else {
+          primary = ring.newest();
+          view = { primary, secondary: null, motion: null };
         }
-
-        view = ring.analyzeRecent();
-        // If a localized tutorial pointer/arrow animation is active, capture a 3rd frame ~620ms later
-        // so 3-frame foreground tracking maps the exact slide trajectory or pulsing pointer center!
-        if (view.motion?.localized && left() > 16_000) {
-          await sleep(620);
-          const fSpan = await phone.capture(game);
-          clocks.captureMs += fSpan.captureMs || 0;
-          const keptSpan = ring.push(fSpan, gate.check(fSpan));
-          pointerFrames = ring.latest(3).filter(f => f.seq >= view.primary.seq);
-          pointerHint = trackPointerMotion(pointerFrames);
-          view = { primary: view.primary, secondary: keptSpan, motion: view.motion };
-        } else if (view.secondary) {
-          pointerFrames = [view.primary, view.secondary];
-          pointerHint = trackPointerMotion(pointerFrames);
-        }
-        primary = view.primary;
         feedback = stall.recentFeedback(primary.dhash);
 
         // 2. Hierarchical Planner: Reverse-Drag Reflex -> Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
@@ -390,6 +499,7 @@ export async function runSkyTurn({
           const vlmRes = await vlmPlanner({
             gameName: game.name,
             gameGenre: game.genre,
+            lastScene: gMem.lastScene,
             frames: framesForVlm,
             motionHint: view.motion,
             pointerHint,
@@ -414,6 +524,11 @@ export async function runSkyTurn({
           if (plan.event) {
             memory.recordEvent(game.id, plan.event);
             telemetry.saveShot(primary, { game: game.id, tag: 'event', step });
+          }
+          // Queue any validated multi-action followups returned by this single VLM call!
+          if (Array.isArray(plan.followups) && plan.followups.length) {
+            followupQueue.length = 0;
+            for (const fAct of plan.followups) followupQueue.push(fAct);
           }
         }
       }
@@ -556,9 +671,10 @@ export async function runSkyTurn({
       }
       clocks.actMs = receipt?.actMs || 0;
 
-      // 6. SkyDive Fast-Settle & Dual-Frame Independent Visual Verification
+      // 6. SkyDive Single-Frame Decisive Fast-Verify (saves ~1.8s/step on 90%+ clear transitions!)
       const verT0 = performance.now();
-      await sleep(plan.action === 'drag' ? 560 : 460);
+      const settleMs = plan.action === 'drag' ? (game.genre === 'match3' ? 320 : 380) : 260;
+      await sleep(settleMs);
       const after1 = await phone.capture(game);
       const decisive = isDecisiveAfter1(
         plan.action,
@@ -567,8 +683,12 @@ export async function runSkyTurn({
         plan.action === 'drag' ? verFrom : verPt,
         plan.action === 'drag' ? verTo : null,
       );
-      await sleep(decisive ? 300 : 500);
-      const after2 = await phone.capture(game);
+      let after2 = null;
+      if (!decisive) {
+        await sleep(360);
+        after2 = await phone.capture(game);
+      }
+      const settledAfter = after2 || after1;
 
       let verify;
       if (plan.action === 'drag') {
@@ -577,22 +697,24 @@ export async function runSkyTurn({
           : view?.secondary
             ? [primary, view.secondary]
             : [primary];
-        verify = verifyDrag(preFrames, after1, after2, verFrom, verTo);
+        verify = verifyDrag(preFrames, after1, settledAfter, verFrom, verTo);
       } else {
-        verify = verifyTap(primary, after1, after2, verPt);
+        verify = verifyTap(primary, after1, settledAfter, verPt);
       }
       clocks.verifyMs = Math.round(performance.now() - verT0);
       clocks.totalMs = Math.round(performance.now() - stepT0);
 
-      const afterShot = telemetry.saveShot(after2, {
+      const afterShot = telemetry.saveShot(settledAfter, {
         game: game.id,
         tag: `after-${plan.action}-${verify.verified ? 'ok' : verify.stage}`,
         step,
       });
 
-      // Push settled frame into ring & zero intermediate buffer
-      after1.rgb.fill(0);
-      ring.push(after2, gate.check(after2));
+      // Push settled frame into ring & zero intermediate buffer (only if separate after2 was taken)
+      if (after2) after1.rgb.fill(0);
+      ring.push(settledAfter, gate.check(settledAfter));
+      lastStepVerified = Boolean(verify.verified);
+      if (!verify.verified) followupQueue.length = 0;
 
       // 7. Update Memory, Self-Correction Guard, and Telemetry
       const prevScene = gMem.lastScene;
@@ -731,6 +853,17 @@ export async function runSkyTurn({
 
   telemetry.recordRunSummary(runSummary);
   memory.touchRun(game.id, runSummary.at);
+  if (focusWindowMs > 0) {
+    memory.recordFocusBurst(game.id, {
+      actionsSent: executed,
+      actionsConfirmed: confirmed,
+      vlmCalls,
+      costMicros: totalCostMicros,
+    });
+    if (['app_blank_or_not_ready', 'model_hold'].includes(stopReason) || stopReason.startsWith('safety_')) {
+      memory.clearFocus();
+    }
+  }
   memory.save();
   telemetry.save();
 

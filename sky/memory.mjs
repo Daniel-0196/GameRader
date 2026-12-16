@@ -55,6 +55,7 @@ export class SkyMemory {
       if (parsed?.schema === 'sky-memory/v1' && parsed.games && typeof parsed.games === 'object') {
         if (!Array.isArray(parsed.installed)) parsed.installed = [];
         if (typeof parsed.installedAt !== 'string') parsed.installedAt = null;
+        if (!parsed.focus || typeof parsed.focus !== 'object') parsed.focus = null;
         // Auto-heal any previously stored narrowed or unverified parroted board grid
         // and hydrate v3 genre/meta/tips/uiGraph fields cleanly for backward compatibility
         for (const [id, g] of Object.entries(parsed.games)) {
@@ -317,6 +318,49 @@ export class SkyMemory {
 
   getInstalled() {
     return { at: this.data.installedAt || null, apps: Array.isArray(this.data.installed) ? this.data.installed : [] };
+  }
+
+  /**
+   * 10-minute continuous focus slot lock: keeps consecutive bursts focused on ONE game
+   * for the full slot window before cleanly rotating to the next game.
+   */
+  getFocus(now = Date.now()) {
+    const f = this.data.focus;
+    if (!f || !f.game || !f.untilAt) return null;
+    const until = Date.parse(f.untilAt);
+    if (!Number.isFinite(until) || now >= until) return null;
+    return f;
+  }
+
+  setFocus(gameId, durationMs = 9 * 60_000, now = Date.now()) {
+    const cur = this.getFocus(now);
+    if (cur && cur.game === gameId) return cur;
+    const f = {
+      game: gameId,
+      startedAt: new Date(now).toISOString(),
+      untilAt: new Date(now + durationMs).toISOString(),
+      bursts: 0,
+      actionsSent: 0,
+      actionsConfirmed: 0,
+      vlmCalls: 0,
+      costMicros: 0,
+    };
+    this.data.focus = f;
+    return f;
+  }
+
+  recordFocusBurst(gameId, { actionsSent = 0, actionsConfirmed = 0, vlmCalls = 0, costMicros = 0 } = {}) {
+    const f = this.data.focus;
+    if (!f || f.game !== gameId) return;
+    f.bursts = (f.bursts || 0) + 1;
+    f.actionsSent = (f.actionsSent || 0) + actionsSent;
+    f.actionsConfirmed = (f.actionsConfirmed || 0) + actionsConfirmed;
+    f.vlmCalls = (f.vlmCalls || 0) + vlmCalls;
+    f.costMicros = (f.costMicros || 0) + costMicros;
+  }
+
+  clearFocus() {
+    this.data.focus = null;
   }
 
   lastGlobalRunAt() {

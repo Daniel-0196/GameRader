@@ -459,13 +459,13 @@ export function patchMetrics(frameBefore, frameAfter, cx, cy, radius = 36) {
 }
 
 /**
- * Generic cross-game Tier-1 Local Merge-Pair Finder.
- * Given a learned board grid ({ x0, y0, x1, y1, cols, rows } in 0..999 normalized coords),
- * scans all cells in pure Node (~5ms, 0 VLM calls) to find the highest-confidence matching pair.
+ * Generic cross-game Tier-1 Disjoint Merge-Pair Volley Finder.
+ * Scans all vivid occupied cells in ~2ms (0 VLM calls) and returns up to `maxPairs`
+ * vertex-disjoint high-confidence matching pairs so SkyEngine can fire an entire merge volley in ~1.5s!
  */
-export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
-  if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return null;
-  if (grid.cols < 4 || grid.cols > 10 || grid.rows < 4 || grid.rows > 12) return null;
+export function findAllLocalMergePairs(frame, grid, excludedPairs = new Set(), maxPairs = 4) {
+  if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return [];
+  if (grid.cols < 4 || grid.cols > 10 || grid.rows < 4 || grid.rows > 12) return [];
   const { width, height, rgb } = frame;
   const gx0 = (grid.x0 / 1000) * width;
   const gy0 = (grid.y0 / 1000) * height;
@@ -473,7 +473,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
   const gy1 = (grid.y1 / 1000) * height;
   const cellW = (gx1 - gx0) / grid.cols;
   const cellH = (gy1 - gy0) / grid.rows;
-  if (cellW < 22 || cellH < 22 || cellW > 200 || cellH > 200) return null;
+  if (cellW < 22 || cellH < 22 || cellW > 200 || cellH > 200) return [];
 
   const S = 12; // 12x12 inner patch per cell
   const cells = [];
@@ -509,7 +509,6 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       // Vivid occupied mergeable item: rejects muted pastel fog plates, cardboard crates, and empty tiles!
       const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.28 && hiSatRatio >= 0.18;
       if (occupied) {
-        // Normalize vector for fast cosine/NCC
         let vMean = 0;
         for (let i = 0; i < vec.length; i++) vMean += vec[i];
         vMean /= vec.length;
@@ -531,7 +530,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
     }
   }
 
-  let best = null;
+  const candidates = [];
   for (let i = 0; i < cells.length; i++) {
     for (let j = i + 1; j < cells.length; j++) {
       const a = cells[i], b = cells[j];
@@ -547,30 +546,46 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       const mad = madSum / a.vec.length;
       if (ncc >= 0.90 && mad <= 22) {
         const manhattan = Math.abs(a.r - b.r) + Math.abs(a.c - b.c);
-        // Favor vivid high-contrast unlocked pairs over dimmed/cloth-covered clones
         const vividBonus = Math.min(a.hiSatRatio, b.hiSatRatio) * 0.15 + Math.min(a.stdL, b.stdL) * 0.0012;
         const score = ncc - mad * 0.003 + vividBonus - (manhattan === 1 ? 0 : 0.01);
-        // Always drag FROM the brighter/more saturated (unlocked) tile TO the dimmer tile
         const aBright = a.meanL + a.meanSat * 45;
         const bBright = b.meanL + b.meanSat * 45;
         const src = aBright >= bBright ? a : b;
         const dst = aBright >= bBright ? b : a;
-        if (!best || score > best.score) {
-          best = {
-            score: Number(score.toFixed(4)),
-            ncc: Number(ncc.toFixed(3)),
-            mad: Number(mad.toFixed(2)),
-            fromCell: [src.r, src.c],
-            toCell: [dst.r, dst.c],
-            from: [src.nx, src.ny],
-            to: [dst.nx, dst.ny],
-            pairKey: key1,
-          };
-        }
+        candidates.push({
+          score: Number(score.toFixed(4)),
+          ncc: Number(ncc.toFixed(3)),
+          mad: Number(mad.toFixed(2)),
+          fromCell: [src.r, src.c],
+          toCell: [dst.r, dst.c],
+          from: [src.nx, src.ny],
+          to: [dst.nx, dst.ny],
+          pairKey: key1,
+          _a: `${src.r},${src.c}`,
+          _b: `${dst.r},${dst.c}`,
+        });
       }
     }
   }
-  return best;
+  candidates.sort((x, y) => y.score - x.score);
+  const picked = [];
+  const used = new Set();
+  for (const cand of candidates) {
+    if (used.has(cand._a) || used.has(cand._b)) continue;
+    used.add(cand._a);
+    used.add(cand._b);
+    const { _a, _b, ...clean } = cand;
+    picked.push(clean);
+    if (picked.length >= maxPairs) break;
+  }
+  return picked;
+}
+
+/**
+ * Generic cross-game Tier-1 Local Merge-Pair Finder (single best pair).
+ */
+export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
+  return findAllLocalMergePairs(frame, grid, excludedPairs, 1)[0] || null;
 }
 
 // Crisp 3x5 bitmap font for digits 0..9 used in universal non-occluding VLM coordinate rulers & SoM tags.

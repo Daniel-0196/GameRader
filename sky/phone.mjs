@@ -88,6 +88,8 @@ export function createSkyPhone({
   let lastOwnActivityTs = null;
   let preferredCapture = captureMode === 'auto' ? null : captureMode;
   let routeCheckedAt = 0;
+  let lastStateCache = null;
+  let lastStateAt = 0;
 
   function loadSavedActivity() {
     if (!sessionFile) return null;
@@ -175,7 +177,10 @@ export function createSkyPhone({
     );
   }
 
-  async function readState({ requireInitialIdle = false, checkTakeover = true } = {}) {
+  async function readState({ requireInitialIdle = false, checkTakeover = true, maxCacheMs = 0 } = {}) {
+    if (!requireInitialIdle && maxCacheMs > 0 && lastStateCache && (performance.now() - lastStateAt) <= maxCacheMs) {
+      return lastStateCache;
+    }
     const raw = await adb(['shell', STATE_CMD]);
     const st = parsePhoneState(raw);
     ensure(st.unlocked && st.awake, 'PHONE_LOCKED_OR_ASLEEP');
@@ -198,6 +203,8 @@ export function createSkyPhone({
         ensure(false, 'HUMAN_TAKEOVER');
       }
     }
+    lastStateCache = st;
+    lastStateAt = performance.now();
     return st;
   }
 
@@ -208,6 +215,8 @@ export function createSkyPhone({
       lastOwnActivityTs = st.activityTs;
       saveOwnActivity(st.activityTs);
     }
+    lastStateCache = st;
+    lastStateAt = performance.now();
     return st;
   }
 
@@ -297,7 +306,8 @@ export function createSkyPhone({
     async capture(game) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
-      const before = await readState({ checkTakeover: true });
+      // Fast pre-check reuses <650ms state cache; post-capture ALWAYS performs fresh takeover & sensitive check!
+      const before = await readState({ checkTakeover: true, maxCacheMs: 650 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
 
       let frame;
@@ -350,10 +360,10 @@ export function createSkyPhone({
       const pkg = targetPkg(game);
       const ix = Math.round(x), iy = Math.round(y);
       ensure(ix >= 10 && ix <= 710 && iy >= 32 && iy <= 1250, 'COORDS_OUT_OF_BOUNDS');
-      const before = await readState({ checkTakeover: true });
+      const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
       const t0 = performance.now();
-      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { forceRoute: true, timeout: 5000 });
+      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { timeout: 5000 });
       const actMs = Math.round(performance.now() - t0);
       const sentAt = new Date().toISOString();
       const after = await refreshOwnActivityTs();
@@ -368,24 +378,24 @@ export function createSkyPhone({
       };
     },
 
-    async drag(game, x1, y1, x2, y2, durationMs = 460) {
+    async drag(game, x1, y1, x2, y2, durationMs = 340) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
       const ix1 = Math.round(x1), iy1 = Math.round(y1);
       const ix2 = Math.round(x2), iy2 = Math.round(y2);
-      const dur = Math.max(200, Math.min(1200, Math.round(durationMs)));
+      const dur = Math.max(180, Math.min(1200, Math.round(durationMs)));
       ensure(
         ix1 >= 10 && ix1 <= 710 && ix2 >= 10 && ix2 <= 710 &&
         iy1 >= 32 && iy1 <= 1250 && iy2 >= 32 && iy2 <= 1250 &&
         Math.hypot(ix2 - ix1, iy2 - iy1) >= 24,
         'DRAG_OUT_OF_BOUNDS',
       );
-      const before = await readState({ checkTakeover: true });
+      const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
       const t0 = performance.now();
       const out = await adb(
         ['shell', 'input', 'swipe', String(ix1), String(iy1), String(ix2), String(iy2), String(dur)],
-        { forceRoute: true, timeout: 6000 },
+        { timeout: 6000 },
       );
       const actMs = Math.round(performance.now() - t0);
       const sentAt = new Date().toISOString();
@@ -395,6 +405,54 @@ export function createSkyPhone({
         kind: 'drag',
         coords: [ix1, iy1, ix2, iy2],
         durationMs: dur,
+        sentAt,
+        actMs,
+        focusBefore: before.pkg,
+        focusAfter: after.pkg,
+      };
+    },
+
+    /**
+     * SkyDive-grade multi-action volley: sends 2..4 validated taps/drags in ONE single ADB shell
+     * round-trip (~0.5s/move total!) followed by fresh takeover & foreground verification.
+     */
+    async volley(game, actions) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const pkg = targetPkg(game);
+      ensure(Array.isArray(actions) && actions.length >= 1 && actions.length <= 4, 'VOLLEY_BAD_LEN');
+      const cmds = [];
+      for (const a of actions) {
+        if (a.kind === 'drag') {
+          const ix1 = Math.round(a.x1), iy1 = Math.round(a.y1);
+          const ix2 = Math.round(a.x2), iy2 = Math.round(a.y2);
+          const dur = Math.max(180, Math.min(800, Math.round(a.durationMs || 320)));
+          ensure(
+            ix1 >= 10 && ix1 <= 710 && ix2 >= 10 && ix2 <= 710 &&
+            iy1 >= 32 && iy1 <= 1250 && iy2 >= 32 && iy2 <= 1250 &&
+            Math.hypot(ix2 - ix1, iy2 - iy1) >= 24,
+            'DRAG_OUT_OF_BOUNDS',
+          );
+          cmds.push(`input swipe ${ix1} ${iy1} ${ix2} ${iy2} ${dur}`);
+        } else if (a.kind === 'tap') {
+          const ix = Math.round(a.x), iy = Math.round(a.y);
+          ensure(ix >= 10 && ix <= 710 && iy >= 32 && iy <= 1250, 'COORDS_OUT_OF_BOUNDS');
+          cmds.push(`input tap ${ix} ${iy}`);
+        } else {
+          ensure(false, 'VOLLEY_BAD_KIND');
+        }
+      }
+      const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
+      ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+      const t0 = performance.now();
+      const script = cmds.join(' && sleep 0.08 && ');
+      const out = await adb(['shell', script], { timeout: 9000 });
+      const actMs = Math.round(performance.now() - t0);
+      const sentAt = new Date().toISOString();
+      const after = await refreshOwnActivityTs();
+      return {
+        ok: out.length === 0,
+        kind: 'volley',
+        count: actions.length,
         sentAt,
         actMs,
         focusBefore: before.pkg,
