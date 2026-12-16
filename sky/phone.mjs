@@ -424,22 +424,21 @@ export function createSkyPhone({
 
     async probeInstalled(games = SKY_GAMES) {
       ensure(sessionVerified, 'NO_SESSION');
-      // Single batched shell check (~80ms) for all pinned catalog packages
-      const lines = games.map(g =>
-        `if pm path ${g.pkg} >/dev/null 2>&1; then v=$(dumpsys package ${g.pkg} | grep -m1 'versionName=' | sed 's/.*versionName=//'); echo "${g.id}=1:$v"; else echo "${g.id}=0:"; fi`,
-      );
-      const out = await adb(['shell', lines.join('\n')], { timeout: 8000, maxBuffer: 16384 });
-      const found = [];
-      const map = new Map();
+      // Single ultra-fast (~45ms) read-only package listing, zero stderr
+      const out = await adb(['shell', 'pm list packages 2>/dev/null'], { timeout: 6000, maxBuffer: 65536 });
+      const installedPkgs = new Set();
       for (const raw of out.split(/\r?\n/)) {
-        const m = /^([a-z0-9_]+)=([01]):(.*)$/.exec(raw.trim());
-        if (m) map.set(m[1], { installed: m[2] === '1', version: m[3].trim() || null });
+        const m = /^package:([a-zA-Z0-9_.]+)$/.exec(raw.trim());
+        if (m) installedPkgs.add(m[1]);
       }
-      for (const g of games) {
-        const hit = map.get(g.id) || { installed: false, version: null };
-        found.push({ id: g.id, name: g.name, pkg: g.pkg, genre: g.genre, installed: hit.installed, version: hit.version });
-      }
-      return found;
+      return games.map(g => ({
+        id: g.id,
+        name: g.name,
+        pkg: g.pkg,
+        genre: g.genre,
+        installed: installedPkgs.has(g.pkg),
+        version: null,
+      }));
     },
 
     /**
