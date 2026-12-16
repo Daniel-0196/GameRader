@@ -52,12 +52,13 @@ public final class PilotVlmClient {
         public final String thoughtZh; // Short Chinese danmaku thought!
         public final String progress;  // Visible level/energy/coins/objective
         public final String activity;  // Newly spotted live-ops event / pass / tournament banner or null
+        public final boolean isGenerator;
         public final boolean safe;
         public final String safetyReason;
 
         Decision(String modelUsed, long vlmMs, String scene, String risk, ActionItem primary,
                  List<ActionItem> followups, PilotVisionCore.Grid grid, String thoughtZh,
-                 String progress, String activity, boolean safe, String safetyReason) {
+                 String progress, String activity, boolean isGenerator, boolean safe, String safetyReason) {
             this.modelUsed = modelUsed;
             this.vlmMs = vlmMs;
             this.scene = scene;
@@ -68,6 +69,7 @@ public final class PilotVlmClient {
             this.thoughtZh = thoughtZh;
             this.progress = progress;
             this.activity = activity;
+            this.isGenerator = isGenerator;
             this.safe = safe;
             this.safetyReason = safetyReason;
         }
@@ -88,11 +90,11 @@ public final class PilotVlmClient {
         return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. Portrait 9:16 screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).\n"
                 + rules + "\n"
                 + "STRICT SAFETY: NEVER tap real-money prices ($/¥/€/£), shop offers, spend-gems, watch-ad, or account login. If only paid/ad/login exists, set risk='payment'|'ad'|'account' and action='hold' (or tap free X/Guest with risk='safe').\n"
-                + "MULTI-ACTION: When 1..3 additional obvious safe moves exist right now (e.g. extra identical merge pairs or 2-3 rapid generator/dice/Continue taps), include them in 'followups'.\n"
-                + "Output ONLY raw valid JSON (no markdown, 'thought_zh' <=20 Chinese chars, 'progress' = visible level/energy/coins or null, 'activity' = live-ops event/pass/tournament title if visible else null):\n"
+                + "MULTI-ACTION: When 1..5 additional obvious safe moves exist right now (e.g. extra identical merge pairs or 3-5 rapid generator/dice/Continue taps), include them in 'followups'.\n"
+                + "Output ONLY compact valid JSON (no markdown, 'thought_zh' <=16 Chinese chars, 'is_gen':true if tapping a generator/spawner):\n"
                 + "{\"scene\":\"tutorial|board|meta|minigame|event|story|popup|title|terms|loading\",\"risk\":\"safe|payment|account|ad\","
-                + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":340,"
-                + "\"grid\":null,\"followups\":[],\"progress\":\"Lv.1 · 体力100\",\"activity\":null,\"thought_zh\":\"点黄色种子袋产出食材\",\"reason\":\"short\"}";
+                + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":300,\"is_gen\":false,"
+                + "\"grid\":null,\"followups\":[],\"progress\":null,\"activity\":null,\"thought_zh\":\"点种子袋产出\",\"reason\":\"ok\"}";
     }
 
     public static Decision plan(
@@ -130,7 +132,7 @@ public final class PilotVlmClient {
         }
         sb.append("Output ONE compact JSON object.");
 
-        int maxTok = isStrong ? 1400 : 750;
+        int maxTok = isStrong ? 900 : 320;
         String lowerModel = model.toLowerCase();
         boolean isReasoningGen = lowerModel.startsWith("gpt-6") || lowerModel.startsWith("gpt-5")
                 || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
@@ -139,48 +141,52 @@ public final class PilotVlmClient {
         payload.put("model", model);
 
         if (isResponsesApi) {
-            // Native OpenAI Responses API (SkyDive's gpt-6.1-terra / gpt-6.1-sol fast path!)
+            // Native OpenAI Responses API — SkyDive speed mode: effort="none" (~1.2s!) on normal turns,
+            // auto-escalating to effort="low" + detail="high" ONLY when a previous move failed!
             payload.put("instructions", systemPrompt(genre));
             payload.put("max_output_tokens", maxTok);
+            payload.put("store", false);
             if (isReasoningGen) {
-                payload.put("reasoning", new JSONObject().put("effort", isStrong ? "medium" : "low"));
+                payload.put("reasoning", new JSONObject().put("effort", isStrong ? "low" : "none"));
             }
+            String imgDetail = isStrong ? "high" : "auto";
             JSONArray content = new JSONArray();
             if (prevMarkedJpegB64 != null) {
                 content.put(new JSONObject()
                         .put("type", "input_image")
                         .put("image_url", "data:image/jpeg;base64," + prevMarkedJpegB64)
-                        .put("detail", "high"));
+                        .put("detail", imgDetail));
             }
             content.put(new JSONObject()
                     .put("type", "input_image")
                     .put("image_url", "data:image/jpeg;base64," + curJpegB64)
-                    .put("detail", "high"));
+                    .put("detail", imgDetail));
             content.put(new JSONObject().put("type", "input_text").put("text", sb.toString()));
             JSONArray inputArr = new JSONArray();
             inputArr.put(new JSONObject().put("role", "user").put("content", content));
             payload.put("input", inputArr);
         } else {
             // Universal OpenAI Chat Completions API
+            String imgDetail = isStrong ? "high" : "auto";
             JSONArray userContent = new JSONArray();
             if (prevMarkedJpegB64 != null) {
                 JSONObject iu1 = new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64);
-                if (isOpenAi) iu1.put("detail", "high");
+                if (isOpenAi) iu1.put("detail", imgDetail);
                 userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu1));
             }
             JSONObject iu2 = new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64);
-            if (isOpenAi) iu2.put("detail", "high");
+            if (isOpenAi) iu2.put("detail", imgDetail);
             userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu2));
             userContent.put(new JSONObject().put("type", "text").put("text", sb.toString()));
 
             if (isReasoningGen) {
                 payload.put("max_completion_tokens", maxTok);
-                payload.put("reasoning_effort", isStrong ? "medium" : "low");
+                payload.put("reasoning_effort", isStrong ? "low" : "none");
             } else {
                 payload.put("temperature", 0);
                 payload.put("max_tokens", maxTok);
                 if (lowerModel.startsWith("gemini-")) {
-                    payload.put("reasoning_effort", "low");
+                    payload.put("reasoning_effort", isStrong ? "low" : "minimal");
                 } else if (lowerModel.startsWith("doubao-seed")) {
                     payload.put("thinking", new JSONObject().put("type", "disabled"));
                 }
@@ -273,11 +279,11 @@ public final class PilotVlmClient {
             }
         }
 
-        // Followups (up to 3 safe bonus moves)
+        // Followups (up to 5 safe bonus moves per VLM call for SkyDive burst speed!)
         List<ActionItem> followups = new ArrayList<>();
         JSONArray fArr = obj.optJSONArray("followups");
         if (safe && fArr != null) {
-            for (int i = 0; i < Math.min(3, fArr.length()); i++) {
+            for (int i = 0; i < Math.min(5, fArr.length()); i++) {
                 JSONObject fo = fArr.optJSONObject(i);
                 if (fo == null) continue;
                 String fa = fo.optString("action", "");
@@ -309,7 +315,11 @@ public final class PilotVlmClient {
             }
         }
 
-        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, progress, activity, safe, safetyReason);
+        boolean isGen = obj.optBoolean("is_gen", false)
+                || ("tap".equals(primary.action) && (thoughtZh.contains("发射器") || thoughtZh.contains("产出") || thoughtZh.contains("种子袋") || thoughtZh.contains("摊位")
+                || reason.toLowerCase().contains("generator") || reason.toLowerCase().contains("spawner") || reason.toLowerCase().contains("spawn")));
+
+        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, progress, activity, isGen, safe, safetyReason);
     }
 
     private static final class HttpResp {
@@ -325,6 +335,7 @@ public final class PilotVlmClient {
         conn.setReadTimeout(readMs);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Connection", "keep-alive");
         conn.setRequestProperty("Authorization", "Bearer " + apiKey);
         try (OutputStream os = conn.getOutputStream()) {
             os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
@@ -332,7 +343,7 @@ public final class PilotVlmClient {
         int code = conn.getResponseCode();
         InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
         String resp = readAll(is);
-        conn.disconnect();
+        // Do NOT call conn.disconnect() so Android's HTTP connection pool reuses the live TLS socket (~700ms saved/call!)
         return new HttpResp(code, resp);
     }
 

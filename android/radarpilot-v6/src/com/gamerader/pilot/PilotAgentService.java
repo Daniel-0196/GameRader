@@ -28,6 +28,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -60,7 +61,7 @@ import java.util.regex.Pattern;
  *   `session.json` / `before.png` / `after.png` / `event.png` telemetry handoff in app external files dir.
  */
 public final class PilotAgentService extends Service {
-    public static final String VERSION = "v6.1.0-native";
+    public static final String VERSION = "v6.2.0-native";
     public static final String PREFS = "radarpilot_v6";
     public static final String KEY_PROVIDER = "provider_idx";
     public static final String KEY_ENDPOINT = "endpoint";
@@ -114,6 +115,8 @@ public final class PilotAgentService extends Service {
 
     private final Object frameLock = new Object();
     private Bitmap latestBitmap;
+    private volatile long lastImageMs = 0L;
+    private volatile boolean loggedFirstFrame = false;
 
     private int screenW = 720;
     private int screenH = 1280;
@@ -266,7 +269,7 @@ public final class PilotAgentService extends Service {
         screenW = Math.max(360, dm.widthPixels);
         screenH = Math.max(640, dm.heightPixels);
 
-        float scale = Math.min(1f, 432f / (float) screenW);
+        float scale = Math.min(1f, 360f / (float) screenW);
         capW = Math.max(240, (Math.round(screenW * scale) / 2) * 2);
         capH = Math.max(360, (Math.round(screenH * scale) / 2) * 2);
         int capDpi = Math.max(120, Math.round(dm.densityDpi * scale));
@@ -363,6 +366,11 @@ public final class PilotAgentService extends Service {
         try {
             img = reader.acquireLatestImage();
             if (img == null) return;
+            long now = System.currentTimeMillis();
+            if (loggedFirstFrame && now - lastImageMs < 160L) {
+                return; // Throttle to ~6fps max so vivo GPU/GC stays ultra-cool!
+            }
+            lastImageMs = now;
             Image.Plane[] planes = img.getPlanes();
             if (planes == null || planes.length == 0) return;
             ByteBuffer buf = planes[0].getBuffer();
@@ -386,8 +394,12 @@ public final class PilotAgentService extends Service {
                 }
                 latestBitmap = clean;
             }
-        } catch (Throwable ignored) {
-            // Skip transient surface resize frame
+            if (!loggedFirstFrame) {
+                loggedFirstFrame = true;
+                Log.i("RadarPilotV6", "First MediaProjection frame captured: " + capW + "x" + capH);
+            }
+        } catch (Throwable t) {
+            Log.w("RadarPilotV6", "onImageAvailable error: " + t.getMessage());
         } finally {
             if (img != null) {
                 try { img.close(); } catch (Throwable ignored) {}
@@ -581,15 +593,11 @@ public final class PilotAgentService extends Service {
         }
         if (pkg == null) pkg = "";
         String lower = pkg.toLowerCase();
-        if (lower.contains("launcher")
-                || lower.equals("com.android.settings")
+        if (lower.equals("com.android.settings")
                 || lower.equals("com.android.packageinstaller")
                 || lower.equals("com.google.android.packageinstaller")
                 || lower.equals("com.android.permissioncontroller")) {
-            return new GameProfile("system", "桌面/设置", fallbackGenre, true);
-        }
-        if (lower.isEmpty() || "com.gamerader.pilot".equals(lower)) {
-            return new GameProfile("game", "当前游戏", fallbackGenre, false);
+            return new GameProfile("system", "系统设置", fallbackGenre, true);
         }
         if (lower.contains("fatmerge")) return new GameProfile("tasty", "Tasty Travels", "merge2", false);
         if (lower.contains("foodstars")) return new GameProfile("foodstars", "Foodstars", "merge2", false);
@@ -597,6 +605,10 @@ public final class PilotAgentService extends Service {
         if (lower.contains("merge.foodie") || lower.contains("yumtopia")) return new GameProfile("yumtopia", "Yumtopia", "merge2", false);
         if (lower.contains("royalmatch")) return new GameProfile("royalmatch", "Royal Match", "match3", false);
         if (lower.contains("monopolygo")) return new GameProfile("monopolygo", "Monopoly GO!", "board_dice", false);
+        if (lower.isEmpty() || "com.gamerader.pilot".equals(lower) || lower.contains("launcher") || lower.contains("upslide")) {
+            // Unity/Cocos full-screen games on vivo/Android 16 often omit window-state events when resumed from recents/launcher.
+            return new GameProfile("active_game", "当前游戏", fallbackGenre, false);
+        }
 
         int dot = pkg.lastIndexOf('.');
         String shortName = (dot >= 0 && dot + 1 < pkg.length()) ? pkg.substring(dot + 1) : pkg;
@@ -717,6 +729,8 @@ public final class PilotAgentService extends Service {
     private void runAutonomousLoop(int myGen) {
         String lastGameKey = "";
         PilotVisionCore.Grid learnedGrid = null;
+        int[] learnedGenerator = null;
+        int genBurstSinceVlm = 0;
         String lastScene = "board";
         int consecutiveFails = 0;
         int blankStreak = 0;
@@ -730,16 +744,18 @@ public final class PilotAgentService extends Service {
 
         while (!destroyed.get() && loopGen == myGen) {
             if (!agentActive) {
-                sleepQuiet(220);
+                sleepQuiet(180);
                 continue;
             }
             if (isManagedBudgetExceeded()) {
-                sleepQuiet(220);
+                sleepQuiet(180);
                 continue;
             }
             if (resetLoopRequested) {
                 resetLoopRequested = false;
                 learnedGrid = null;
+                learnedGenerator = null;
+                genBurstSinceVlm = 0;
                 lastScene = "board";
                 consecutiveFails = 0;
                 blankStreak = 0;
@@ -793,6 +809,8 @@ public final class PilotAgentService extends Service {
             if (!gameKey.equals(lastGameKey)) {
                 lastGameKey = gameKey;
                 learnedGrid = null;
+                learnedGenerator = null;
+                genBurstSinceVlm = 0;
                 lastScene = "board";
                 consecutiveFails = 0;
                 blankStreak = 0;
@@ -814,7 +832,9 @@ public final class PilotAgentService extends Service {
 
             Bitmap beforeBmp = snapshotBitmap();
             if (beforeBmp == null) {
-                sleepQuiet(250);
+                Log.w("RadarPilotV6", "snapshotBitmap returned null (waiting for MediaProjection frame)");
+                postDanmaku("看图等待", "等待屏幕帧输入…（可轻滑一下画面唤醒）", false);
+                sleepQuiet(700);
                 continue;
             }
 
@@ -840,14 +860,14 @@ public final class PilotAgentService extends Service {
             }
             blankStreak = 0;
 
-            // 2. Tier-1 On-Device Disjoint Merge-2 Volley (<1.5ms CV, ¥0.00!)
+            // 2. Tier-1 On-Device Disjoint Merge-2 Volley + Generator Reflex (<1.5ms CV, ¥0.00!)
             if ("merge2".equals(game.genre)
                     && learnedGrid != null
                     && consecutiveFails == 0
-                    && stepsSinceVlm < 4
+                    && stepsSinceVlm < 12
                     && ("board".equals(lastScene) || "tutorial".equals(lastScene))) {
                 List<PilotVisionCore.MergePair> volley = PilotVisionCore.findMerge2Volley(
-                        beforeFrame, learnedGrid, excludedPairs, 3);
+                        beforeFrame, learnedGrid, excludedPairs, 4);
                 if (!volley.isEmpty()) {
                     beforeBmp.recycle();
                     int volleyDone = 0;
@@ -861,14 +881,14 @@ public final class PilotAgentService extends Service {
                             excludedPairs.add(mp.key);
                             break;
                         }
-                        String thought = "本地CV 0元连合 (" + (vi + 1) + "/" + volley.size() + ")";
-                        postDanmaku("0元连合", thought, true);
-                        boolean dispatched = execDrag(mp.fx, mp.fy, mp.tx, mp.ty, 330);
+                        String thought = "极速0元连合 (" + (vi + 1) + "/" + volley.size() + ")";
+                        postDanmaku("0元秒合", thought, true);
+                        boolean dispatched = execDrag(mp.fx, mp.fy, mp.tx, mp.ty, 270);
                         if (!dispatched) {
                             vb.recycle();
                             break;
                         }
-                        sleepQuiet(420);
+                        sleepQuiet(330);
                         Bitmap va = snapshotBitmap();
                         if (va == null) {
                             vb.recycle();
@@ -884,6 +904,7 @@ public final class PilotAgentService extends Service {
                             confirmedSteps++;
                             volleyDone++;
                             stepsSinceVlm++;
+                            genBurstSinceVlm = 0;
                             updatePillVisual();
                             pushHistory(recentHistory, "T1_drag[" + mp.fx + "," + mp.fy + "->" + mp.tx + "," + mp.ty + "]:OK");
                         } else {
@@ -894,24 +915,64 @@ public final class PilotAgentService extends Service {
                     if (volleyDone > 0) {
                         continue;
                     }
+                } else if (learnedGenerator != null && genBurstSinceVlm < 2) {
+                    // 2b. Zero-VLM Learned Generator Tap Reflex: spawn 2 items in ~600ms, then loop immediately merges!
+                    beforeBmp.recycle();
+                    int spawned = 0;
+                    for (int gi = 0; gi < 2 && agentActive && !destroyed.get() && !isManagedBudgetExceeded(); gi++) {
+                        Bitmap gb = snapshotBitmap();
+                        if (gb == null) break;
+                        PilotVisionCore.Frame gf = PilotVisionCore.fromBitmap(gb);
+                        if (gf.isBlank) { gb.recycle(); break; }
+                        String thought = "极速连点发射器 (" + (gi + 1) + "/2)";
+                        postDanmaku("0元产出", thought, true);
+                        boolean gSent = execTap(learnedGenerator[0], learnedGenerator[1]);
+                        if (!gSent) { gb.recycle(); break; }
+                        sleepQuiet(290);
+                        Bitmap ga = snapshotBitmap();
+                        if (ga == null) { gb.recycle(); break; }
+                        PilotVisionCore.Frame gaf = PilotVisionCore.fromBitmap(ga);
+                        boolean gOk = PilotVisionCore.verifyTap(gf, gaf, learnedGenerator[0], learnedGenerator[1]);
+                        recordStepTelemetry("tier0", game.genre, "board", "tap",
+                                new int[]{learnedGenerator[0], learnedGenerator[1], -1, -1}, gOk, thought, 0L, null, null, null, gb, ga);
+                        gb.recycle();
+                        ga.recycle();
+                        if (gOk) {
+                            confirmedSteps++;
+                            spawned++;
+                            stepsSinceVlm++;
+                            updatePillVisual();
+                            pushHistory(recentHistory, "T0_gen[" + learnedGenerator[0] + "," + learnedGenerator[1] + "]:OK");
+                        } else {
+                            learnedGenerator = null; // Generator depleted/moved -> let VLM inspect!
+                            break;
+                        }
+                    }
+                    genBurstSinceVlm++;
+                    if (spawned > 0) {
+                        continue;
+                    }
                 }
             }
 
-            // 3. Tier-2 Direct Personal VLM (Fast model primary -> Strong model escalation on retry)
+            // 3. Tier-2 Direct Personal VLM (Fast effort="none" ~1.2s -> auto-escalate effort="low" on retry)
             boolean useStrong = consecutiveFails >= 1;
             String activeModel = useStrong ? strongModel : fastModel;
             String curJpegB64;
             try {
-                curJpegB64 = PilotVisionCore.encodeJpegBase64(beforeBmp, 78, null);
+                curJpegB64 = PilotVisionCore.encodeJpegBase64(beforeBmp, useStrong ? 78 : 66, null);
             } catch (Throwable t) {
                 beforeBmp.recycle();
-                sleepQuiet(300);
+                sleepQuiet(250);
                 continue;
             }
 
             if (useStrong) {
                 postDanmaku(shortModelTag(activeModel, true), "切换强推理复盘上一步坐标…", false);
+            } else {
+                postDanmaku(shortModelTag(activeModel, false), "正在看图思考下一步…", true);
             }
+            Log.i("RadarPilotV6", "Calling VLM model=" + activeModel + " game=" + game.name + " strong=" + useStrong);
 
             String curManagerHint;
             synchronized (sessionLock) {
@@ -934,6 +995,7 @@ public final class PilotAgentService extends Service {
             } catch (Throwable err) {
                 beforeBmp.recycle();
                 String msg = err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage();
+                Log.e("RadarPilotV6", "VLM call failed: " + msg);
                 postDanmaku("网络异常", "模型调用失败: " + msg, false);
                 consecutiveFails++;
                 if (consecutiveFails >= 3) {
@@ -950,6 +1012,7 @@ public final class PilotAgentService extends Service {
 
             lastScene = dec.scene;
             stepsSinceVlm = 0;
+            genBurstSinceVlm = 0;
             String modelTag = shortModelTag(activeModel, useStrong);
 
             if (dec.activity != null) {
@@ -1018,8 +1081,8 @@ public final class PilotAgentService extends Service {
                 continue;
             }
 
-            // Wait for game animation + blue touch trail fadeout (380ms) before verifying
-            sleepQuiet(430);
+            // Wait for game animation + blue touch trail settle before verifying
+            sleepQuiet("drag".equals(dec.primary.action) ? 350 : 290);
             Bitmap afterBmp = snapshotBitmap();
             if (afterBmp == null) {
                 beforeBmp.recycle();
@@ -1045,6 +1108,9 @@ public final class PilotAgentService extends Service {
                 if (dec.grid != null) {
                     learnedGrid = dec.grid;
                 }
+                if (dec.isGenerator && "tap".equals(dec.primary.action)) {
+                    learnedGenerator = new int[]{dec.primary.px, dec.primary.py};
+                }
                 updatePillVisual();
                 pushHistory(recentHistory, formatActionLog(dec.primary, "OK"));
 
@@ -1069,7 +1135,7 @@ public final class PilotAgentService extends Service {
                         fb.recycle();
                         break;
                     }
-                    sleepQuiet(420);
+                    sleepQuiet("drag".equals(fu.action) ? 340 : 280);
                     Bitmap fa = snapshotBitmap();
                     if (fa == null) {
                         fb.recycle();
