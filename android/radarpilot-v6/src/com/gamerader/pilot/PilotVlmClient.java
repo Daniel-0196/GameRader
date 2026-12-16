@@ -158,7 +158,7 @@ public final class PilotVlmClient {
         return (uncached * inRate + Math.max(0, cachedTok) * cacheRate + outputTok * outRate) / 1_000_000.0;
     }
 
-    private static String systemPrompt(String genre, HotConfig cfg) {
+    private static String systemPrompt(String genre, HotConfig cfg, boolean pixelSpace, int imgW, int imgH) {
         String rules;
         if ("match3".equals(genre)) {
             rules = "MATCH-3 RULES (e.g. Royal Match): Swap TWO adjacent gems 1 cell apart (duration_ms=240) prioritizing booster combos > 5-in-a-row > T/L > 2x2 > 4-in-a-row > obstacle-adjacent 3-match. On Castle/Hub meta screens tap Tasks/Hammer/Renovate/Play/Level N. Never pay coins/money for extra moves.";
@@ -166,16 +166,19 @@ public final class PilotVlmClient {
             rules = "BOARD-DICE RULES (e.g. Monopoly GO!): Tap bottom-center GO/Roll button (never drag). In Shutdown tap glowing red/yellow landmark target; in Bank Heist tap vault doors; in Meta tap Build/Landmark/free Quick Wins. Tap Play as Guest/Accept; never login or buy packs.";
         } else {
             rules = "MERGE-2 RULES (Tasty/Foodstars/Flambé/Yumtopia):\n"
-                    + "1. TOP PRIORITY #1 — SUBMIT READY ORDERS: Check the top customer order cards (y=140..295). If ANY order shows a GREEN button ('完成'/'Serve'/'Go') or green checkmark ✅, IMMEDIATELY tap that exact green button/order card FIRST before doing any merge!\n"
+                    + "1. TOP PRIORITY #1 — SUBMIT READY ORDERS: Check the top customer order cards. If ANY order shows a GREEN button ('完成'/'Serve'/'Go') or green checkmark ✅, IMMEDIATELY tap that exact green button/order card FIRST before doing any merge!\n"
                     + "2. TOP PRIORITY #2 — UNLOCK LOCKED/CLOTH/COBWEB TILES: Inspect EVERY dimmed/tinted/half-covered tile (covered at the bottom by pink checkered tablecloth, cobweb, shadow, frost, or box). Whenever ANY bright unlocked item matches a locked/dimmed twin (same item/drink/food shape & color!), IMMEDIATELY set action='drag' FROM the bright unlocked item -> ONTO the locked/dimmed twin (and set 'unlock':true) to free the board! NEVER drag starting from a locked tile.\n"
-                    + "3. BRIGHT MERGES: Otherwise drag one bright unlocked item onto an identical bright unlocked twin (ONLY if it doesn't destroy a Lv.1 item currently requested by a ready order!). NEVER hallucinate a pair when items differ!\n"
+                    + "3. BRIGHT MERGES: Otherwise drag one bright unlocked item onto an identical bright unlocked twin (ONLY if it doesn't destroy an item currently requested by a ready order!). NEVER hallucinate a pair when items differ!\n"
                     + "4. GENERATORS (发射器): Any bag/stall/pouch/basket with lightning bolt ⚡ or sparkle (or tutorial finger pointing at 1 tile) -> action='tap' its exact center with 'is_gen':true (plus 2-3 repeat taps in 'followups'). NEVER drag a generator!\n"
                     + "5. META/TOWN: On town/story/popup screens, tap glowing Day/Tasks/Hammer/Play/Renovate/Continue button.";
             if (cfg != null && !cfg.merge2ExtraRules.isEmpty()) {
                 rules += "\nEXTRA: " + cfg.merge2ExtraRules;
             }
         }
-        return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. Portrait screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).\n"
+        String coordSpec = pixelSpace
+                ? ("Image resolution is EXACTLY " + imgW + "x" + imgH + " pixels. Output exact pixel coordinates [x,y] with x in [0.." + (imgW - 1) + "] and y in [0.." + (imgH - 1) + "] (0,0=top-left). Grid bounding box [x0,y0,x1,y1,cols,rows] also uses exact image pixels!")
+                : "Portrait screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).";
+        return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. " + coordSpec + "\n"
                 + rules + "\n"
                 + "STRICT SAFETY: NEVER tap real-money prices ($/¥/€/£), shop offers, spend-gems, watch-ad, or account login. If only paid/ad/login exists, set risk='payment'|'ad'|'account' and action='hold' (or tap free X/Guest with risk='safe').\n"
                 + "MULTI-ACTION: When 1..5 additional obvious safe moves exist right now (unlocked->locked pairs, bright pairs, or 3-5 rapid generator taps), include them in 'followups'.\n"
@@ -192,6 +195,8 @@ public final class PilotVlmClient {
             boolean isStrong,
             String gameName,
             String genre,
+            int imgW,
+            int imgH,
             String curJpegB64,
             String prevMarkedJpegB64,
             List<String> recentHistory,
@@ -203,16 +208,25 @@ public final class PilotVlmClient {
         long t0 = System.currentTimeMillis();
         boolean isResponsesApi = endpoint != null && endpoint.toLowerCase().contains("/responses");
         boolean isOpenAi = endpoint != null && endpoint.toLowerCase().contains("openai.com");
+        String lowerModel = model.toLowerCase();
+        boolean isReasoningGen = lowerModel.startsWith("gpt-6") || lowerModel.startsWith("gpt-5")
+                || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
+        // OpenAI GPT-6.1 Terra (Skydive) & GPT-5/6 Computer Use models natively ground in exact image pixels (0..imgW-1, 0..imgH-1)!
+        boolean usePixelSpace = (isOpenAi || lowerModel.contains("gpt-6") || lowerModel.contains("terra")) && imgW >= 200 && imgH >= 300;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("Game: ").append(gameName).append(" | Genre: ").append(genre).append("\n");
+        sb.append("Game: ").append(gameName).append(" | Genre: ").append(genre);
+        if (usePixelSpace) {
+            sb.append(" | ImageSize: ").append(imgW).append("x").append(imgH).append("px");
+        }
+        sb.append("\n");
         if (managerHint != null && !managerHint.isEmpty()) {
             sb.append("Server Manager Hint: ").append(managerHint).append("\n");
         }
         if (prevMarkedJpegB64 != null) {
             sb.append("Image 1 = previous screen with a BLUE circle/line showing our last attempt; Image 2 = CURRENT screen right now.\n");
         } else {
-            sb.append("Image 1 = CURRENT screen right now. Check locked/cloth-draped tiles FIRST to unlock! Estimate grid:[x0,y0,x1,y1,cols,rows] if visible.\n");
+            sb.append("Image 1 = CURRENT screen right now. Check ready green orders & locked/cloth tiles FIRST! Always output grid:[x0,y0,x1,y1,cols,rows] when board is visible.\n");
         }
         if (recentHistory != null && !recentHistory.isEmpty()) {
             sb.append("Recent steps: ").append(String.join(" | ", recentHistory)).append("\n");
@@ -225,15 +239,12 @@ public final class PilotVlmClient {
         int maxTok = isStrong ? cfg.retryMaxOutputTokens : cfg.maxOutputTokens;
         String effort = isStrong ? cfg.retryEffort : cfg.effort;
         String imgDetail = isStrong ? cfg.retryDetail : cfg.detail;
-        String lowerModel = model.toLowerCase();
-        boolean isReasoningGen = lowerModel.startsWith("gpt-6") || lowerModel.startsWith("gpt-5")
-                || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
 
         JSONObject payload = new JSONObject();
         payload.put("model", model);
 
         if (isResponsesApi) {
-            payload.put("instructions", systemPrompt(genre, cfg));
+            payload.put("instructions", systemPrompt(genre, cfg, usePixelSpace, imgW, imgH));
             payload.put("max_output_tokens", maxTok);
             payload.put("store", false);
             if (isReasoningGen && effort != null && !effort.isEmpty()) {
@@ -279,7 +290,7 @@ public final class PilotVlmClient {
                 }
             }
             JSONArray msgs = new JSONArray();
-            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre, cfg)));
+            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre, cfg, usePixelSpace, imgW, imgH)));
             msgs.put(new JSONObject().put("role", "user").put("content", userContent));
             payload.put("messages", msgs);
         }
@@ -350,9 +361,9 @@ public final class PilotVlmClient {
         if (activity != null && (activity.isEmpty() || "null".equalsIgnoreCase(activity) || "none".equalsIgnoreCase(activity))) activity = null;
         int dur = Math.max(180, Math.min(800, obj.optInt("duration_ms", "match3".equals(genre) ? 240 : 340)));
 
-        int[] pt = parsePt(obj.optJSONArray("point"));
-        int[] fr = parsePt(obj.optJSONArray("from"));
-        int[] to = parsePt(obj.optJSONArray("to"));
+        int[] pt = parsePt(obj.optJSONArray("point"), usePixelSpace, imgW, imgH);
+        int[] fr = parsePt(obj.optJSONArray("from"), usePixelSpace, imgW, imgH);
+        int[] to = parsePt(obj.optJSONArray("to"), usePixelSpace, imgW, imgH);
         if ("tap".equals(action) && pt == null && fr != null) pt = fr;
 
         ActionItem primary;
@@ -390,13 +401,13 @@ public final class PilotVlmClient {
                 String frsn = fo.optString("reason", "连击动作");
                 if (FORBIDDEN_RE.matcher(frsn).find()) continue;
                 if ("drag".equals(fa)) {
-                    int[] ff = parsePt(fo.optJSONArray("from"));
-                    int[] ft = parsePt(fo.optJSONArray("to"));
+                    int[] ff = parsePt(fo.optJSONArray("from"), usePixelSpace, imgW, imgH);
+                    int[] ft = parsePt(fo.optJSONArray("to"), usePixelSpace, imgW, imgH);
                     if (ff != null && ft != null && Math.hypot(ft[0] - ff[0], ft[1] - ff[1]) >= 35) {
                         followups.add(new ActionItem("drag", ff[0], ff[1], ft[0], ft[1], -1, -1, dur, frsn));
                     }
                 } else if ("tap".equals(fa)) {
-                    int[] fp = parsePt(fo.optJSONArray("point"));
+                    int[] fp = parsePt(fo.optJSONArray("point"), usePixelSpace, imgW, imgH);
                     if (fp != null) {
                         followups.add(new ActionItem("tap", -1, -1, -1, -1, fp[0], fp[1], 60, frsn));
                     }
@@ -407,7 +418,10 @@ public final class PilotVlmClient {
         PilotVisionCore.Grid grid = null;
         JSONArray ga = obj.optJSONArray("grid");
         if (ga != null && ga.length() == 6) {
-            int gx0 = ga.optInt(0, -1), gy0 = ga.optInt(1, -1), gx1 = ga.optInt(2, -1), gy1 = ga.optInt(3, -1);
+            int gx0 = toNormX(ga.optDouble(0, -1), usePixelSpace, imgW);
+            int gy0 = toNormY(ga.optDouble(1, -1), usePixelSpace, imgH);
+            int gx1 = toNormX(ga.optDouble(2, -1), usePixelSpace, imgW);
+            int gy1 = toNormY(ga.optDouble(3, -1), usePixelSpace, imgH);
             int cols = ga.optInt(4, 0), rows = ga.optInt(5, 0);
             if (gx0 >= 0 && gy0 >= 50 && gx1 > gx0 + 200 && gx1 <= 999 && gy1 > gy0 + 200 && gy1 <= 999
                     && cols >= 4 && cols <= 10 && rows >= 4 && rows <= 12) {
@@ -530,12 +544,31 @@ public final class PilotVlmClient {
         return System.currentTimeMillis() - t0;
     }
 
-    private static int[] parsePt(JSONArray a) {
+    private static int toNormX(double v, boolean pixelSpace, int imgW) {
+        if (Double.isNaN(v) || v < 0) return -1;
+        if (pixelSpace) {
+            // Gracefully accept both exact image pixels [0..imgW] AND normalized [0..999] if model exceeds imgW
+            if (v <= imgW + 2) return Math.max(0, Math.min(999, (int) Math.round((v / imgW) * 1000.0)));
+        }
+        int x = (int) Math.round(v);
+        return (x >= 0 && x <= 999) ? x : -1;
+    }
+
+    private static int toNormY(double v, boolean pixelSpace, int imgH) {
+        if (Double.isNaN(v) || v < 0) return -1;
+        if (pixelSpace) {
+            if (v <= imgH + 2) return Math.max(0, Math.min(999, (int) Math.round((v / imgH) * 1000.0)));
+        }
+        int y = (int) Math.round(v);
+        return (y >= 0 && y <= 999) ? y : -1;
+    }
+
+    private static int[] parsePt(JSONArray a, boolean pixelSpace, int imgW, int imgH) {
         if (a == null || a.length() != 2) return null;
         double dx = a.optDouble(0, -1), dy = a.optDouble(1, -1);
-        if (Double.isNaN(dx) || Double.isNaN(dy)) return null;
-        int x = (int) Math.round(dx), y = (int) Math.round(dy);
-        if (x < 0 || x > 999 || y < 0 || y > 999) return null;
+        int x = toNormX(dx, pixelSpace, imgW);
+        int y = toNormY(dy, pixelSpace, imgH);
+        if (x < 0 || y < 0) return null;
         return new int[]{x, y};
     }
 

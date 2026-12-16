@@ -63,7 +63,7 @@ import java.util.regex.Pattern;
  *   `session.json` / `before.png` / `after.png` / `event.png` telemetry handoff in app external files dir.
  */
 public final class PilotAgentService extends Service {
-    public static final String VERSION = "v6.3.0-native";
+    public static final String VERSION = "v6.4.0-native";
     public static final String PREFS = "radarpilot_v6";
     public static final String KEY_PROVIDER = "provider_idx";
     public static final String KEY_ENDPOINT = "endpoint";
@@ -131,6 +131,7 @@ public final class PilotAgentService extends Service {
 
     private volatile PilotVlmClient.HotConfig hotConfig = new PilotVlmClient.HotConfig();
     private volatile long hotConfigMtime = 0L;
+    private volatile String lastHotConfigRaw = "";
     private volatile long lifetimeCostMicros = 0L; // 1 USD = 1_000_000 micros
     private volatile long lifetimeInTok = 0L;
     private volatile long lifetimeCachedTok = 0L;
@@ -446,6 +447,11 @@ public final class PilotAgentService extends Service {
             int n = fis.read(buf);
             if (n > 0) {
                 String raw = new String(buf, 0, n, StandardCharsets.UTF_8);
+                if (raw.equals(lastHotConfigRaw)) {
+                    hotConfigMtime = mt;
+                    return; // Deduplicate identical hot-reload pushes!
+                }
+                lastHotConfigRaw = raw;
                 PilotVlmClient.HotConfig next = PilotVlmClient.HotConfig.fromJson(raw);
                 hotConfig = next;
                 hotConfigMtime = mt;
@@ -1178,6 +1184,8 @@ public final class PilotAgentService extends Service {
                         useStrong,
                         game.name,
                         game.genre,
+                        beforeBmp.getWidth(),
+                        beforeBmp.getHeight(),
                         curJpegB64,
                         useStrong ? prevMarkedB64 : null,
                         new ArrayList<>(recentHistory),
