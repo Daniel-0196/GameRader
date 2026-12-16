@@ -86,7 +86,8 @@ export function decodePng(png, { halfRes = false } = {}) {
   if (!sawEnd || !idat.length) throw new Error('PNG_INCOMPLETE');
   const ch = colorType === 6 ? 4 : 3;
   const stride = 1 + width * ch;
-  const raw = inflateSync(Buffer.concat(idat), { maxOutputLength: stride * height });
+  const compressed = idat.length === 1 ? idat[0] : Buffer.concat(idat);
+  const raw = inflateSync(compressed, { maxOutputLength: stride * height });
   if (raw.length !== stride * height) throw new Error('PNG_RAW_SIZE');
   for (let i = 0; i < raw.length; i += stride) {
     const f = raw[i];
@@ -647,8 +648,9 @@ export function detectBrightGridCells(frame, grid, maxMarks = 28) {
       const stdL = Math.sqrt(Math.max(0, lumSum2 / n - meanL * meanL));
       const meanSat = satSum / n;
       const whiteRatio = whiteCount / n;
-      // Bright colorful occupied cell (excludes dim background, flat empty tiles, and white speech-bubble overlays)
-      if (meanL >= 88 && stdL >= 18 && meanSat >= 0.16 && whiteRatio < 0.42) {
+      // Bright or desaturated occupied cell (includes greyed-out locked merge targets inside spotlights;
+      // excludes dark dimmed background, flat empty tiles, and white speech-bubble overlays)
+      if (meanL >= 72 && stdL >= 15 && meanSat >= 0.07 && whiteRatio < 0.42) {
         found.push({
           r, c,
           cx: Math.round(cx),

@@ -43,6 +43,12 @@ export class SkyMemory {
       if (!st || !st.isFile() || st.size > 512 * 1024) return { schema: 'sky-memory/v1', games: {} };
       const parsed = JSON.parse(readFileSync(this.filePath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
       if (parsed?.schema === 'sky-memory/v1' && parsed.games && typeof parsed.games === 'object') {
+        // Auto-heal any previously stored narrowed board grid (width span < 780)
+        for (const g of Object.values(parsed.games)) {
+          if (g?.grid && (g.grid.x1 - g.grid.x0) < 780) {
+            g.grid = null;
+          }
+        }
         return parsed;
       }
     } catch { /* fallback to clean memory */ }
@@ -159,12 +165,12 @@ export class SkyMemory {
 
   recordGrid(gameId, grid, now = new Date().toISOString()) {
     if (!grid) return;
-    const g = this.game(gameId);
-    // Keep an already merge-verified full-width grid stable; allow replacing narrowed/unverified estimates.
-    const prevSpan = g.grid ? (g.grid.x1 - g.grid.x0) : 0;
     const newSpan = grid.x1 - grid.x0;
+    // Reject narrowed/partial spotlight grid guesses; real portrait merge boards span >= 78% of screen width
+    if (newSpan < 780) return;
+    const g = this.game(gameId);
+    const prevSpan = g.grid ? (g.grid.x1 - g.grid.x0) : 0;
     if (g.grid?.verified && prevSpan >= 800) return;
-    if (g.grid && prevSpan >= 800 && newSpan < 780) return;
     g.grid = { ...grid, verified: Boolean(g.grid?.verified && newSpan >= 800), learnedAt: now };
   }
 

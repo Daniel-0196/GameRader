@@ -12,16 +12,18 @@ import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
 import { findLocalMergePair, frameStats, madDiff } from './pixels.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
-import { normToPx, verifyDrag, verifyTap } from './verify.mjs';
+import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
 const PLAYABLE_IDS = ['tasty', 'foodstars', 'gossip'];
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
+const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 
 /**
  * Pick the next game to advance:
  * 1. Prioritize Tasty Travels until its first verified merge milestone is achieved.
- * 2. Otherwise round-robin across playable installed games, skipping games on blocker cooldown.
+ * 2. Apply adaptive cooldown: 6h for persistently blank/broken APKs (app_blank >= 2), 45m for normal blockers (>= 3).
+ * 3. Fairly rotate across active playable games by oldest lastRunAt.
  */
 export function selectNextGame(installedIds, memory, now = Date.now()) {
   const candidates = PLAYABLE_IDS.filter(id => installedIds.includes(id));
@@ -37,9 +39,14 @@ export function selectNextGame(installedIds, memory, now = Date.now()) {
 
   const eligible = candidates.filter(id => {
     const g = memory.game(id);
-    if (g.consecutiveBlocks >= 3 && g.lastBlocker?.at) {
-      const age = now - Date.parse(g.lastBlocker.at);
-      if (age >= 0 && age < BLOCK_COOLDOWN_MS) return false;
+    if (!g.lastBlocker?.at) return true;
+    const age = now - Date.parse(g.lastBlocker.at);
+    if (age < 0) return true;
+    if (g.lastBlocker.code === 'app_blank' && g.consecutiveBlocks >= 2 && age < BLANK_APP_COOLDOWN_MS) {
+      return false;
+    }
+    if (g.consecutiveBlocks >= 3 && age < BLOCK_COOLDOWN_MS) {
+      return false;
     }
     return true;
   });
@@ -153,7 +160,10 @@ export async function runSkyTurn({
       }
     }
     if (!firstFrame || frameStats(firstFrame).isBlank) {
-      if (firstFrame) firstFrame.rgb.fill(0);
+      if (firstFrame) {
+        try { telemetry.saveShot(firstFrame, { game: game.id, tag: 'blank-diag', step: 0 }); } catch { /* best effort */ }
+        firstFrame.rgb.fill(0);
+      }
       firstFrame = null;
       stopReason = 'app_blank_or_not_ready';
       memory.recordBlocker(game.id, 'app_blank', 'Foreground stuck on blank/splash screen');
@@ -174,126 +184,158 @@ export async function runSkyTurn({
       }
       const stepT0 = performance.now();
       const clocks = { captureMs: 0, gateMs: 0, vlmMs: 0, actMs: 0, verifyMs: 0, totalMs: 0 };
-
-      // 1. Reuse previous settled frame in FrameRing as Frame A; capture Frame B ~420ms later
-      //    so ChangeGate detects both settle transitions AND localized tutorial hand animations
-      //    with only 1 ADB capture per step!
-      await sleep(420);
-      if (!active() || left() < 14_000) { stopReason = 'time_budget'; break; }
-
-      const fB = await phone.capture(game);
-      clocks.captureMs += fB.captureMs || 0;
-      const gStart2 = performance.now();
-      const gateB = gate.check(fB);
-      ring.push(fB, gateB);
-      clocks.gateMs += Math.round(performance.now() - gStart2);
-
-      // If whole screen is mid-transition (heavy diff > 18), wait briefly once to settle
-      if (gateB.score > 18 && left() > 16_000) {
-        await sleep(850);
-        const fC = await phone.capture(game);
-        clocks.captureMs += fC.captureMs || 0;
-        ring.push(fC, gate.check(fC));
-      }
-
-      const view = ring.analyzeRecent();
-      const primary = view.primary;
       const gMem = memory.game(game.id);
-      const feedback = stall.recentFeedback(primary.dhash);
 
-      // 2. Hierarchical Planner: Reverse-Drag Reflex -> Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
+      // 0. Open-board Zero-VLM Fast Path: on an active board with a verified grid,
+      //    check the already-settled newest frame directly before spending another ADB capture!
+      let view = null;
+      let primary = null;
+      let feedback = '';
       let tier = null;
       let plan = null;
       let stepCostMicros = 0;
       let tokens = null;
 
-      // Autonomous Self-Correction Reflex (0 VLM calls, 0 RMB):
-      // If the previous drag had no effect, try reversing from<->to (unlocked onto locked/covered item).
-      if (pendingReverseDrag && !stall.isRepeatedFailure(primary.dhash, pendingReverseDrag)) {
-        tier = 'tier0';
-        plan = pendingReverseDrag;
-        pendingReverseDrag = null;
-      } else {
-        pendingReverseDrag = null;
-      }
-
-      // Tier-0: Compiled Skill Cache (0 VLM calls, 0 RMB)
-      if (!plan && !feedback) {
-        const compiled = memory.lookupSkill(game.id, primary.dhash);
-        if (compiled) {
-          tier = 'tier0';
-          plan = {
-            scene: compiled.scene,
-            risk: 'safe',
-            action: compiled.action,
-            from: null,
-            to: null,
-            point: compiled.point,
-            durationMs: 460,
-            confidence: 0.95,
-            reason: `tier0:${compiled.reason}`,
-            grid: null,
-            event: null,
-          };
+      if (step > 1 && !pendingReverseDrag && gMem.grid && gMem.lastScene === 'board' && ring.newest()) {
+        const cur = ring.newest();
+        const fb = stall.recentFeedback(cur.dhash);
+        if (!fb) {
+          const fastPair = findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
+          if (fastPair) {
+            primary = cur;
+            feedback = '';
+            tier = 'tier1';
+            plan = {
+              scene: 'board',
+              risk: 'safe',
+              action: 'drag',
+              from: fastPair.from,
+              to: fastPair.to,
+              point: null,
+              durationMs: 460,
+              confidence: Math.min(0.95, fastPair.ncc),
+              reason: `tier1_fast_merge(${fastPair.fromCell}->${fastPair.toCell},ncc=${fastPair.ncc})`,
+              grid: null,
+              event: null,
+              _localPairKey: fastPair.pairKey,
+            };
+          }
         }
       }
 
-      // Tier-1: Cross-game Local Merge-Pair CV Scanner (when board grid is already learned & active_play/board)
-      if (!plan && !feedback && gMem.grid && gMem.lastScene === 'board' && !view.motion?.localized) {
-        const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
-        if (localPair) {
-          tier = 'tier1';
-          plan = {
-            scene: 'board',
-            risk: 'safe',
-            action: 'drag',
-            from: localPair.from,
-            to: localPair.to,
-            point: null,
-            durationMs: 480,
-            confidence: Math.min(0.95, localPair.ncc),
-            reason: `tier1_local_merge(${localPair.fromCell}->${localPair.toCell},ncc=${localPair.ncc})`,
-            grid: null,
-            event: null,
-            _localPairKey: localPair.pairKey,
-          };
-        }
-      }
-
-      // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding
       if (!plan) {
-        if (vlmCalls >= maxVlmCalls) {
-          stopReason = 'vlm_turn_cap';
-          break;
-        }
-        const vlmStatus = vlmReadyCheck(vault);
-        if (!vlmStatus.ready) {
-          stopReason = 'vlm_unavailable:' + vlmStatus.reason;
-          break;
-        }
-        tier = 'vlm';
-        const framesForVlm = view.secondary ? [view.primary, view.secondary] : [view.primary];
-        const vlmRes = await vlmPlanner({
-          gameName: game.name,
-          frames: framesForVlm,
-          motionHint: view.motion,
-          learnedGrid: gMem.grid,
-          feedback,
-          stepHistory: stepHistoryText,
-          vault,
-        });
-        vlmCalls++;
-        clocks.vlmMs = vlmRes.vlmMs;
-        stepCostMicros = vlmRes.feeMicros || 0;
-        totalCostMicros += stepCostMicros;
-        tokens = vlmRes.tokens;
-        plan = vlmRes.decision;
+        // 1. Reuse previous settled frame in FrameRing as Frame A; capture Frame B ~340ms later
+        //    so ChangeGate detects both settle transitions AND localized tutorial hand animations
+        //    with only 1 ADB capture per step!
+        await sleep(340);
+        if (!active() || left() < 13_000) { stopReason = 'time_budget'; break; }
 
-        // Continuously learn board grid & live events from VLM observations!
-        if (plan.grid) memory.recordGrid(game.id, plan.grid);
-        if (plan.event) {
-          memory.recordEvent(game.id, plan.event);
-          telemetry.saveShot(primary, { game: game.id, tag: 'event', step });
+        const fB = await phone.capture(game);
+        clocks.captureMs += fB.captureMs || 0;
+        const gStart2 = performance.now();
+        const gateB = gate.check(fB);
+        ring.push(fB, gateB);
+        clocks.gateMs += Math.round(performance.now() - gStart2);
+
+        // If whole screen is mid-transition (heavy diff > 18), wait briefly once to settle
+        if (gateB.score > 18 && left() > 15_000) {
+          await sleep(750);
+          const fC = await phone.capture(game);
+          clocks.captureMs += fC.captureMs || 0;
+          ring.push(fC, gate.check(fC));
+        }
+
+        view = ring.analyzeRecent();
+        primary = view.primary;
+        feedback = stall.recentFeedback(primary.dhash);
+
+        // 2. Hierarchical Planner: Reverse-Drag Reflex -> Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
+        if (pendingReverseDrag && !stall.isRepeatedFailure(primary.dhash, pendingReverseDrag)) {
+          tier = 'tier0';
+          plan = pendingReverseDrag;
+          pendingReverseDrag = null;
+        } else {
+          pendingReverseDrag = null;
+        }
+
+        // Tier-0: Compiled Skill Cache (0 VLM calls, 0 RMB)
+        if (!plan && !feedback) {
+          const compiled = memory.lookupSkill(game.id, primary.dhash);
+          if (compiled) {
+            tier = 'tier0';
+            plan = {
+              scene: compiled.scene,
+              risk: 'safe',
+              action: compiled.action,
+              from: null,
+              to: null,
+              point: compiled.point,
+              durationMs: 460,
+              confidence: 0.95,
+              reason: `tier0:${compiled.reason}`,
+              grid: null,
+              event: null,
+            };
+          }
+        }
+
+        // Tier-1: Cross-game Local Merge-Pair CV Scanner (when board grid is already learned & board scene)
+        if (!plan && !feedback && gMem.grid && gMem.lastScene === 'board' && !view.motion?.localized) {
+          const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
+          if (localPair) {
+            tier = 'tier1';
+            plan = {
+              scene: 'board',
+              risk: 'safe',
+              action: 'drag',
+              from: localPair.from,
+              to: localPair.to,
+              point: null,
+              durationMs: 480,
+              confidence: Math.min(0.95, localPair.ncc),
+              reason: `tier1_local_merge(${localPair.fromCell}->${localPair.toCell},ncc=${localPair.ncc})`,
+              grid: null,
+              event: null,
+              _localPairKey: localPair.pairKey,
+            };
+          }
+        }
+
+        // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding
+        if (!plan) {
+          if (vlmCalls >= maxVlmCalls) {
+            stopReason = 'vlm_turn_cap';
+            break;
+          }
+          const vlmStatus = vlmReadyCheck(vault);
+          if (!vlmStatus.ready) {
+            stopReason = 'vlm_unavailable:' + vlmStatus.reason;
+            break;
+          }
+          tier = 'vlm';
+          const framesForVlm = view.secondary ? [view.primary, view.secondary] : [view.primary];
+          const vlmRes = await vlmPlanner({
+            gameName: game.name,
+            frames: framesForVlm,
+            motionHint: view.motion,
+            learnedGrid: gMem.grid,
+            feedback,
+            stepHistory: stepHistoryText,
+            vault,
+          });
+          vlmCalls++;
+          clocks.vlmMs = vlmRes.vlmMs;
+          stepCostMicros = vlmRes.feeMicros || 0;
+          totalCostMicros += stepCostMicros;
+          tokens = vlmRes.tokens;
+          plan = vlmRes.decision;
+
+          // Continuously learn board grid & live events from VLM observations!
+          if (plan.grid) memory.recordGrid(game.id, plan.grid);
+          if (plan.event) {
+            memory.recordEvent(game.id, plan.event);
+            telemetry.saveShot(primary, { game: game.id, tag: 'event', step });
+          }
         }
       }
 
@@ -413,11 +455,18 @@ export async function runSkyTurn({
       }
       clocks.actMs = receipt?.actMs || 0;
 
-      // 6. Settle & Dual-Frame Independent Visual Verification
+      // 6. SkyDive Fast-Settle & Dual-Frame Independent Visual Verification
       const verT0 = performance.now();
-      await sleep(850);
+      await sleep(plan.action === 'drag' ? 560 : 460);
       const after1 = await phone.capture(game);
-      await sleep(600);
+      const decisive = isDecisiveAfter1(
+        plan.action,
+        primary,
+        after1,
+        plan.action === 'drag' ? verFrom : verPt,
+        plan.action === 'drag' ? verTo : null,
+      );
+      await sleep(decisive ? 300 : 500);
       const after2 = await phone.capture(game);
 
       let verify;
@@ -472,12 +521,15 @@ export async function runSkyTurn({
           _isReverseReflex: true,
         };
       }
+      const feedbackNote = !verify.verified && plan._isReverseReflex
+        ? `BOTH directions between [${plan.from}] and [${plan.to}] failed — those two tiles are NOT a valid merge pair! Find a DIFFERENT pair of identical items (including grey/covered items 1-3 tiles away or diagonal) or a tap target.`
+        : verify.feedback;
       stall.record({
         dhash: primary.dhash,
         action: plan,
         verified: verify.verified,
         stage: verify.stage,
-        feedback: verify.feedback,
+        feedback: feedbackNote,
       });
 
       const rec = {

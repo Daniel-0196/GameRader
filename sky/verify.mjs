@@ -11,6 +11,22 @@ export function normToPx(normPt, width, height) {
 }
 
 /**
+ * Fast check on after1: returns true when an unmistakable change has already settled,
+ * allowing SkyEngine to shorten the second confirmation wait (saving ~300-600ms/step).
+ */
+export function isDecisiveAfter1(action, beforeFrame, after1, pxA = null, pxB = null) {
+  const gMad = madDiff(thumbnailGray(beforeFrame), thumbnailGray(after1));
+  if (gMad >= 16) return true;
+  if (action === 'drag' && pxA && pxB) {
+    const radius = Math.max(24, Math.round(Math.min(beforeFrame.width, beforeFrame.height) * 0.05));
+    const fm = patchMetrics(beforeFrame, after1, pxA[0], pxA[1], radius);
+    const tm = patchMetrics(beforeFrame, after1, pxB[0], pxB[1], radius);
+    return fm.mad >= 25 && tm.mad >= 22 && fm.corr < 0.65;
+  }
+  return false;
+}
+
+/**
  * Verify whether a drag (merge) genuinely altered the source & target tiles or advanced the screen.
  * Requires persistent change across BOTH settled after-frames (defeats looping tutorial hands!).
  */

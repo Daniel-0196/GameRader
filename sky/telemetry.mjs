@@ -104,12 +104,13 @@ export class SkyTelemetry {
     if (!lstatSync(this.shotsDir, { throwIfNoEntry: false })) {
       mkdirSync(this.shotsDir, { recursive: true, mode: 0o700 });
     }
-    const scaled = downscaleRgb(frame, 360, 640);
+    const needsScale = frame.width !== 360 || frame.height !== 640;
+    const scaled = needsScale ? downscaleRgb(frame, 360, 640) : frame;
     let png;
     try {
       png = encodePngRgb(scaled, 4);
     } finally {
-      scaled.rgb.fill(0);
+      if (needsScale) scaled.rgb.fill(0);
     }
     const stamp = Date.parse(at) || Date.now();
     const safeTag = String(tag || 'frame').replace(/[^a-z0-9_-]/gi, '');

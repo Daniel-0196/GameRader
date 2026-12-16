@@ -434,7 +434,7 @@ async function watchFour(env) {
         active:valid,
         left:remaining,
         sleep:wait,
-        maxSteps:6,
+        maxSteps:8,
         maxVlmCalls:5,
       });
       try { appendSkyHistory(turn); } catch { /* secondary history sync */ }
