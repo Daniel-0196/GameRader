@@ -38,6 +38,7 @@ function cleanText(value, max = 64) {
   const s = String(value ?? '').normalize('NFKC')
     .replace(/[\p{Cf}\p{Cc}]/gu, ' ')
     .replace(/(?:https?:\/\/|www\.)\S+/gi, '')
+    .replace(/->/g, '→')
     .replace(/[<>@]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -277,7 +278,7 @@ export async function sendSkyCard(card, { webhook, secret = '', fetchImpl = glob
   if (!res.ok) throw new Error('SKY_WEBHOOK_HTTP_' + res.status);
   const data = await res.json();
   const code = data?.code ?? data?.StatusCode;
-  if (code !== 0) throw new Error('SKY_WEBHOOK_CODE_' + code);
+  if (code !== 0) throw new Error(`SKY_WEBHOOK_CODE_${code}${data?.msg ? ':' + data.msg : ''}`);
   return { ok: true, code };
 }
 
