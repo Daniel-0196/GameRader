@@ -552,6 +552,8 @@ export function findAllLocalMergePairs(frame, grid, excludedPairs = new Set(), m
         const bBright = b.meanL + b.meanSat * 45;
         const src = aBright >= bBright ? a : b;
         const dst = aBright >= bBright ? b : a;
+        // Require the drag SOURCE to be genuinely bright & unlocked (rejects two cloth/cobweb-sealed tiles!)
+        if (src.meanL < 115 || src.hiSatRatio < 0.26) continue;
         candidates.push({
           score: Number(score.toFixed(4)),
           ncc: Number(ncc.toFixed(3)),
@@ -1198,8 +1200,20 @@ export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks
   const { width: zw, height: zh } = zoomObj.frame;
   const marks = inside.map((m, idx) => {
     const label = TAG_LETTERS[idx];
-    const lx = Math.max(30, Math.min(zw - 42, ((m.nx - cwNorm * 0.44 - zx0) / (zx1 - zx0)) * zw));
-    const ly = Math.max(20, Math.min(zh - 36, ((m.ny - chNorm * 0.44 - zy0) / (zy1 - zy0)) * zh));
+    // Draw subtle 1px cell outline + place badge cleanly INSIDE top-left of cell so VLM never confuses row ownership
+    const bx0 = Math.max(2, Math.round(((m.nx - cwNorm * 0.46 - zx0) / (zx1 - zx0)) * zw));
+    const by0 = Math.max(2, Math.round(((m.ny - chNorm * 0.46 - zy0) / (zy1 - zy0)) * zh));
+    const bx1 = Math.min(zw - 3, Math.round(((m.nx + cwNorm * 0.46 - zx0) / (zx1 - zx0)) * zw));
+    const by1 = Math.min(zh - 3, Math.round(((m.ny + chNorm * 0.46 - zy0) / (zy1 - zy0)) * zh));
+    const rgb = zoomObj.frame.rgb;
+    for (let x = bx0; x <= bx1; x += 2) {
+      for (const y of [by0, by1]) {
+        const p = (y * zw + x) * 3;
+        rgb[p] = Math.round(rgb[p] * 0.45 + 45); rgb[p + 1] = Math.round(rgb[p + 1] * 0.45 + 140); rgb[p + 2] = Math.round(rgb[p + 2] * 0.45 + 140);
+      }
+    }
+    const lx = Math.max(30, Math.min(zw - 42, ((m.nx - cwNorm * 0.36 - zx0) / (zx1 - zx0)) * zw));
+    const ly = Math.max(20, Math.min(zh - 36, ((m.ny - chNorm * 0.36 - zy0) / (zy1 - zy0)) * zh));
     drawBoldLabel(zoomObj.frame, lx, ly, label, [10, 20, 40], [80, 255, 255], 2);
     return { label, id: idx + 1, r: m.r, c: m.c, nx: m.nx, ny: m.ny };
   });

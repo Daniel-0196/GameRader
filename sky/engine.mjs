@@ -216,13 +216,23 @@ export async function runSkyTurn({
       if (firstFrame.benchmark) captureBenchmark = firstFrame.benchmark;
       const g0 = gate.check(firstFrame);
       ring.push(firstFrame, g0);
-      // Record real hardware-encoded H.264 gameplay clip concurrently (0% HK server CPU!)
-      if (recordClip && typeof phone.startClip === 'function' && left() > 25_000) {
-        clipHandle = phone.startClip(game, { seconds: 16, bitRate: 180000, size: '272x480', maxBytes: 720 * 1024 });
-      }
     }
 
     const excludedLocalPairs = new Set();
+    // Hydrate StallGuard from persistent recent failures (last 20 min) so consecutive focus bursts
+    // NEVER repeat the exact same failed drag/tap across process restarts!
+    for (const f of memory.recentFailures(game.id)) {
+      const coordDesc = f.action === 'drag' && f.from && f.to
+        ? `drag [${f.from}]->[${f.to}]`
+        : f.point ? `tap [${f.point}]` : f.action;
+      stall.record({
+        dhash: f.dhash,
+        action: { action: f.action, from: f.from, to: f.to, point: f.point },
+        verified: false,
+        stage: f.stage || 'prior_burst_fail',
+        feedback: `PRIOR BURST ALREADY FAILED ${coordDesc} on this exact screen — DO NOT REPEAT! Choose a DIFFERENT pair, OR tap a glowing generator/spawner (lightning bolt), customer order, or meta/menu button.`,
+      });
+    }
     let tier1FailedHash = null;
     let parseRetries = 0;
     let repeatRetries = 0;
@@ -677,7 +687,11 @@ export async function runSkyTurn({
         break;
       }
 
-      // 5. Save real BEFORE screenshot & execute real ADB action (using full device origWidth x origHeight!)
+      // 5. Start hardware H.264 recording RIGHT BEFORE first real action (0 dead startup seconds!)
+      if (!clipHandle && recordClip && typeof phone.startClip === 'function' && left() > 16_000) {
+        clipHandle = phone.startClip(game, { seconds: 22, bitRate: 180000, size: '272x480', maxBytes: 720 * 1024 });
+      }
+      // Save real BEFORE screenshot & execute real ADB action (using full device origWidth x origHeight!)
       const beforeShot = telemetry.saveShot(primary, { game: game.id, tag: `before-${plan.action}`, step });
       let receipt = null;
       let pxFrom = null, pxTo = null, pxPt = null;
@@ -872,7 +886,16 @@ export async function runSkyTurn({
         clipHandle.stop?.();
         const clip = await clipHandle.finish();
         if (clip?.h264) {
-          try { savedClip = telemetry.saveClip(clip); } finally { clip.h264.fill(0); }
+          const confirmedInTurn = stepResults.filter(s => s.verify?.verified).length;
+          const prevClipGame = telemetry.data.latestClip?.game;
+          // Only overwrite an existing clip for this same game if this burst actually had verified progress!
+          try {
+            if (confirmedInTurn > 0 || prevClipGame !== game?.id) {
+              savedClip = telemetry.saveClip(clip);
+            }
+          } finally {
+            clip.h264.fill(0);
+          }
         }
       } catch { /* best effort clip capture */ }
     }

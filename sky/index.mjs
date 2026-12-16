@@ -49,7 +49,7 @@ export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryP
 export function skyShots({ telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {
   if (!lstatSync(telemetryPath, { throwIfNoEntry: false })?.isFile()) return undefined;
   const tel = new SkyTelemetry({ telemetryPath, shotsDir });
-  return tel.exportLatestShots({ maxTotalBytes: 420 * 1024 }) || undefined;
+  return tel.exportLatestShots({ maxTotalBytes: 720 * 1024 }) || undefined;
 }
 
 export function skyClip({ telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {

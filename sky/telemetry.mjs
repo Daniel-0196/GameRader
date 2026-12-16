@@ -317,6 +317,10 @@ export class SkyTelemetry {
         aBuf = shrink(aBuf, 144, 256);
       }
       if (bBuf.length + aBuf.length > maxBytes) {
+        bBuf = shrink(bBuf, 120, 214);
+        aBuf = shrink(aBuf, 120, 214);
+      }
+      if (bBuf.length + aBuf.length > maxBytes) {
         return { ...pair, inline: false };
       }
       return {
@@ -349,12 +353,12 @@ export class SkyTelemetry {
     if (!milestone && !latestStep) return null;
     if (!milestone) return this._inlinePair(latestStep, maxTotalBytes);
 
-    const primaryBudget = hasDistinctLatest ? Math.round(maxTotalBytes * 0.52) : maxTotalBytes;
+    const primaryBudget = hasDistinctLatest ? Math.round(maxTotalBytes * 0.45) : maxTotalBytes;
     const primaryOut = this._inlinePair(milestone, primaryBudget);
     if (!primaryOut) return hasDistinctLatest ? this._inlinePair(latestStep, maxTotalBytes) : null;
     if (hasDistinctLatest) {
       const used = (primaryOut.before?.bytes || 0) + (primaryOut.after?.bytes || 0);
-      const rem = Math.max(90 * 1024, maxTotalBytes - used);
+      const rem = Math.max(180 * 1024, maxTotalBytes - used);
       const latestOut = this._inlinePair(latestStep, rem);
       if (latestOut) primaryOut.latestStep = latestOut;
     }

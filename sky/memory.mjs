@@ -120,6 +120,19 @@ export class SkyMemory {
    * Compile/reinforce a verified action into Tier-0 skill cache, genre-native progress counters,
    * Mobile-Agent-E self-evolving Tips, and AppAgent UI transition edges, or invalidate on failure.
    */
+  /**
+   * Return recent failed actions (last 20 min) for a game so consecutive focus bursts
+   * never repeat the exact same failed drag/tap across process restarts!
+   */
+  recentFailures(gameId, maxAgeMs = 20 * 60_000, now = Date.now()) {
+    const g = this.game(gameId);
+    if (!Array.isArray(g.failures) || !g.failures.length) return [];
+    return g.failures.filter(f => {
+      const ts = Date.parse(f?.at || 0);
+      return Number.isFinite(ts) && now - ts >= 0 && now - ts <= maxAgeMs;
+    });
+  }
+
   recordOutcome(gameId, { dhash, scene, action, from, to, point, durationMs, verified, stage, reason, prevScene = null, now = new Date().toISOString() }) {
     const g = this.game(gameId);
     const genre = g.genre || skyGameById(gameId)?.genre || 'merge2';

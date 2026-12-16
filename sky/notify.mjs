@@ -360,11 +360,11 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
       '**💰 香港 Qwen3-VL 账本**',
       `已用 **${fmtRmb(budget.spentRmb)}** / ${fmtRmb(budget.limitRmb)}（${budget.limitRmb > 0 ? ((budget.spentRmb / budget.limitRmb) * 100).toFixed(1) : '0.0'}%）${deltaCostMicros > 0 ? ` · 本周期 +${fmtRmb(deltaCostMicros, true)}` : ''}`,
       `剩余 **${fmtRmb(budget.availableRmb)}** · 请求 ${budget.requests} 次 · 冻结 ${fmtRmb(budget.reservedRmb)}`,
-      `SkyEngine 累计模型费 ${fmtRmb(totals.costMicros, true)} · 到期 ${budget.expiresAt ? budget.expiresAt.slice(0, 10) : '—'}`,
+      `RadarPilot 累计模型费 ${fmtRmb(totals.costMicros, true)} · 到期 ${budget.expiresAt ? budget.expiresAt.slice(0, 10) : '—'}`,
     ].join('\n')
     : [
       '**💰 模型费用**',
-      `SkyEngine 累计模型费 **${fmtRmb(totals.costMicros, true)}**（共 ${totals.vlmCalls || 0} 次 VLM 调用）`,
+      `RadarPilot 累计模型费 **${fmtRmb(totals.costMicros, true)}**（共 ${totals.vlmCalls || 0} 次 VLM 调用）`,
     ].join('\n');
 
   const hostMd = [
@@ -497,7 +497,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
   }
   elements.push({
     tag: 'markdown',
-    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次汇总推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏并附带图小报，每完成 1 整轮（6 款）推送本总看板</font>`,
+    content: `<font color='grey'>GameRader RadarPilot · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次汇总推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏并附带图小报，每完成 1 整轮（6 款）推送本总看板</font>`,
   });
 
   return {
