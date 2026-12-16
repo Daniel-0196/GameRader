@@ -437,7 +437,7 @@ async function watchFour(env) {
         maxSteps:36,
         maxVlmCalls:8,
         minTurnIntervalMs:0,
-        focusWindowMs:9*60_000,
+        focusWindowMs:20*60_000,
       });
       try { appendSkyHistory(turn); } catch { /* secondary history sync */ }
       return {sky:turn,executed:turn.actionsSent||0,confirmed:turn.actionsConfirmed||0,vlmCalls:turn.vlmCalls||0};

@@ -31,7 +31,8 @@ import {
 import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
 import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
 import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
-import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { isStaminaDepleted, RADARPILOT_VERSION, runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { evaluateSchemeA } from '../sky/focus-runner.mjs';
 import { SkyAtlas } from '../sky/atlas.mjs';
 import { evaluateMatch3Matrix, findLocalMatch3Swap } from '../sky/match3.mjs';
 import { formatGameMiniReport, formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
@@ -770,7 +771,7 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
       },
     }, { imgKey: 'img_v3_0123456789abcdef', mediaLinks: { clipUrl: 'https://kbcineyoxn.feishu.cn/file/abc' }, roundProgress: '4/6 款' });
     assert.match(mini, /Royal Match \[三消\] 推进小报/);
-    assert.match(mini, /RadarPilot v5\.5\.1 \(Rust SIMD128\)/);
+    assert.match(mini, new RegExp(`RadarPilot ${RADARPILOT_VERSION.replace(/\./g, '\\.')} \\(Rust SIMD128\\)`));
     assert.match(mini, /!\[Royal Match 实机画面\]\(img_v3_0123456789abcdef\)/);
     assert.match(mini, /消除 \*\*1\*\*/);
     assert.match(mini, /4\/6 款/);
@@ -959,5 +960,66 @@ test('v5.5 persistent ADB TCP shell, Rust JPEG VLM payload, and fused PNG decode
     sh.close();
   } finally {
     srv.close();
+  }
+});
+
+test('v5.6 Scheme A two-stage icebreaker priority, stamina depletion, and 3h recharge gating', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rp-v56-'));
+  try {
+    const mem = new SkyMemory(join(dir, 'mem.json'));
+    const all6 = ['tasty', 'foodstars', 'flambe', 'yumtopia', 'royalmatch', 'monopolygo'];
+    // First 3 games already icebroken (coreConfirmed >= 3)
+    for (const id of ['tasty', 'foodstars', 'flambe']) {
+      mem.game(id).coreConfirmed = 5;
+      mem.touchRun(id, '2026-12-16T01:00:00Z');
+    }
+    mem.touchRun('yumtopia', '2026-12-16T04:00:00Z');
+    mem.touchRun('royalmatch', '2026-12-16T03:00:00Z');
+    mem.touchRun('monopolygo', '2026-12-16T05:00:00Z');
+    // Stage 1 must prioritize oldest non-icebroken game (royalmatch) even though tasty/foodstars are older!
+    const picked = selectNextGame(all6, mem, Date.parse('2026-12-16T06:00:00Z'));
+    assert.equal(picked.id, 'royalmatch');
+
+    // Stamina depletion detector
+    assert.equal(isStaminaDepleted({ progress: { resources: 'energy 0 / coins 100' }, action: 'tap' }), true);
+    assert.equal(isStaminaDepleted({ action: 'hold', risk: 'payment', reason: 'Out of dice; buy dice pack' }), true);
+    assert.equal(isStaminaDepleted({ progress: { resources: 'energy 85' }, action: 'drag', reason: 'Merge cups' }), false);
+
+    // evaluateSchemeA: Stage 1 when some games < 3 coreConfirmed; Stage 2 skips until 3h recharge!
+    const now = Date.parse('2026-12-16T08:00:00Z');
+    const st1 = evaluateSchemeA({
+      sky: {
+        games: {
+          tasty: { coreConfirmed: 16, lastRunAt: '2026-12-16T06:00:00Z' },
+          foodstars: { coreConfirmed: 4, lastRunAt: '2026-12-16T06:30:00Z' },
+          flambe: { coreConfirmed: 7, lastRunAt: '2026-12-16T07:00:00Z' },
+          yumtopia: { coreConfirmed: 0, lastRunAt: '2026-12-16T07:10:00Z' },
+          royalmatch: { coreConfirmed: 0, lastRunAt: '2026-12-16T07:12:00Z' },
+          monopolygo: { coreConfirmed: 0, lastRunAt: '2026-12-16T07:15:00Z' },
+        },
+      },
+    }, { nowMs: now, staminaCycleMin: 180 });
+    assert.equal(st1.phase, 'stage1_icebreak');
+    assert.equal(st1.shouldRun, true);
+    assert.deepEqual(st1.needIcebreak, ['yumtopia', 'royalmatch', 'monopolygo']);
+
+    const st2Wait = evaluateSchemeA({
+      sky: {
+        games: Object.fromEntries(all6.map(id => [id, { coreConfirmed: 5, lastRunAt: '2026-12-16T06:30:00Z' }])),
+      },
+    }, { nowMs: now, staminaCycleMin: 180 });
+    assert.equal(st2Wait.phase, 'stage2_stamina');
+    assert.equal(st2Wait.shouldRun, false);
+    assert.equal(st2Wait.nextEligibleInMin, 90);
+
+    const st2Ready = evaluateSchemeA({
+      sky: {
+        games: Object.fromEntries(all6.map(id => [id, { coreConfirmed: 5, lastRunAt: '2026-12-16T04:00:00Z' }])),
+      },
+    }, { nowMs: now, staminaCycleMin: 180 });
+    assert.equal(st2Ready.phase, 'stage2_stamina');
+    assert.equal(st2Ready.shouldRun, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

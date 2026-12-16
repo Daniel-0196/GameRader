@@ -18,18 +18,32 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.5.1';
+export const RADARPILOT_VERSION = 'v5.6.0';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
+const ICEBREAK_CORE_TARGET = 3;
+const STAMINA_EMPTY_RE = /\b(0\s*(?:energy|dice|rolls?|lives?|hearts?)|out\s+of\s+(?:energy|dice|lives?)|no\s+(?:energy|dice|lives?)\s+left|energy\s*[:=]?\s*0\b|dice\s*[:=]?\s*0\b|lives?\s*[:=]?\s*0\b)\b|体力不足|没体力|能量不足|骰子不足|没有骰子|体力耗尽/i;
+
+export function isStaminaDepleted(plan) {
+  if (!plan) return false;
+  const res = String(plan.progress?.resources || '');
+  const reason = String(plan.reason || '');
+  if (STAMINA_EMPTY_RE.test(res)) return true;
+  if ((plan.action === 'hold' || plan.risk === 'payment' || plan.risk === 'ad') && STAMINA_EMPTY_RE.test(reason)) {
+    return true;
+  }
+  return false;
+}
 
 /**
- * Pick the next game to advance across the 6-game primary roster:
- * 1. Prioritize installed primary games (Tasty Travels, Foodstars, Flambé, Yumtopia, Royal Match, Monopoly GO!).
- * 2. Apply adaptive cooldown: 6h for persistently blank/broken APKs (app_blank >= 2), 45m for normal blockers (>= 3).
- * 3. Fairly rotate across eligible installed games by oldest lastRunAt (1 game per 30-min cadence!).
+ * Pick the next game under Scheme A (Two-Stage Milestone Icebreaker + Stamina-Drain Cycle):
+ * 1. Keep active continuous focus lock (up to 20 min) while game is still eligible.
+ * 2. Stage 1 (Icebreaker): prioritize eligible primary games with coreConfirmed < 3 so all 6 games
+ *    reach active core gameplay before normal rotation.
+ * 3. Stage 2 (Stamina-Drain): once all 6 games are icebroken, fairly rotate by oldest lastRunAt.
  */
-export function selectNextGame(installedIds, memory, now = Date.now(), { focusWindowMs = 0 } = {}) {
+export function selectNextGame(installedIds, memory, now = Date.now(), { focusWindowMs = 0, icebreakPriority = true } = {}) {
   const primaryInstalled = SKY_PRIMARY_IDS.filter(id => installedIds.includes(id));
   const fallbackInstalled = SKY_GAMES.map(g => g.id).filter(id => !SKY_PRIMARY_IDS.includes(id) && installedIds.includes(id));
   const candidates = primaryInstalled.length ? primaryInstalled : fallbackInstalled;
@@ -50,18 +64,28 @@ export function selectNextGame(installedIds, memory, now = Date.now(), { focusWi
   });
   const pool = eligible.length ? eligible : candidates;
 
-  // Respect active 10-minute continuous focus slot if locked game is still eligible
+  // Respect active continuous focus slot if locked game is still eligible
   const activeFocus = focusWindowMs > 0 ? memory.getFocus(now) : null;
   if (activeFocus && pool.includes(activeFocus.game)) {
     return skyGameById(activeFocus.game);
   }
 
-  pool.sort((a, b) => {
+  // Scheme A Stage 1: prioritize eligible games that haven't yet cleared core icebreaker (<3 core moves)
+  const icebreakPool = icebreakPriority
+    ? pool.filter(id => {
+      const g = memory.game(id);
+      const core = g.coreConfirmed ?? (g.genre === 'merge2' ? (g.mergesConfirmed || 0) : 0);
+      return core < ICEBREAK_CORE_TARGET;
+    })
+    : [];
+  const pickPool = icebreakPool.length ? icebreakPool : pool;
+
+  pickPool.sort((a, b) => {
     const ta = Date.parse(memory.game(a).lastRunAt || 0) || 0;
     const tb = Date.parse(memory.game(b).lastRunAt || 0) || 0;
     return ta - tb;
   });
-  const chosen = skyGameById(pool[0]);
+  const chosen = skyGameById(pickPool[0]);
   if (chosen && focusWindowMs > 0) {
     memory.setFocus(chosen.id, focusWindowMs, now);
   }
@@ -626,6 +650,27 @@ export async function runSkyTurn({
           lastStepVerified = false;
           continue;
         }
+        if (isStaminaDepleted(plan)) {
+          stopReason = 'stamina_depleted';
+          clocks.totalMs = Math.round(performance.now() - stepT0);
+          const rec = {
+            at: new Date().toISOString(),
+            game: game.id,
+            step,
+            tier,
+            scene: plan.scene,
+            action: plan.action,
+            risk: plan.risk,
+            reason: plan.reason,
+            safety,
+            costMicros: stepCostMicros,
+            tokens,
+            clocks,
+          };
+          telemetry.recordStep(rec);
+          stepResults.push(rec);
+          break;
+        }
         memory.recordBlocker(game.id, safety.code, plan.reason);
         clocks.totalMs = Math.round(performance.now() - stepT0);
         const rec = {
@@ -737,6 +782,10 @@ export async function runSkyTurn({
             feedback: `${plan.reason} — if dragging provide BOTH from:[x1,y1] and to:[x2,y2] (>=40 apart); if tapping a single item/button use action="tap" with point:[x,y].`,
           });
           continue;
+        }
+        if (isStaminaDepleted(plan)) {
+          stopReason = 'stamina_depleted';
+          break;
         }
         memory.recordBlocker(game.id, 'model_hold', plan.reason);
         stopReason = 'model_hold';
@@ -1038,7 +1087,7 @@ export async function runSkyTurn({
       vlmCalls,
       costMicros: totalCostMicros,
     });
-    if (['app_blank_or_not_ready', 'model_hold'].includes(stopReason) || (stopReason === 'waiting_scene' && confirmed === 0) || stopReason.startsWith('safety_')) {
+    if (['app_blank_or_not_ready', 'model_hold', 'stamina_depleted'].includes(stopReason) || (stopReason === 'waiting_scene' && confirmed === 0) || stopReason.startsWith('safety_')) {
       memory.clearFocus();
     }
   }

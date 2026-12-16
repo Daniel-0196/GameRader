@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { skyGenreMeta } from './catalog.mjs';
 import { RADARPILOT_VERSION } from './engine.mjs';
+import { reviewScreenshotWithKimi } from './kimi-strategist.mjs';
 import { decodePng, frameStats } from './pixels.mjs';
 
 const WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}$/;
@@ -526,7 +527,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
  * Format a concise single-game mini report (Markdown for Feishu post with inline real screenshot!)
  * sent right after each 10-minute focused play turn.
  */
-export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, roundProgress = '', sessionStats = null, now = new Date() } = {}) {
+export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, roundProgress = '', sessionStats = null, kimiNote = '', now = new Date() } = {}) {
   const sky = status?.sky;
   if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
   const tel = sky.telemetry || {};
@@ -557,9 +558,11 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
   if (g.grid?.verified) progParts.push(`已学 ${g.grid.cols}×${g.grid.rows} 棋盘`);
 
   const pilotTag = fmtPilotTag(sky, run);
+  const phaseTag = sessionStats?.schemeLabel ? ` · ${sessionStats.schemeLabel}` : '';
   const lines = [
     `### 🎮 ${name} [${gm.label}] 推进小报 · ${nowCst}`,
-    `- **引擎版本**：\`${pilotTag}\`　·　**本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
+    `- **引擎版本**：\`${pilotTag}\`${phaseTag}`,
+    `- **本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
     `- **累计进度**：${gm.coreLabel} **${coreCnt}** · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${progParts.length ? ` · ${progParts.join(' / ')}` : ''}`,
   ];
   if (budget) {
@@ -573,6 +576,9 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
       return `${icon} [${tier}] ${s.action} · ${cleanText(s.reason || s.verify?.stage || '', 34)}`;
     }).join('\n  ');
     lines.push(`- **关键动作**：\n  ${stepStr}`);
+  }
+  if (kimiNote) {
+    lines.push(`- **🧠 Kimi 免费复盘**：${cleanText(kimiNote, 84)}`);
   }
   if (imgKey && /^img_[A-Za-z0-9_-]{8,128}$/.test(imgKey)) {
     lines.push('', `![${name} 实机画面](${imgKey})`, '');
@@ -817,6 +823,7 @@ async function main(argv) {
   }
   const dryRun = args.has('--dry-run');
   const fromStdin = args.has('--status-stdin');
+  const wantKimi = args.has('--kimi-review');
 
   const cfg = dryRun ? (() => { try { return loadWebhookConfig({ configPath }); } catch { return {}; } })() : loadWebhookConfig({ configPath });
   const exportDir = getArg('--export-media') || cfg.mediaDir || null;
@@ -855,11 +862,25 @@ async function main(argv) {
     return;
   }
 
+  let kimiNote = '';
+  if (wantKimi && !dryRun && media?.previewPng) {
+    const gId = expectedGame || latestGame || 'game';
+    const gm = skyGenreMeta(gId);
+    kimiNote = reviewScreenshotWithKimi({
+      imagePath: media.previewPng,
+      gameName: GAME_NAMES[gId] || gId,
+      genreLabel: gm.label,
+      stopWhy: sessionStats?.stopWhy || status?.sky?.telemetry?.latestRun?.stopReason || '',
+      confirmed: sessionStats?.actionsConfirmed ?? status?.sky?.telemetry?.latestRun?.actionsConfirmed ?? 0,
+      sent: sessionStats?.actionsSent ?? status?.sky?.telemetry?.latestRun?.actionsSent ?? 0,
+    }) || '';
+  }
+
   let gameSent = null;
   let summarySent = null;
   if (shouldSendGame && cfg.chatId) {
     const imImgKey = imgKeyArg || (media?.previewPng ? uploadFeishuImImage(media.previewPng) : '');
-    const md = formatGameMiniReport(status, { imgKey: imImgKey, mediaLinks, roundProgress, sessionStats });
+    const md = formatGameMiniReport(status, { imgKey: imImgKey, mediaLinks, roundProgress, sessionStats, kimiNote });
     gameSent = sendFeishuImMarkdown(cfg.chatId, md);
   }
   if (shouldSendSummary) {
@@ -886,6 +907,7 @@ async function main(argv) {
     metaConfirmed: nextSnapshot.metaConfirmed,
     actionsConfirmed: nextSnapshot.actionsConfirmed,
     budgetSpentRmb: nextSnapshot.budgetSpentRmb,
+    kimiNote: kimiNote || null,
     mediaLinks,
   }));
 }
