@@ -1,6 +1,7 @@
 // Pure-Node zero-dependency image & lightweight CV engine for SkyEngine.
 // Supports arbitrary resolutions (portrait/landscape), raw Android screencap & PNG.
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import { rustFindMerge2Volley, rustMadDiff, rustPatchMetrics } from './rust-bridge.mjs';
 
 const PNG_SIG = Buffer.from('89504e470d0a1a0a', 'hex');
 
@@ -264,6 +265,10 @@ export function thumbnailGray(frame, tw = 96, th = 60) {
  */
 export function madDiff(a, b) {
   if (!a || !b || a.length !== b.length) return 255;
+  if (a.length >= 256) {
+    const r = rustMadDiff(a, b);
+    if (r !== null) return r;
+  }
   let sum = 0;
   for (let i = 0; i < a.length; i++) {
     const d = a[i] - b[i];
@@ -399,6 +404,8 @@ export function frameStats(frame) {
  * Used to verify whether a drag/tap genuinely cleared or upgraded a tile/control.
  */
 export function patchMetrics(frameBefore, frameAfter, cx, cy, radius = 36) {
+  const r = rustPatchMetrics(frameBefore, frameAfter, cx, cy, radius);
+  if (r) return r;
   const { width, height, rgb: a } = frameBefore;
   const { rgb: b } = frameAfter;
   const x0 = Math.max(0, Math.round(cx - radius));
@@ -466,6 +473,8 @@ export function patchMetrics(frameBefore, frameAfter, cx, cy, radius = 36) {
 export function findAllLocalMergePairs(frame, grid, excludedPairs = new Set(), maxPairs = 4) {
   if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return [];
   if (grid.cols < 4 || grid.cols > 10 || grid.rows < 4 || grid.rows > 12) return [];
+  const rustPairs = rustFindMerge2Volley(frame, grid, excludedPairs, maxPairs);
+  if (rustPairs !== null) return rustPairs;
   const { width, height, rgb } = frame;
   const gx0 = (grid.x0 / 1000) * width;
   const gy0 = (grid.y0 / 1000) * height;

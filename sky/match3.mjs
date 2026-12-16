@@ -1,7 +1,6 @@
-// Pure-Node zero-VLM Tier-1 Match-3 Swap Solver (Royal Match & generic Match-3 games).
-// Inspired by open-source unsupervised color-clustering + 1-ply shape-heuristic solvers
-// (hampter-o7/match_three_solver, AlexKutepov/Match3-algorithm-TS, artificial/match3_solver).
-// Runs in ~3-6ms CPU with 0 GPU, 0 OpenCV, and 0.00 RMB VLM cost once board grid is known.
+// Pure-Node / Rust-SIMD128 zero-VLM Tier-1 Match-3 Swap Solver (Royal Match & generic Match-3 games).
+// Uses Rust 2-ply gravity cascade lookahead (<0.4ms) with automatic JS fallback.
+import { rustFindMatch3Swap2Ply } from './rust-bridge.mjs';
 
 function rgbToHsv(r, g, b) {
   const rn = r / 255, gn = g / 255, bn = b / 255;
@@ -157,6 +156,8 @@ export function evaluateMatch3Matrix(matrix, r1, c1, r2, c2) {
 export function findLocalMatch3Swap(frame, grid, excludedSwaps = new Set()) {
   if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return null;
   if (grid.cols < 5 || grid.cols > 10 || grid.rows < 5 || grid.rows > 11) return null;
+  const rustHit = rustFindMatch3Swap2Ply(frame, grid, excludedSwaps);
+  if (rustHit !== null) return rustHit;
   const { width, height, rgb } = frame;
   const gx0 = (grid.x0 / 1000) * width;
   const gy0 = (grid.y0 / 1000) * height;

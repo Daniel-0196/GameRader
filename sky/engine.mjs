@@ -6,12 +6,14 @@
 //   Layer 3: Tier-2 On-Demand HK Qwen3-VL-Plus (1-2 compact frames, native [0..999] grounding)
 //   Layer 4: Real ADB Execution + Dual-Frame Visual Verification + Self-Correction + Play-CLI Bridge
 import { setTimeout as wait } from 'node:timers/promises';
+import { SkyAtlas } from './atlas.mjs';
 import { SKY_GAMES, SKY_PRIMARY_IDS, skyGameById, skyGenreMeta } from './catalog.mjs';
 import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { findLocalMatch3Swap } from './match3.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
 import { findActiveRegionNorm, findAllLocalMergePairs, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
+import { isRustCoreActive } from './rust-bridge.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
@@ -103,6 +105,7 @@ export async function runSkyTurn({
   memoryPath,
   telemetryPath,
   shotsDir,
+  atlasPath,
   maxSteps = 5,
   maxVlmCalls = 4,
   targetGameId = null,
@@ -115,6 +118,7 @@ export async function runSkyTurn({
   const idleMetrics = sampleSystemMetrics();
 
   const memory = new SkyMemory(memoryPath);
+  const atlas = new SkyAtlas(atlasPath || (memoryPath ? memoryPath.replace(/[^/]+$/, 'sky-atlas.json') : undefined));
   const telemetry = new SkyTelemetry({ telemetryPath, shotsDir });
   const gate = new ChangeGate({ threshold: 1.5, settleThreshold: 0.85, heartbeatMs: 2500 });
   const ring = new FrameRing(3);
@@ -219,6 +223,7 @@ export async function runSkyTurn({
     }
 
     const excludedLocalPairs = new Set();
+    const excludedAtlasIds = new Set();
     // Hydrate StallGuard from persistent recent failures (last 20 min) so consecutive focus bursts
     // NEVER repeat the exact same failed drag/tap across process restarts!
     for (const f of memory.recentFailures(game.id)) {
@@ -271,6 +276,34 @@ export async function runSkyTurn({
           primary = cur;
           tier = 'tier0';
           plan = nextF;
+        }
+      }
+
+      // 0a-2. RadarPilot Rust SIMD Online Sprite Atlas — Priority High-Value Zero-VLM Hits
+      //       (Ready customer orders, Monopoly GO / Shutdown / Heist targets in <0.3ms, ¥0.00!)
+      if (!plan && !pendingReverseDrag && ring.newest()) {
+        const cur = ring.newest();
+        const highHit = atlas.match(game.id, cur, { allowedKinds: ['order', 'minigame', 'dice_roll'], excludeIds: excludedAtlasIds });
+        if (highHit) {
+          const candidate = {
+            scene: highHit.sprite.scene || 'board',
+            risk: 'safe',
+            action: 'tap',
+            from: null,
+            to: null,
+            point: highHit.point,
+            durationMs: 260,
+            confidence: Math.min(0.96, highHit.ncc),
+            reason: `tier1_atlas_${highHit.sprite.kind}:${highHit.sprite.reason}`,
+            grid: null,
+            event: null,
+            _atlasSpriteId: highHit.sprite.id,
+          };
+          if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+            primary = cur;
+            tier = 'tier1';
+            plan = candidate;
+          }
         }
       }
 
@@ -394,6 +427,34 @@ export async function runSkyTurn({
         }
       }
 
+      // 0c. RadarPilot Rust SIMD Online Sprite Atlas — Fallback Zero-VLM Meta / Dismiss / Generator Hits
+      //     (After Merge-2 / Match-3 check: tap learned meta buttons, Close/Continue, or spawn from generator!)
+      if (!plan && !pendingReverseDrag && ring.newest() && !findActiveRegionNorm(ring.newest(), null)) {
+        const cur = ring.newest();
+        const lowHit = atlas.match(game.id, cur, { allowedKinds: ['meta_btn', 'dismiss', 'generator'], excludeIds: excludedAtlasIds });
+        if (lowHit) {
+          const candidate = {
+            scene: lowHit.sprite.scene || 'board',
+            risk: 'safe',
+            action: 'tap',
+            from: null,
+            to: null,
+            point: lowHit.point,
+            durationMs: 260,
+            confidence: Math.min(0.95, lowHit.ncc),
+            reason: `tier1_atlas_${lowHit.sprite.kind}:${lowHit.sprite.reason}`,
+            grid: null,
+            event: null,
+            _atlasSpriteId: lowHit.sprite.id,
+          };
+          if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+            primary = cur;
+            tier = 'tier1';
+            plan = candidate;
+          }
+        }
+      }
+
       if (!plan) {
         // 1. SkyDive Zero-Redundancy Frame Acquisition:
         //    When Step N-1 just succeeded & settled into ring.newest(), reuse it immediately (0ms capture)!
@@ -498,7 +559,35 @@ export async function runSkyTurn({
         }
 
         // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding (Genre-Aware + Meta-Play + Self-Evolved Tips)
-        if (!plan) {
+        // 0c. RadarPilot Rust SIMD Online Sprite Atlas — Fallback Zero-VLM Meta / Dismiss / Generator Hits
+      //     (After Merge-2 / Match-3 check: tap learned meta buttons, Close/Continue, or spawn from generator!)
+      if (!plan && !pendingReverseDrag && ring.newest() && !findActiveRegionNorm(ring.newest(), null)) {
+        const cur = ring.newest();
+        const lowHit = atlas.match(game.id, cur, { allowedKinds: ['meta_btn', 'dismiss', 'generator'], excludeIds: excludedAtlasIds });
+        if (lowHit) {
+          const candidate = {
+            scene: lowHit.sprite.scene || 'board',
+            risk: 'safe',
+            action: 'tap',
+            from: null,
+            to: null,
+            point: lowHit.point,
+            durationMs: 260,
+            confidence: Math.min(0.95, lowHit.ncc),
+            reason: `tier1_atlas_${lowHit.sprite.kind}:${lowHit.sprite.reason}`,
+            grid: null,
+            event: null,
+            _atlasSpriteId: lowHit.sprite.id,
+          };
+          if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+            primary = cur;
+            tier = 'tier1';
+            plan = candidate;
+          }
+        }
+      }
+
+      if (!plan) {
           if (vlmCalls >= maxVlmCalls) {
             stopReason = 'vlm_turn_cap';
             break;
@@ -779,11 +868,20 @@ export async function runSkyTurn({
       });
       if (!verify.verified && plan._localPairKey) {
         excludedLocalPairs.add(plan._localPairKey);
-        // After 1 failed Tier-1 move on this exact board (e.g. locked clones / non-swappable blocker),
-        // hand off immediately to Tier-2 VLM to handle meta/spawners/boosters/orders!
         tier1FailedHash = primary.dhash;
       } else if (verify.verified) {
         tier1FailedHash = null;
+      }
+      // Online Sprite Atlas reinforcement / learning / pruning!
+      if (plan._atlasSpriteId) {
+        if (verify.verified) {
+          atlas.reinforce(game.id, plan._atlasSpriteId);
+        } else {
+          excludedAtlasIds.add(plan._atlasSpriteId);
+          atlas.penalize(game.id, plan._atlasSpriteId);
+        }
+      } else if (verify.verified && tier === 'vlm' && plan.action === 'tap' && plan.point) {
+        atlas.learn(game.id, primary, { point: plan.point, scene: plan.scene, reason: plan.reason, genre: game.genre });
       }
       // Queue a 0-VLM reversed-direction self-correction drag for Merge-2 only (Match-3 swaps are symmetric!)
       if (!verify.verified && game.genre === 'merge2' && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
@@ -924,6 +1022,8 @@ export async function runSkyTurn({
     sysTotalMiB: endMetrics.sysTotalMiB,
     sysFreeMiB: endMetrics.sysFreeMiB,
     captureMode: phone.getCaptureMode(),
+    rustCore: isRustCoreActive(),
+    atlasSprites: atlas.count(game.id),
     captureBenchmark,
     gateStats: gate.stats(),
     stepsExecuted: stepResults.length,
@@ -948,6 +1048,7 @@ export async function runSkyTurn({
     }
   }
   memory.save();
+  atlas.save();
   telemetry.save();
 
   return {

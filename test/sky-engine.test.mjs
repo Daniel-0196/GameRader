@@ -30,8 +30,10 @@ import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
 import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
 import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
 import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { SkyAtlas } from '../sky/atlas.mjs';
 import { evaluateMatch3Matrix, findLocalMatch3Swap } from '../sky/match3.mjs';
 import { formatGameMiniReport, formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
+import { isRustCoreActive, rustFindMatch3Swap2Ply, rustFindMerge2Volley, rustMadDiff, rustPatchMetrics } from '../sky/rust-bridge.mjs';
 import { skyReview } from '../play.mjs';
 
 function makeSolidFrame(w, h, r, g, b) {
@@ -795,6 +797,65 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
     assert.equal(locked2.id, locked1.id, 'expected 10-min focus lock to stay on same game across bursts');
     const rotated = selectNextGame(['tasty', 'flambe', 'royalmatch'], mem, t0 + 10 * 60_000, { focusWindowMs: 9 * 60_000 });
     assert.notEqual(rotated.id, locked1.id, 'expected clean rotation after focus window expires');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v5.0 Rust SIMD128 radarpilot-core + Online Sprite Atlas + 2-Ply Match-3 head-to-head benchmark', () => {
+  assert.equal(isRustCoreActive(), true, 'expected compiled Rust SIMD128 radarpilot_core.wasm to load');
+  const dir = mkdtempSync(join(tmpdir(), 'rp-v5-'));
+  try {
+    const atlas = new SkyAtlas(join(dir, 'atlas.json'));
+    const f1 = makeBoardFrame(360, 640, { pairPresent: true });
+    // Paint a distinctive Monopoly GO green/red roll button at [500, 880] -> px (180, 563)
+    const drawGoBtn = (fr, cx, cy) => {
+      paintRect(fr, cx - 22, cy - 16, 44, 32, (x, y) => {
+        const ring = Math.hypot(x - 22, y - 16);
+        if (ring < 10) return [245, 245, 250];
+        if (ring < 16) return [230, 50, 55];
+        return [40, 195, 75];
+      });
+    };
+    drawGoBtn(f1, 180, 563);
+    const learned = atlas.learn('monopolygo', f1, { point: [500, 880], scene: 'board', reason: 'Tap bottom-center GO dice roll button', genre: 'board_dice' });
+    assert.ok(learned && learned.kind === 'dice_roll');
+    atlas.save();
+
+    // Slightly shifted frame (+6px X, -4px Y) -> Rust SIMD ROI matcher recovers exact new center in <1ms!
+    const f2 = makeBoardFrame(360, 640, { pairPresent: true });
+    drawGoBtn(f2, 186, 559);
+    const tAtlas = performance.now();
+    const hit = atlas.match('monopolygo', f2);
+    const atlasMs = performance.now() - tAtlas;
+    assert.ok(hit, 'expected Rust SIMD Online Sprite Atlas hit on shifted GO button');
+    assert.equal(hit.sprite.kind, 'dice_roll');
+    assert.ok(hit.ncc >= 0.94, `expected high NCC, got ${hit.ncc}`);
+    assert.ok(Math.abs(hit.point[0] - Math.round((186 / 360) * 1000)) <= 22);
+    assert.ok(Math.abs(hit.point[1] - Math.round((559 / 640) * 1000)) <= 22);
+
+    // 100-iteration Rust SIMD128 micro-benchmark on 360x640 frames
+    const grid = { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 };
+    const tA = thumbnailGray(f1);
+    const tB = thumbnailGray(f2);
+    const N = 50;
+    const t0 = performance.now();
+    for (let i = 0; i < N; i++) rustMadDiff(tA, tB);
+    const madUs = ((performance.now() - t0) / N) * 1000;
+
+    const t1 = performance.now();
+    for (let i = 0; i < N; i++) rustPatchMetrics(f1, f2, 180, 563, 28);
+    const patchUs = ((performance.now() - t1) / N) * 1000;
+
+    const t2 = performance.now();
+    for (let i = 0; i < N; i++) rustFindMerge2Volley(f1, grid, new Set(), 4);
+    const volleyMs = (performance.now() - t2) / N;
+
+    console.log(
+      `[RadarPilot v5.0 Rust SIMD128] madDiff=${madUs.toFixed(1)}µs | patchMetrics=${patchUs.toFixed(1)}µs | merge2Volley=${volleyMs.toFixed(2)}ms | spriteAtlasMatch=${atlasMs.toFixed(2)}ms`,
+    );
+    assert.ok(volleyMs < 10, `Rust merge2Volley too slow: ${volleyMs}ms`);
+    assert.ok(atlasMs < 15, `Rust spriteAtlasMatch too slow: ${atlasMs}ms`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

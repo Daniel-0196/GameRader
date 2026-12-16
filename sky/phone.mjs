@@ -7,6 +7,7 @@ import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSyn
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
+import { adbTcpExec, probeAdbTcp } from './adb-fast.mjs';
 import { SKY_GAMES } from './catalog.mjs';
 import { decodePng, parseRawScreencap } from './pixels.mjs';
 
@@ -84,6 +85,8 @@ export function createSkyPhone({
   const packages = new Map(SKY_GAMES.map(g => [g.id, g.pkg]));
   const digest = env.RADAR_DEVICE_SHA256;
 
+  const isRealExec = execFile === execute;
+  let useTcpAdb = false;
   let sessionVerified = false;
   let lastOwnActivityTs = null;
   let preferredCapture = captureMode === 'auto' ? null : captureMode;
@@ -163,6 +166,22 @@ export function createSkyPhone({
 
   async function adb(args, { binary = false, timeout = 5000, maxBuffer = 8192, isLaunch = false, forceRoute = false } = {}) {
     await checkRoute(forceRoute);
+    // Direct local TCP ADB protocol path (zero /usr/bin/adb fork/exec overhead!)
+    if (useTcpAdb && !isLaunch && (args[0] === 'shell' || args[0] === 'exec-out')) {
+      const cmd = args.slice(1).join(' ');
+      const service = args[0] === 'exec-out' ? `exec:${cmd}` : `shell:${cmd}`;
+      try {
+        checkAllowed();
+        const bounded = Math.min(timeout, Math.floor(remaining()));
+        ensure(Number.isSafeInteger(bounded) && bounded > 200, 'DEADLINE');
+        const out = await adbTcpExec(SERIAL, service, { timeoutMs: bounded, maxBuffer });
+        checkAllowed();
+        return binary ? out : out.toString('utf8').trim();
+      } catch {
+        // Transparent fallback to CLI adb on any transient socket issue
+        useTcpAdb = false;
+      }
+    }
     const out = await runCmd('/usr/bin/adb', ['-s', SERIAL, ...args], maxBuffer, timeout, isLaunch);
     return binary ? out : out.toString('utf8').trim();
   }
@@ -255,6 +274,7 @@ export function createSkyPhone({
       const conn = await runCmd('/usr/bin/adb', ['connect', SERIAL], 1024, 6000);
       const msg = conn.toString('utf8').trim();
       ensure(msg === 'connected to ' + SERIAL || msg === 'already connected to ' + SERIAL, 'ADB_CONNECT_FAIL');
+      if (isRealExec) useTcpAdb = await probeAdbTcp(250);
       await verifyIdentity();
       const st = await readState({ requireInitialIdle: true });
       sessionVerified = true;
