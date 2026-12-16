@@ -10,7 +10,7 @@ import { selectedGames } from '../phone-catalog.mjs';
 import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
-import { findLocalMergePair, frameStats, madDiff } from './pixels.mjs';
+import { findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
@@ -190,6 +190,8 @@ export async function runSkyTurn({
       //    check the already-settled newest frame directly before spending another ADB capture!
       let view = null;
       let primary = null;
+      let pointerFrames = [];
+      let pointerHint = null;
       let feedback = '';
       let tier = null;
       let plan = null;
@@ -246,14 +248,19 @@ export async function runSkyTurn({
         }
 
         view = ring.analyzeRecent();
-        // If a localized tutorial hand animation is active, capture one frame ~650ms later
-        // so the 2-frame VLM pair spans ~1.0s (covering both start & end of the hand swipe!).
+        // If a localized tutorial pointer/arrow animation is active, capture a 3rd frame ~620ms later
+        // so 3-frame foreground tracking maps the exact slide trajectory or pulsing pointer center!
         if (view.motion?.localized && left() > 16_000) {
           await sleep(620);
           const fSpan = await phone.capture(game);
           clocks.captureMs += fSpan.captureMs || 0;
           const keptSpan = ring.push(fSpan, gate.check(fSpan));
+          pointerFrames = ring.latest(3).filter(f => f.seq >= view.primary.seq);
+          pointerHint = trackPointerMotion(pointerFrames);
           view = { primary: view.primary, secondary: keptSpan, motion: view.motion };
+        } else if (view.secondary) {
+          pointerFrames = [view.primary, view.secondary];
+          pointerHint = trackPointerMotion(pointerFrames);
         }
         primary = view.primary;
         feedback = stall.recentFeedback(primary.dhash);
@@ -327,6 +334,7 @@ export async function runSkyTurn({
             gameName: game.name,
             frames: framesForVlm,
             motionHint: view.motion,
+            pointerHint,
             learnedGrid: gMem.grid,
             feedback,
             stepHistory: stepHistoryText,
@@ -480,7 +488,11 @@ export async function runSkyTurn({
 
       let verify;
       if (plan.action === 'drag') {
-        const preFrames = view?.secondary ? [primary, view.secondary] : [primary];
+        const preFrames = pointerFrames.length >= 2
+          ? pointerFrames
+          : view?.secondary
+            ? [primary, view.secondary]
+            : [primary];
         verify = verifyDrag(preFrames, after1, after2, verFrom, verTo);
       } else {
         verify = verifyTap(primary, after1, after2, verPt);
@@ -514,8 +526,8 @@ export async function runSkyTurn({
       if (!verify.verified && plan._localPairKey) {
         excludedLocalPairs.add(plan._localPairKey);
       }
-      // Queue a 0-VLM reversed-direction self-correction drag if drag failed with minimal global screen change!
-      if (!verify.verified && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
+      // Queue a 0-VLM reversed-direction self-correction drag if a VLM drag failed with minimal global screen change!
+      if (!verify.verified && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
         pendingReverseDrag = {
           scene: plan.scene,
           risk: 'safe',

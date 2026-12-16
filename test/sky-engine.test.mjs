@@ -9,10 +9,12 @@ import { ChangeGate, FrameRing, StallGuard } from '../sky/gate.mjs';
 import { SkyMemory } from '../sky/memory.mjs';
 import { createSkyPhone, parsePhoneState } from '../sky/phone.mjs';
 import {
+  buildZoomCrop,
   decodePng,
   dHash64,
   downscaleRgb,
   encodePngRgb,
+  findActiveRegionNorm,
   findLocalMergePair,
   frameStats,
   hammingHex64,
@@ -21,6 +23,7 @@ import {
   parseRawScreencap,
   patchMetrics,
   thumbnailGray,
+  trackPointerMotion,
 } from '../sky/pixels.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
 import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
@@ -168,6 +171,53 @@ test('verifyDrag distinguishes real merge from unchanged looping hand', () => {
   assert.equal(merged.stage, 'source-clear-target-changed');
   assert.ok(merged.from.mad >= 20);
   assert.ok(merged.to.mad >= 20);
+
+  // Multi-frame white-hand fade rejection: hand appeared in preFrames[1] & after2 -> min-diff across preFrames stays low!
+  const handOnTarget = makeBoardFrame(720, 1280, { pairPresent: true, handOffsetX: 90 });
+  const multiReject = verifyDrag([before, handOnTarget], before, handOnTarget, fromPx, toPx);
+  assert.equal(multiReject.verified, false);
+});
+
+test('v2.2 active spotlight zoom crop and 3-frame colored/white pointer trajectory tracker', () => {
+  // 1. Dark-masked tutorial spotlight + white speech bubble at bottom (must separate spotlight from speech bubble!)
+  const spot = makeSolidFrame(360, 640, 28, 30, 38);
+  paintRect(spot, 110, 320, 180, 160, (x, y) => [175 + (x % 30), 160 + (y % 25), 140]);
+  paintRect(spot, 10, 520, 340, 95, () => [248, 248, 250]); // white dialog banner
+  const region = findActiveRegionNorm(spot, null);
+  assert.ok(region, 'expected bimodal spotlight region');
+  assert.equal(region.kind, 'spotlight');
+  assert.ok(region.bbox[0] >= 220 && region.bbox[2] <= 880);
+  assert.ok(region.bbox[1] >= 440 && region.bbox[3] <= 820);
+
+  const zoomed = buildZoomCrop(spot, region.bbox, 440);
+  assert.ok(zoomed.frame.width >= 300 && zoomed.frame.width <= 440);
+  assert.ok(zoomed.frame.height >= 200 && zoomed.frame.height <= 440);
+  assert.equal(zoomed.bboxNorm.length, 4);
+
+  // 2. 3-frame sliding GREEN arrow (non-white pointer!) -> kind='slide'
+  const base1 = makeBoardFrame(360, 640, { pairPresent: true });
+  const base2 = makeBoardFrame(360, 640, { pairPresent: true });
+  const base3 = makeBoardFrame(360, 640, { pairPresent: true });
+  paintRect(base1, 120, 360, 28, 36, () => [40, 215, 70]);
+  paintRect(base2, 165, 405, 28, 36, () => [40, 215, 70]);
+  paintRect(base3, 210, 450, 28, 36, () => [40, 215, 70]);
+  const slide = trackPointerMotion([base1, base2, base3]);
+  assert.ok(slide, 'expected 3-frame pointer motion');
+  assert.equal(slide.kind, 'slide');
+  assert.ok(slide.dist >= 150, `expected long slide distance, got ${slide.dist}`);
+  assert.ok(Math.abs(slide.start[0] - 372) < 40 && Math.abs(slide.end[0] - 622) < 40);
+
+  // 3. 3-frame pulsing arrow in place -> kind='pulse'
+  const p1 = makeBoardFrame(360, 640, { pairPresent: true });
+  const p2 = makeBoardFrame(360, 640, { pairPresent: true });
+  const p3 = makeBoardFrame(360, 640, { pairPresent: true });
+  paintRect(p1, 290, 500, 26, 26, () => [40, 230, 80]);
+  paintRect(p2, 294, 506, 26, 26, () => [40, 230, 80]);
+  paintRect(p3, 298, 512, 26, 26, () => [40, 230, 80]);
+  const pulse = trackPointerMotion([p1, p2, p3]);
+  assert.ok(pulse);
+  assert.equal(pulse.kind, 'pulse');
+  assert.ok(Math.abs(pulse.center[0] - 840) < 45 && Math.abs(pulse.center[1] - 810) < 45);
 });
 
 test('gate & ring zero-wipe evicted buffers and guard against repeated failures', () => {

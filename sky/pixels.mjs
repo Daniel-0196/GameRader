@@ -481,8 +481,8 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
     for (let c = 0; c < grid.cols; c++) {
       const cx = gx0 + (c + 0.5) * cellW;
       const cy = gy0 + (r + 0.5) * cellH;
-      const rx = cellW * 0.34;
-      const ry = cellH * 0.34;
+      const rx = cellW * 0.30;
+      const ry = cellH * 0.30;
       const vec = new Float32Array(S * S * 3);
       let lumSum = 0, lumSum2 = 0, satSum = 0, idx = 0;
       for (let sy = 0; sy < S; sy++) {
@@ -522,7 +522,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
           r, c,
           nx: Math.round((cx / width) * 1000),
           ny: Math.round((cy / height) * 1000),
-          vec, centered, norm, meanL, stdL,
+          vec, centered, norm, meanL, stdL, meanSat,
         });
       }
     }
@@ -542,18 +542,23 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       }
       const ncc = dot / (a.norm * b.norm);
       const mad = madSum / a.vec.length;
-      if (ncc >= 0.91 && mad <= 16) {
+      if (ncc >= 0.92 && mad <= 22) {
         const manhattan = Math.abs(a.r - b.r) + Math.abs(a.c - b.c);
-        const score = ncc - mad * 0.004 - (manhattan === 1 ? 0 : 0.015);
+        const score = ncc - mad * 0.0035 - (manhattan === 1 ? 0 : 0.015);
+        // Always drag FROM the brighter/more saturated (unlocked) tile TO the dimmer tile
+        const aBright = a.meanL + a.meanSat * 45;
+        const bBright = b.meanL + b.meanSat * 45;
+        const src = aBright >= bBright ? a : b;
+        const dst = aBright >= bBright ? b : a;
         if (!best || score > best.score) {
           best = {
             score: Number(score.toFixed(4)),
             ncc: Number(ncc.toFixed(3)),
             mad: Number(mad.toFixed(2)),
-            fromCell: [a.r, a.c],
-            toCell: [b.r, b.c],
-            from: [a.nx, a.ny],
-            to: [b.nx, b.ny],
+            fromCell: [src.r, src.c],
+            toCell: [dst.r, dst.c],
+            from: [src.nx, src.ny],
+            to: [dst.nx, dst.ny],
             pairKey: key1,
           };
         }
@@ -749,4 +754,274 @@ export function drawRulerOverlay(frame) {
   }
   return frame;
 }
+
+/**
+ * Find the active bright spotlight or localized motion bounding box in [0..999] normalized coords,
+ * and render a clean 2x-magnified high-detail crop (with exact full-screen coordinate ticks on edges)
+ * so VLM sees tiny icons at 4x pixel area with ZERO clutter on the sprites!
+ */
+export function findActiveRegionNorm(frame, motion = null) {
+  // 1. Adaptive bimodal spotlight detector on 48x80 thumbnail (0.2ms, lighting-agnostic).
+  const W = 48, H = 80;
+  const thumb = thumbnailGray(frame, W, H);
+  const vals = [];
+  for (let y = 8; y < 72; y++) {
+    for (let x = 2; x < 46; x++) vals.push(thumb[y * W + x]);
+  }
+  vals.sort((a, b) => a - b);
+  const p50 = vals[Math.floor(vals.length * 0.50)];
+  const p90 = vals[Math.floor(vals.length * 0.90)];
+
+  // Bimodal dark-masked spotlight: median is dark (<75) while top 10% is much brighter (+55)
+  if (p50 < 75 && p90 - p50 >= 55) {
+    // Identify bright white dialog banner rows (>=40% near-white pixels) so speech bubbles don't merge into the spotlight
+    const bannerRow = new Uint8Array(H);
+    for (let y = 0; y < H; y++) {
+      let wc = 0;
+      for (let x = 0; x < W; x++) if (thumb[y * W + x] >= 225) wc++;
+      if (wc >= W * 0.40) {
+        for (let dy = -1; dy <= 1; dy++) if (y + dy >= 0 && y + dy < H) bannerRow[y + dy] = 1;
+      }
+    }
+    const thresh = Math.max(100, p50 + 50);
+    const mask = new Uint8Array(W * H);
+    for (let y = 8; y < 72; y++) {
+      if (bannerRow[y]) continue;
+      for (let x = 2; x < 46; x++) {
+        if (thumb[y * W + x] >= thresh) mask[y * W + x] = 1;
+      }
+    }
+    // Find largest connected bright component (cleanly separates spotlight circle from character avatar!)
+    const visited = new Uint8Array(W * H);
+    let best = null;
+    const qx = new Int16Array(W * H), qy = new Int16Array(W * H);
+    for (let y = 8; y < 72; y++) {
+      for (let x = 2; x < 46; x++) {
+        const idx = y * W + x;
+        if (!mask[idx] || visited[idx]) continue;
+        let head = 0, tail = 0;
+        qx[tail] = x; qy[tail] = y; tail++;
+        visited[idx] = 1;
+        let minX = x, maxX = x, minY = y, maxY = y;
+        while (head < tail) {
+          const cx = qx[head], cy = qy[head]; head++;
+          if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nx = cx + dx, ny = cy + dy;
+            if (nx < 2 || nx >= 46 || ny < 8 || ny >= 72) continue;
+            const ni = ny * W + nx;
+            if (mask[ni] && !visited[ni]) {
+              visited[ni] = 1;
+              qx[tail] = nx; qy[tail] = ny; tail++;
+            }
+          }
+        }
+        if (!best || tail > best.area) {
+          best = { area: tail, minX, maxX, minY, maxY };
+        }
+      }
+    }
+    if (best && best.area >= 30 && best.area <= W * H * 0.42) {
+      const x0 = Math.max(0, Math.round(((best.minX - 2) / W) * 1000));
+      const y0 = Math.max(0, Math.round(((best.minY - 2) / H) * 1000));
+      const x1 = Math.min(999, Math.round(((best.maxX + 3) / W) * 1000));
+      const y1 = Math.min(999, Math.round(((best.maxY + 3) / H) * 1000));
+      if (x1 - x0 >= 160 && y1 - y0 >= 120 && x1 - x0 <= 820 && y1 - y0 <= 620) {
+        return { kind: 'spotlight', bbox: [x0, y0, x1, y1] };
+      }
+    }
+  }
+  // 2. Fallback to localized motion region expanded generously for context
+  if (motion?.localized && Array.isArray(motion.bboxNorm)) {
+    const [mx0, my0, mx1, my1] = motion.bboxNorm;
+    const x0 = Math.max(0, mx0 - 180);
+    const y0 = Math.max(0, my0 - 140);
+    const x1 = Math.min(999, mx1 + 180);
+    const y1 = Math.min(999, my1 + 140);
+    if (x1 - x0 <= 850 && y1 - y0 <= 680) {
+      return { kind: 'motion', bbox: [x0, y0, x1, y1] };
+    }
+  }
+  return null;
+}
+
+/**
+ * Crop frame to normalized bbox [x0, y0, x1, y1] and upscale 2x (bilinear) into a crisp VLM zoom view,
+ * drawing exact full-screen [0..999] coordinate labels along the crop's outer borders.
+ */
+export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
+  const [nx0, ny0, nx1, ny1] = bbox;
+  const { width, height, rgb } = frame;
+  const sx0 = Math.max(0, Math.floor((nx0 / 1000) * width));
+  const sy0 = Math.max(0, Math.floor((ny0 / 1000) * height));
+  const sx1 = Math.min(width, Math.ceil((nx1 / 1000) * width));
+  const sy1 = Math.min(height, Math.ceil((ny1 / 1000) * height));
+  const cw = Math.max(16, sx1 - sx0);
+  const ch = Math.max(16, sy1 - sy0);
+  const scale = Math.min(2.4, maxOutEdge / Math.max(cw, ch));
+  const outW = Math.max(64, Math.round(cw * scale));
+  const outH = Math.max(64, Math.round(ch * scale));
+  const outRgb = Buffer.allocUnsafe(outW * outH * 3);
+
+  // Bilinear upscale for crisp icons
+  for (let oy = 0; oy < outH; oy++) {
+    const fy = sy0 + ((oy + 0.5) / outH) * ch - 0.5;
+    const y0 = Math.max(0, Math.min(height - 1, Math.floor(fy)));
+    const y1 = Math.min(height - 1, y0 + 1);
+    const wy = Math.max(0, fy - y0);
+    for (let ox = 0; ox < outW; ox++) {
+      const fx = sx0 + ((ox + 0.5) / outW) * cw - 0.5;
+      const x0 = Math.max(0, Math.min(width - 1, Math.floor(fx)));
+      const x1 = Math.min(width - 1, x0 + 1);
+      const wx = Math.max(0, fx - x0);
+      const p00 = (y0 * width + x0) * 3;
+      const p01 = (y0 * width + x1) * 3;
+      const p10 = (y1 * width + x0) * 3;
+      const p11 = (y1 * width + x1) * 3;
+      const dst = (oy * outW + ox) * 3;
+      for (let c = 0; c < 3; c++) {
+        const top = rgb[p00 + c] * (1 - wx) + rgb[p01 + c] * wx;
+        const bot = rgb[p10 + c] * (1 - wx) + rgb[p11 + c] * wx;
+        outRgb[dst + c] = Math.round(top * (1 - wy) + bot * wy);
+      }
+    }
+  }
+  const zoomed = { width: outW, height: outH, rgb: outRgb };
+  // Draw exact full-screen 100-unit (1..9) and 50-unit ticks along the crop borders (zero interior occlusion!)
+  const realNx0 = (sx0 / width) * 1000;
+  const realNy0 = (sy0 / height) * 1000;
+  const realNx1 = (sx1 / width) * 1000;
+  const realNy1 = (sy1 / height) * 1000;
+  for (let v = 100; v <= 900; v += 100) {
+    if (v >= realNx0 && v <= realNx1) {
+      const px = Math.round(((v - realNx0) / (realNx1 - realNx0)) * outW);
+      if (px >= 28 && px <= outW - 28) {
+        for (let y = 12; y < outH - 12; y += 8) {
+          const p = (y * outW + px) * 3;
+          outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
+          outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
+          outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+        }
+        drawTinyNumber(zoomed, px - 10, 2, v, [10, 14, 22], [255, 240, 90]);
+        drawTinyNumber(zoomed, px - 10, outH - 11, v, [10, 14, 22], [255, 240, 90]);
+      }
+    }
+    if (v >= realNy0 && v <= realNy1) {
+      const py = Math.round(((v - realNy0) / (realNy1 - realNy0)) * outH);
+      if (py >= 16 && py <= outH - 16) {
+        for (let x = 22; x < outW - 22; x += 8) {
+          const p = (py * outW + x) * 3;
+          outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
+          outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
+          outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+        }
+        drawTinyNumber(zoomed, 2, py - 4, v, [10, 14, 22], [255, 240, 90]);
+        drawTinyNumber(zoomed, outW - 22, py - 4, v, [10, 14, 22], [255, 240, 90]);
+      }
+    }
+  }
+  return {
+    frame: zoomed,
+    bboxNorm: [Math.round(realNx0), Math.round(realNy0), Math.round(realNx1), Math.round(realNy1)],
+  };
+}
+
+/**
+ * Pure-Node animated tutorial pointer trajectory detector across 2..4 sequential frames.
+ * Uses 3-frame background-agreement foreground masking (detects ANY moving white hand,
+ * green/yellow arrow, or pulsing glow regardless of color!) with a 2-frame brightness fallback.
+ */
+export function trackPointerMotion(frames) {
+  if (!Array.isArray(frames) || frames.length < 2) return null;
+  const { width, height } = frames[0];
+  if (!frames.every(f => f && f.width === width && f.height === height && f.rgb?.length === width * height * 3)) {
+    return null;
+  }
+  const centroids = [];
+  const step = Math.max(2, Math.round(width / 90));
+  const useThree = frames.length >= 3;
+  const rgbMaxDiff = (a, b, p) => Math.max(
+    Math.abs(a[p] - b[p]),
+    Math.abs(a[p + 1] - b[p + 1]),
+    Math.abs(a[p + 2] - b[p + 2]),
+  );
+
+  for (let i = 0; i < frames.length; i++) {
+    const cur = frames[i].rgb;
+    const r1 = frames[(i + 1) % frames.length].rgb;
+    const r2 = useThree ? frames[(i + 2) % frames.length].rgb : r1;
+    let sumX = 0, sumY = 0, weightSum = 0, count = 0;
+    for (let y = Math.round(height * 0.08); y < Math.round(height * 0.92); y += step) {
+      const row = y * width * 3;
+      for (let x = Math.round(width * 0.04); x < Math.round(width * 0.96); x += step) {
+        const p = row + x * 3;
+        let weight = 0;
+        if (useThree) {
+          // Background agrees in the other two frames, while current frame deviates strongly
+          const bgDiff = rgbMaxDiff(r1, r2, p);
+          if (bgDiff <= 24) {
+            const d1 = rgbMaxDiff(cur, r1, p);
+            const d2 = rgbMaxDiff(cur, r2, p);
+            const fg = Math.min(d1, d2);
+            if (fg >= 38) weight = fg;
+          }
+        } else {
+          const lumCur = (77 * cur[p] + 150 * cur[p + 1] + 29 * cur[p + 2]) >> 8;
+          const lumRef = (77 * r1[p] + 150 * r1[p + 1] + 29 * r1[p + 2]) >> 8;
+          const lift = lumCur - lumRef;
+          const d = rgbMaxDiff(cur, r1, p);
+          if ((lift >= 42 && lumCur >= 165) || (d >= 58 && lift >= 18)) {
+            weight = Math.max(lift, d);
+          }
+        }
+        if (weight > 0) {
+          sumX += x * weight;
+          sumY += y * weight;
+          weightSum += weight;
+          count++;
+        }
+      }
+    }
+    // Reject full-screen shifts (>25% of sampled pixels) and tiny noise (<6 pixels)
+    const maxCount = Math.round(((width * 0.92) / step) * ((height * 0.84) / step) * 0.22);
+    if (count >= 6 && count <= maxCount && weightSum > 0) {
+      centroids.push({
+        i,
+        nx: Math.round((sumX / weightSum / width) * 1000),
+        ny: Math.round((sumY / weightSum / height) * 1000),
+        count,
+      });
+    }
+  }
+  if (centroids.length < 2) return null;
+  let bestPair = null, maxDist = 0;
+  for (let a = 0; a < centroids.length; a++) {
+    for (let b = a + 1; b < centroids.length; b++) {
+      const d = Math.hypot(centroids[b].nx - centroids[a].nx, centroids[b].ny - centroids[a].ny);
+      if (d > maxDist) {
+        maxDist = d;
+        bestPair = [centroids[a], centroids[b]];
+      }
+    }
+  }
+  if (!bestPair) return null;
+  const [pA, pB] = bestPair;
+  if (maxDist >= 45) {
+    return {
+      kind: 'slide',
+      start: [pA.nx, pA.ny],
+      end: [pB.nx, pB.ny],
+      dist: Math.round(maxDist),
+      samples: centroids.length,
+    };
+  }
+  return {
+    kind: 'pulse',
+    center: [Math.round((pA.nx + pB.nx) / 2), Math.round((pA.ny + pB.ny) / 2)],
+    dist: Math.round(maxDist),
+    samples: centroids.length,
+  };
+}
+
 

@@ -83,6 +83,7 @@ export class SkyTelemetry {
       },
       latestRun: null,
       latestMilestoneShotPair: null,
+      latestStepShotPair: null,
       recentSteps: [],
     };
   }
@@ -158,16 +159,21 @@ export class SkyTelemetry {
       this.data.recentSteps.shift();
     }
 
-    if (stepRecord.verify?.verified && stepRecord.shots?.before && stepRecord.shots?.after) {
-      this.data.latestMilestoneShotPair = {
+    if (stepRecord.shots?.before && stepRecord.shots?.after) {
+      const pair = {
         game: stepRecord.game,
         action: stepRecord.action,
         at: stepRecord.at,
-        stage: stepRecord.verify.stage,
+        verified: Boolean(stepRecord.verify?.verified),
+        stage: stepRecord.verify?.stage || null,
         coords: stepRecord.receipt?.coords || null,
         before: stepRecord.shots.before,
         after: stepRecord.shots.after,
       };
+      this.data.latestStepShotPair = pair;
+      if (stepRecord.verify?.verified) {
+        this.data.latestMilestoneShotPair = pair;
+      }
     }
   }
 
@@ -177,12 +183,7 @@ export class SkyTelemetry {
     this.data.latestRun = runSummary;
   }
 
-  /**
-   * Read latest verified before/after real cloud-phone PNGs for piped SSH status inspection.
-   * Re-scales to 240x426 if needed to keep piped JSON strictly under 450 KiB.
-   */
-  exportLatestShots({ maxTotalBytes = 380 * 1024 } = {}) {
-    const pair = this.data.latestMilestoneShotPair;
+  _inlinePair(pair, maxBytes) {
     if (!pair?.before?.file || !pair?.after?.file) return null;
     try {
       const bPath = join(this.shotsDir, pair.before.file);
@@ -192,23 +193,27 @@ export class SkyTelemetry {
       if (!bs?.isFile() || !as?.isFile()) return { ...pair, inline: false };
       let bBuf = readFileSync(bPath);
       let aBuf = readFileSync(aPath);
-      // Auto-downscale colorful screenshots to 240x426 if combined size exceeds pipe budget
-      if (bBuf.length + aBuf.length > maxTotalBytes) {
-        const shrink = buf => {
-          const dec = decodePng(buf);
-          const small = downscaleRgb(dec, 240, 426);
-          try { return encodePngRgb(small, 6); } finally { dec.rgb.fill(0); small.rgb.fill(0); }
-        };
-        bBuf = shrink(bBuf);
-        aBuf = shrink(aBuf);
+      const shrink = (buf, w, h) => {
+        const dec = decodePng(buf);
+        const small = downscaleRgb(dec, w, h);
+        try { return encodePngRgb(small, 6); } finally { dec.rgb.fill(0); small.rgb.fill(0); }
+      };
+      if (bBuf.length + aBuf.length > maxBytes) {
+        bBuf = shrink(bBuf, 240, 426);
+        aBuf = shrink(aBuf, 240, 426);
       }
-      if (bBuf.length + aBuf.length > maxTotalBytes) {
+      if (bBuf.length + aBuf.length > maxBytes) {
+        bBuf = shrink(bBuf, 180, 320);
+        aBuf = shrink(aBuf, 180, 320);
+      }
+      if (bBuf.length + aBuf.length > maxBytes) {
         return { ...pair, inline: false };
       }
       return {
         game: pair.game,
         action: pair.action,
         at: pair.at,
+        verified: pair.verified ?? true,
         stage: pair.stage,
         coords: pair.coords,
         inline: true,
@@ -218,6 +223,32 @@ export class SkyTelemetry {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Read latest verified before/after real cloud-phone PNGs (plus most recent executed step if different)
+   * for piped SSH status inspection, strictly bounded under 450 KiB JSON pipe budget.
+   */
+  exportLatestShots({ maxTotalBytes = 360 * 1024 } = {}) {
+    const milestone = this.data.latestMilestoneShotPair;
+    const latestStep = this.data.latestStepShotPair;
+    const hasDistinctLatest = Boolean(
+      latestStep?.before?.file &&
+      (!milestone || latestStep.before.file !== milestone.before?.file),
+    );
+    if (!milestone && !latestStep) return null;
+    if (!milestone) return this._inlinePair(latestStep, maxTotalBytes);
+
+    const primaryBudget = hasDistinctLatest ? Math.round(maxTotalBytes * 0.52) : maxTotalBytes;
+    const primaryOut = this._inlinePair(milestone, primaryBudget);
+    if (!primaryOut) return hasDistinctLatest ? this._inlinePair(latestStep, maxTotalBytes) : null;
+    if (hasDistinctLatest) {
+      const used = (primaryOut.before?.bytes || 0) + (primaryOut.after?.bytes || 0);
+      const rem = Math.max(90 * 1024, maxTotalBytes - used);
+      const latestOut = this._inlinePair(latestStep, rem);
+      if (latestOut) primaryOut.latestStep = latestOut;
+    }
+    return primaryOut;
   }
 
   /**
