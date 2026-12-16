@@ -5,7 +5,7 @@ import { constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { budgetStatus, reserveBudget, settleBudget } from '../budget.mjs';
 import { validKey } from '../ops/hk-screen.mjs';
-import { downscaleRgb, drawRulerOverlay, encodePngRgb } from './pixels.mjs';
+import { detectBrightGridCells, downscaleRgb, drawCellMarks, drawRulerOverlay, encodePngRgb } from './pixels.mjs';
 
 export const HK_ENDPOINT = 'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
 export const HK_MODEL = 'qwen3-vl-plus';
@@ -189,10 +189,11 @@ export function canUseVlm(vault = DEFAULT_VAULT) {
   }
 }
 
-export function prepareVlmImage(frame, targetW = 360, targetH = 640, { ruler = true } = {}) {
+export function prepareVlmImage(frame, targetW = 360, targetH = 640, { ruler = true, marks = null } = {}) {
   const scaled = downscaleRgb(frame, targetW, targetH);
   try {
     if (ruler) drawRulerOverlay(scaled);
+    if (marks?.length) drawCellMarks(scaled, marks);
     return encodePngRgb(scaled, 3);
   } finally {
     scaled.rgb.fill(0);
@@ -211,19 +212,30 @@ export async function planWithVlm({
   timeoutMs = 15000,
 }) {
   const key = readVaultKey(vault);
-  const pngs = frames.slice(0, 2).map(f => prepareVlmImage(f));
+  // Detect bright Set-of-Mark cells on the 360x640 primary frame when grid is known
+  const ref360 = downscaleRgb(frames[0], 360, 640);
+  let marks = [];
+  try {
+    if (learnedGrid) marks = detectBrightGridCells(ref360, learnedGrid);
+  } finally {
+    ref360.rgb.fill(0);
+  }
+  const pngs = frames.slice(0, 2).map(f => prepareVlmImage(f, 360, 640, { ruler: true, marks }));
   const payloadBytes = pngs.reduce((acc, b) => acc + b.length, 0);
 
   const userLines = [
     `Game: ${gameName}`,
     `Frames provided: ${pngs.length} (${pngs.length === 2 ? 'Frame 1 then Frame 2 ~0.5s later' : 'single settled frame'})`,
   ];
-  if (learnedGrid && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
+  if (marks.length) {
+    const list = marks.map(m => `#${m.id}=[${m.nx},${m.ny}]`).join(', ');
+    userLines.push(`CYAN CELL TAGS (Set-of-Mark) on bright occupied board cells: ${list}. When merging two tagged cells, copy their EXACT [x,y] coordinates from this list!`);
+  } else if (learnedGrid && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
     const cw = (learnedGrid.x1 - learnedGrid.x0) / learnedGrid.cols;
     const ch = (learnedGrid.y1 - learnedGrid.y0) / learnedGrid.rows;
     const xs = Array.from({ length: learnedGrid.cols }, (_, c) => Math.round(learnedGrid.x0 + (c + 0.5) * cw));
     const ys = Array.from({ length: learnedGrid.rows }, (_, r) => Math.round(learnedGrid.y0 + (r + 0.5) * ch));
-    userLines.push(`Learned board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}]. Snap tile drag centers accurately to the matching tile centers.`);
+    userLines.push(`Learned board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}].`);
   }
   if (motionHint?.localized && motionHint.bboxNorm) {
     userLines.push(`Local animation/motion detected in normalized region [x0=${motionHint.bboxNorm[0]}, y0=${motionHint.bboxNorm[1]}, x1=${motionHint.bboxNorm[2]}, y1=${motionHint.bboxNorm[3]}].`);

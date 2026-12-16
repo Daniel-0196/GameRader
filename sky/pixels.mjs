@@ -559,8 +559,9 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
   return best;
 }
 
-// Crisp 3x5 bitmap font for digits 1..9 used in universal non-occluding VLM coordinate rulers.
+// Crisp 3x5 bitmap font for digits 0..9 used in universal non-occluding VLM coordinate rulers & SoM tags.
 const DIGIT_3X5 = {
+  0: ['111', '101', '101', '101', '111'],
   1: ['010', '110', '010', '010', '111'],
   2: ['111', '001', '111', '100', '111'],
   3: ['111', '001', '111', '001', '111'],
@@ -571,6 +572,103 @@ const DIGIT_3X5 = {
   8: ['111', '101', '111', '101', '111'],
   9: ['111', '101', '111', '001', '111'],
 };
+
+function drawTinyNumber(frame, x0, y0, num, bgRgb, fgRgb) {
+  const { width, height, rgb } = frame;
+  const digits = String(num).split('').map(Number);
+  const pillW = digits.length * 6 + 3;
+  const pillH = 9;
+  const px0 = Math.max(0, Math.min(width - pillW, Math.round(x0)));
+  const py0 = Math.max(0, Math.min(height - pillH, Math.round(y0)));
+  for (let dy = 0; dy < pillH; dy++) {
+    for (let dx = 0; dx < pillW; dx++) {
+      const p = ((py0 + dy) * width + (px0 + dx)) * 3;
+      rgb[p] = Math.round(rgb[p] * 0.15 + bgRgb[0] * 0.85);
+      rgb[p + 1] = Math.round(rgb[p + 1] * 0.15 + bgRgb[1] * 0.85);
+      rgb[p + 2] = Math.round(rgb[p + 2] * 0.15 + bgRgb[2] * 0.85);
+    }
+  }
+  digits.forEach((d, di) => {
+    const glyph = DIGIT_3X5[d];
+    if (!glyph) return;
+    const ox = px0 + 2 + di * 6;
+    for (let gy = 0; gy < 5; gy++) {
+      for (let gx = 0; gx < 3; gx++) {
+        if (glyph[gy][gx] === '1') {
+          const p = ((py0 + 2 + gy) * width + (ox + gx)) * 3;
+          rgb[p] = fgRgb[0]; rgb[p + 1] = fgRgb[1]; rgb[p + 2] = fgRgb[2];
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Cross-game Set-of-Mark (SoM) bright-cell detector for any learned merge grid.
+ * Finds bright occupied cells (skipping dimmed/empty tiles) and returns exact [0..999] centers.
+ */
+export function detectBrightGridCells(frame, grid, maxMarks = 28) {
+  if (!grid || !Number.isInteger(grid.cols) || !Number.isInteger(grid.rows)) return [];
+  const { width, height, rgb } = frame;
+  const gx0 = (grid.x0 / 1000) * width;
+  const gy0 = (grid.y0 / 1000) * height;
+  const gx1 = (grid.x1 / 1000) * width;
+  const gy1 = (grid.y1 / 1000) * height;
+  const cellW = (gx1 - gx0) / grid.cols;
+  const cellH = (gy1 - gy0) / grid.rows;
+  if (cellW < 20 || cellH < 20) return [];
+
+  const found = [];
+  for (let r = 0; r < grid.rows; r++) {
+    for (let c = 0; c < grid.cols; c++) {
+      const cx = gx0 + (c + 0.5) * cellW;
+      const cy = gy0 + (r + 0.5) * cellH;
+      const rx = cellW * 0.34, ry = cellH * 0.34;
+      let lumSum = 0, lumSum2 = 0, satSum = 0, whiteCount = 0, n = 0;
+      const step = 3;
+      for (let y = Math.max(0, Math.round(cy - ry)); y <= Math.min(height - 1, Math.round(cy + ry)); y += step) {
+        const row = y * width * 3;
+        for (let x = Math.max(0, Math.round(cx - rx)); x <= Math.min(width - 1, Math.round(cx + rx)); x += step) {
+          const p = row + x * 3;
+          const R = rgb[p], G = rgb[p + 1], B = rgb[p + 2];
+          const l = 0.299 * R + 0.587 * G + 0.114 * B;
+          lumSum += l; lumSum2 += l * l;
+          const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+          satSum += mx > 0 ? (mx - mn) / mx : 0;
+          if (R > 235 && G > 235 && B > 235) whiteCount++;
+          n++;
+        }
+      }
+      if (!n) continue;
+      const meanL = lumSum / n;
+      const stdL = Math.sqrt(Math.max(0, lumSum2 / n - meanL * meanL));
+      const meanSat = satSum / n;
+      const whiteRatio = whiteCount / n;
+      // Bright colorful occupied cell (excludes dim background, flat empty tiles, and white speech-bubble overlays)
+      if (meanL >= 88 && stdL >= 18 && meanSat >= 0.16 && whiteRatio < 0.42) {
+        found.push({
+          r, c,
+          cx: Math.round(cx),
+          cy: Math.round(cy),
+          cellW,
+          cellH,
+          nx: Math.round((cx / width) * 1000),
+          ny: Math.round((cy / height) * 1000),
+          score: meanL + stdL * 1.5,
+        });
+      }
+    }
+  }
+  if (!found.length || found.length > maxMarks) return [];
+  return found.map((cell, idx) => ({ id: idx + 1, ...cell }));
+}
+
+export function drawCellMarks(frame, marks) {
+  for (const m of marks) {
+    drawTinyNumber(frame, m.cx - m.cellW * 0.44, m.cy - m.cellH * 0.44, m.id, [0, 75, 110], [110, 255, 255]);
+  }
+  return frame;
+}
 
 /**
  * Draw a universal, non-occluding 1..9 (100..900) coordinate ruler on all 4 edges

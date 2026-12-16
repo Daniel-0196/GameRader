@@ -487,7 +487,7 @@ export async function runSkyTurn({
         `s${step}:${plan.action}(${plan.scene})=>${verify.verified ? 'OK:' + verify.stage : 'FAIL:' + verify.stage}`,
       );
 
-      if (stall.consecutiveFailures() >= 2) {
+      if (stall.consecutiveFailures() >= 3) {
         stopReason = 'consecutive_failures';
         break;
       }
