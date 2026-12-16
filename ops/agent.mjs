@@ -1,21 +1,21 @@
-// Default: foreground only. The sealed pilot can act only in the scheduled
-// observer after checking the selected device and the per-title reservations.
+// Default: foreground only. When pilot is enabled, runs SkyEngine (sky/) for low-footprint
+// cross-game visual play, keeping all legacy observer/status/daily contracts intact.
 import {closeSync,openSync,fstatSync} from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {modelHost,consentStatus} from './entry-review.mjs';
-import {enabledFor,scheduled,pilotStatus,cycle} from './pilot.mjs';
-import {prepareTrial,trialReplay,trialStatus} from './layout-trial.mjs';
-import {advisorStatus,reviewUnknown,eventPixels,maskedForVision} from './hk-advisor.mjs';
+import {enabledFor,scheduled,pilotStatus} from './pilot.mjs';
+import {trialReplay,trialStatus} from './layout-trial.mjs';
+import {advisorStatus,eventPixels,maskedForVision} from './hk-advisor.mjs';
 import {timeline} from './session-view.mjs';
-import {auditVisibility,reviewGesture,visualStatus,visiblePair} from './visual-review.mjs';
+import {visualStatus,visiblePair} from './visual-review.mjs';
 import {referenceFor} from './visual-decision.mjs';
-import {experience,updateExperience} from './device-history.mjs';
+import {experience} from './device-history.mjs';
 import {cleanCountdown} from '../event-clock.mjs';
-import {rememberBoard,rememberEvent,rememberEffect,rememberHand,rememberBatch,readablePreview,privateBoard} from './panel-crop.mjs';
+import {rememberEvent,rememberHand,readablePreview,privateBoard} from './panel-crop.mjs';
 import {studyBoard,studyStatus} from './board-study.mjs';
 import {traceBoard,traceStatus} from './hand-motion.mjs';
-import {noticeStudy,notices} from './notice.mjs';
-import {checkStill,examineBlock,finishStill,stillStatus,postStudy} from './still-board.mjs';
+import {notices} from './notice.mjs';
+import {checkStill,stillStatus} from './still-board.mjs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {focusStatus,enabled,rotate} from './focus.mjs';
@@ -480,11 +480,7 @@ async function watchFour(env) {
     return output;
   } catch {return {stage:'check-device'};}
   finally {
-    try {
-      if(active() && scheduled() && enabledFor(focusStatus()) && remaining()>1400)
-        updateExperience(summary(),recent());
-    } catch { /* Never let a diagnostic failure change the decision or reservation. */ }
-    finally {release();}
+    release();
   }
 }
 

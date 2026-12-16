@@ -98,6 +98,7 @@ export class SkyMemory {
       g.lastBlocker = null;
       if (action === 'drag') {
         g.mergesConfirmed++;
+        if (g.grid) g.grid.verified = true;
         if (g.mergesConfirmed === 1) {
           this.addMilestone(gameId, 'first_merge', `First verified merge (${stage})`, now);
         }
@@ -159,7 +160,12 @@ export class SkyMemory {
   recordGrid(gameId, grid, now = new Date().toISOString()) {
     if (!grid) return;
     const g = this.game(gameId);
-    g.grid = { ...grid, learnedAt: now };
+    // Keep an already merge-verified full-width grid stable; allow replacing narrowed/unverified estimates.
+    const prevSpan = g.grid ? (g.grid.x1 - g.grid.x0) : 0;
+    const newSpan = grid.x1 - grid.x0;
+    if (g.grid?.verified && prevSpan >= 800) return;
+    if (g.grid && prevSpan >= 800 && newSpan < 780) return;
+    g.grid = { ...grid, verified: Boolean(g.grid?.verified && newSpan >= 800), learnedAt: now };
   }
 
   recordEvent(gameId, evt, now = new Date().toISOString()) {
