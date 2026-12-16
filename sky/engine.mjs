@@ -18,7 +18,7 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.7.0';
+export const RADARPILOT_VERSION = 'v5.7.1';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -591,21 +591,28 @@ export async function runSkyTurn({
           }
         }
 
-        // Tier-1b: Deterministic Pulsing-Hand Tap Reflex (0 VLM, 0 hallucination!)
-        // When an animated tutorial finger/ring pulses in place inside the playable board AND
-        // no local merge pair was found (and either 1 drag already failed OR pulse is crisp),
-        // tap directly on the highlighted tile slightly up-left of the fingertip!
+        // Tier-1b: Deterministic Pulsing/Bouncing-Hand Tap Reflex (0 VLM, 0 hallucination!)
+        // When an animated tutorial finger/ring is localized inside the playable board AND
+        // either 1 drag already failed/vetoed OR a crisp pulse was tracked, tap directly on
+        // the fingertip / sparkle tile (upper-left 35% of the animated hand+sparkle bbox)!
+        const animBbox = view?.motion?.localized && Array.isArray(view.motion.bboxNorm) ? view.motion.bboxNorm : null;
+        const animTarget = pointerHint?.kind === 'pulse' && Array.isArray(pointerHint.center)
+          ? [Math.max(80, Math.min(920, pointerHint.center[0] - 22)), Math.max(200, Math.min(900, pointerHint.center[1] - 18))]
+          : (animBbox && consecutiveDragFails >= 1)
+            ? [
+              Math.max(80, Math.min(920, Math.round(animBbox[0] + (animBbox[2] - animBbox[0]) * 0.36))),
+              Math.max(200, Math.min(900, Math.round(animBbox[1] + (animBbox[3] - animBbox[1]) * 0.36))),
+            ]
+            : null;
         if (
           !plan &&
-          pointerHint?.kind === 'pulse' &&
-          Array.isArray(pointerHint.center) &&
+          animTarget &&
           primary.dhash !== pulseTapTriedHash &&
-          pointerHint.center[0] >= 120 && pointerHint.center[0] <= 880 &&
-          pointerHint.center[1] >= 250 && pointerHint.center[1] <= 860 &&
-          (consecutiveDragFails >= 1 || pointerHint.samples >= 3)
+          animTarget[0] >= 120 && animTarget[0] <= 880 &&
+          animTarget[1] >= 250 && animTarget[1] <= 860 &&
+          (consecutiveDragFails >= 1 || (pointerHint?.kind === 'pulse' && pointerHint.samples >= 3))
         ) {
-          const tx = Math.max(80, Math.min(920, pointerHint.center[0] - 24));
-          const ty = Math.max(200, Math.min(900, pointerHint.center[1] - 18));
+          const [tx, ty] = animTarget;
           const pulseCand = {
             scene: 'tutorial',
             risk: 'safe',
@@ -615,7 +622,7 @@ export async function runSkyTurn({
             point: [tx, ty],
             durationMs: 260,
             confidence: 0.92,
-            reason: `tier1_pulse_tap:pulsing hand/ring at [${tx},${ty}]`,
+            reason: `tier1_pulse_tap:fingertip/sparkle at [${tx},${ty}]`,
             grid: null,
             event: null,
             _isPulseTap: true,
@@ -888,18 +895,36 @@ export async function runSkyTurn({
         if ((consecutiveDragFails >= 2 || !dragAssess.valid) && dragVetoRetries < 3 && vlmCalls < maxVlmCalls && left() > 16_000) {
           dragVetoRetries++;
           consecutiveDragFails++;
-          const vetoMsg = consecutiveDragFails >= 2
-            ? `DRAG VETOED (${dragAssess.code || 'banned'}): NO identical pair exists here! You MUST choose action="tap" on the pulsing tutorial hand's tile, glowing generator/spawner/seed bag, coins, or customer order!`
-            : `DRAG VETOED BEFORE TOUCH (${dragAssess.code}, fromStd=${dragAssess.fromStd}, toStd=${dragAssess.toStd}, ncc=${dragAssess.ncc}): [${plan.from}] and [${plan.to}] are NOT two identical items (one is empty or completely different)! Either pick a REAL identical pair OR action="tap" a glowing generator/pulsing hand/order!`;
-          stall.record({
-            dhash: primary.dhash,
-            action: plan,
-            verified: false,
-            stage: 'drag_veto_' + (dragAssess.code || 'banned'),
-            feedback: vetoMsg,
-          });
-          lastStepVerified = false;
-          continue;
+          // If an animated tutorial hand/sparkle is right on the board, convert the vetoed drag immediately
+          // into a real fingertip tap instead of stalling with 0 touches!
+          const mBox = view?.motion?.localized && Array.isArray(view.motion.bboxNorm) ? view.motion.bboxNorm : null;
+          if (mBox && primary.dhash !== pulseTapTriedHash) {
+            const tx = Math.max(80, Math.min(920, Math.round(mBox[0] + (mBox[2] - mBox[0]) * 0.36)));
+            const ty = Math.max(250, Math.min(860, Math.round(mBox[1] + (mBox[3] - mBox[1]) * 0.36)));
+            const tapFallback = {
+              scene: 'tutorial', risk: 'safe', action: 'tap', from: null, to: null, point: [tx, ty],
+              durationMs: 260, confidence: 0.91, reason: `veto_to_hand_tap:[${tx},${ty}]`, grid: null, event: null, _isPulseTap: true,
+            };
+            if (!stall.isRepeatedFailure(primary.dhash, tapFallback)) {
+              pulseTapTriedHash = primary.dhash;
+              tier = 'tier1';
+              plan = tapFallback;
+            }
+          }
+          if (plan.action === 'drag') {
+            const vetoMsg = consecutiveDragFails >= 2
+              ? `DRAG VETOED (${dragAssess.code || 'banned'}): NO identical pair exists here! You MUST choose action="tap" on the pulsing tutorial hand's tile, glowing generator/spawner/seed bag, coins, or customer order!`
+              : `DRAG VETOED BEFORE TOUCH (${dragAssess.code}, fromStd=${dragAssess.fromStd}, toStd=${dragAssess.toStd}, ncc=${dragAssess.ncc}): [${plan.from}] and [${plan.to}] are NOT two identical items (one is empty or completely different)! Either pick a REAL identical pair OR action="tap" a glowing generator/pulsing hand/order!`;
+            stall.record({
+              dhash: primary.dhash,
+              action: plan,
+              verified: false,
+              stage: 'drag_veto_' + (dragAssess.code || 'banned'),
+              feedback: vetoMsg,
+            });
+            lastStepVerified = false;
+            continue;
+          }
         }
       }
 
