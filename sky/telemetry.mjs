@@ -25,6 +25,8 @@ function emptyToday(day = cstDay()) {
     actionsSent: 0,
     actionsConfirmed: 0,
     mergesConfirmed: 0,
+    coreConfirmed: 0,
+    metaConfirmed: 0,
   };
 }
 
@@ -80,7 +82,17 @@ export class SkyTelemetry {
       const st = lstatSync(this.telemetryPath, { throwIfNoEntry: false });
       if (st?.isFile() && st.size <= 512 * 1024) {
         const parsed = JSON.parse(readFileSync(this.telemetryPath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
-        if (parsed?.schema === 'sky-telemetry/v1') return parsed;
+        if (parsed?.schema === 'sky-telemetry/v1') {
+          if (parsed.totals) {
+            if (!Number.isFinite(parsed.totals.coreConfirmed)) parsed.totals.coreConfirmed = parsed.totals.mergesConfirmed || 0;
+            if (!Number.isFinite(parsed.totals.metaConfirmed)) parsed.totals.metaConfirmed = Math.max(0, (parsed.totals.actionsConfirmed || 0) - parsed.totals.coreConfirmed);
+          }
+          if (parsed.today) {
+            if (!Number.isFinite(parsed.today.coreConfirmed)) parsed.today.coreConfirmed = parsed.today.mergesConfirmed || 0;
+            if (!Number.isFinite(parsed.today.metaConfirmed)) parsed.today.metaConfirmed = Math.max(0, (parsed.today.actionsConfirmed || 0) - parsed.today.coreConfirmed);
+          }
+          return parsed;
+        }
       }
     } catch { /* clean start */ }
     return {
@@ -96,6 +108,8 @@ export class SkyTelemetry {
         actionsConfirmed: 0,
         mergesSent: 0,
         mergesConfirmed: 0,
+        coreConfirmed: 0,
+        metaConfirmed: 0,
         captureMsSum: 0,
         captureCount: 0,
         stepMsSum: 0,
@@ -104,6 +118,7 @@ export class SkyTelemetry {
       latestRun: null,
       latestMilestoneShotPair: null,
       latestStepShotPair: null,
+      latestLiveShot: null,
       latestClip: null,
       today: emptyToday(),
       recentSteps: [],
@@ -149,7 +164,9 @@ export class SkyTelemetry {
       const old = files.shift();
       try { unlinkSync(join(this.shotsDir, old)); } catch { /* ignore */ }
     }
-    return { file: name, bytes: png.length, width: 360, height: 640, at, game, tag: safeTag };
+    const meta = { file: name, bytes: png.length, width: 360, height: 640, at, game, tag: safeTag };
+    this.data.latestLiveShot = meta;
+    return meta;
   }
 
   saveClip(clip, { at = new Date().toISOString() } = {}) {
@@ -212,10 +229,26 @@ export class SkyTelemetry {
     d.costMicros += stepRecord.costMicros || 0;
     if (stepRecord.receipt?.ok) {
       t.actionsSent++; d.actionsSent++;
-      if (stepRecord.action === 'drag') t.mergesSent++;
+      const genre = stepRecord.genre || 'merge2';
+      if (genre === 'merge2' && stepRecord.action === 'drag') t.mergesSent++;
       if (stepRecord.verify?.verified) {
         t.actionsConfirmed++; d.actionsConfirmed++;
-        if (stepRecord.action === 'drag') { t.mergesConfirmed++; d.mergesConfirmed++; }
+        const isCore =
+          (genre === 'merge2' && stepRecord.action === 'drag') ||
+          (genre === 'match3' && (stepRecord.scene === 'board' || stepRecord.scene === 'tutorial') && (stepRecord.action === 'drag' || /booster|bomb|rocket|propeller|ball/i.test(stepRecord.reason || ''))) ||
+          (genre === 'board_dice' && (stepRecord.scene === 'board' || stepRecord.scene === 'tutorial') && stepRecord.action === 'tap' && /\b(go|roll|dice|multiplier)\b|掷骰|骰子/i.test(stepRecord.reason || ''));
+        const isMeta = !isCore && (['meta', 'minigame', 'event'].includes(stepRecord.scene) ||
+          /\b(build|landmark|renovat|castle|order|serve|heist|shutdown|album|sticker|wheel|claim|collect|reward|quest|task|upgrade|area|chest)\b|订单|装修|地标|拆家|抢劫|领奖|活动|任务|建造/i.test(stepRecord.reason || ''));
+        if (genre === 'merge2' && stepRecord.action === 'drag') {
+          t.mergesConfirmed++; d.mergesConfirmed++;
+        }
+        if (isCore) {
+          t.coreConfirmed = (t.coreConfirmed || 0) + 1;
+          d.coreConfirmed = (d.coreConfirmed || 0) + 1;
+        } else if (isMeta) {
+          t.metaConfirmed = (t.metaConfirmed || 0) + 1;
+          d.metaConfirmed = (d.metaConfirmed || 0) + 1;
+        }
       }
     }
     if (Number.isFinite(stepRecord.clocks?.captureMs)) {
@@ -324,6 +357,24 @@ export class SkyTelemetry {
       const rem = Math.max(90 * 1024, maxTotalBytes - used);
       const latestOut = this._inlinePair(latestStep, rem);
       if (latestOut) primaryOut.latestStep = latestOut;
+    }
+    // Also attach latest single live frame if it is newer than milestone/latestStep (e.g. cold-boot wait shot)
+    const live = this.data.latestLiveShot;
+    if (live?.file && live.file !== primaryOut.after?.file && live.file !== primaryOut.latestStep?.after?.file) {
+      try {
+        const lPath = join(this.shotsDir, live.file);
+        if (lstatSync(lPath, { throwIfNoEntry: false })?.isFile()) {
+          let lBuf = readFileSync(lPath);
+          if (lBuf.length > 90 * 1024) {
+            const dec = decodePng(lBuf);
+            const small = downscaleRgb(dec, 216, 384);
+            try { lBuf = encodePngRgb(small, 6); } finally { dec.rgb.fill(0); small.rgb.fill(0); }
+          }
+          if (lBuf.length <= 120 * 1024) {
+            primaryOut.latestLive = { ...live, bytes: lBuf.length, pngBase64: lBuf.toString('base64') };
+          }
+        }
+      } catch { /* optional */ }
     }
     return primaryOut;
   }

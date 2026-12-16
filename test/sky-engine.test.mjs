@@ -29,6 +29,7 @@ import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
 import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
 import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
 import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { evaluateMatch3Matrix, findLocalMatch3Swap } from '../sky/match3.mjs';
 import { formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
 import { skyReview } from '../play.mjs';
 
@@ -575,7 +576,7 @@ test('sky/notify formats rich Feishu progress & budget card and posts safely to 
   assert.match(txt, /¥0\.78/);
   assert.match(txt, /¥29\.22/);
   assert.match(txt, /Winter Feast/);
-  assert.match(txt, /\+2 次/);
+  assert.match(txt, /\+2/);
 
   // Rejects non-Feishu URLs and posts valid Feishu webhook cleanly
   await assert.rejects(() => sendSkyCard(card, { webhook: 'https://evil.example/hook' }), /SKY_WEBHOOK_INVALID/);
@@ -626,6 +627,111 @@ test('6-game rotation, 30-min cadence gating, and H.264 clip export', async () =
     const exp = tel.exportLatestClip();
     assert.equal(exp.inline, true);
     assert.equal(Buffer.from(exp.h264Base64, 'base64').length, fakeH264.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native Feishu reporting', () => {
+  // 1. Matrix evaluator detects Royal Match booster shapes (Light Ball 5 > TNT T/L > Propeller 2x2 > Rocket 4 > Match-3)
+  const mProp = [
+    [0, 0, 1, 2, 3],
+    [0, 2, 0, 1, 4],
+    [3, 1, 4, 2, 1],
+    [4, 2, 3, 4, 0],
+    [1, 3, 2, 0, 4],
+  ];
+  const propEv = evaluateMatch3Matrix(mProp, 1, 1, 1, 2);
+  assert.equal(propEv.shape, 'propeller_2x2');
+  assert.ok(propEv.score >= 65);
+
+  // 2. Unsupervised HSV clustering on a synthetic 6x6 Royal Match portrait board finds a 4-in-a-row Rocket swap at 0 VLM!
+  const f = makeSolidFrame(360, 640, 26, 32, 46);
+  const palette = [
+    [225, 45, 55],   // 0: Red Crown
+    [45, 130, 235],  // 1: Blue Shield
+    [45, 200, 75],   // 2: Green Leaf
+    [240, 205, 35],  // 3: Yellow Book
+    [215, 70, 215],  // 4: Pink Gem
+  ];
+  // Carefully constructed 6x6 board: zero pre-existing 3-matches, ONE 4-in-a-row vertical Rocket at col 2 by swapping (2,2)<->(2,3)
+  const layout = [
+    [0, 1, 0, 2, 3, 4],
+    [1, 2, 0, 3, 4, 1],
+    [2, 3, 4, 0, 1, 2], // swap (2,2)=4 <-> (2,3)=0 makes col 2 all Red (0) at rows 0,1,2,3 -> rocket_4!
+    [3, 4, 0, 1, 2, 3],
+    [4, 0, 1, 2, 3, 4],
+    [1, 2, 3, 4, 0, -1], // bottom-right crate blocker (-1)
+  ];
+  const gx0 = 30, gy0 = 160, cell = 50;
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 6; c++) {
+      const id = layout[r][c];
+      const base = id >= 0 ? palette[id] : [132, 118, 102]; // wooden crate
+      paintRect(f, gx0 + c * cell + 5, gy0 + r * cell + 5, cell - 10, cell - 10, (x, y) => {
+        const shade = ((x + y) % 5 === 0) ? 18 : 0;
+        return [Math.min(255, base[0] + shade), Math.min(255, base[1] + shade), Math.min(255, base[2] + shade)];
+      });
+    }
+  }
+  const grid = {
+    x0: Math.round((gx0 / 360) * 1000),
+    y0: Math.round((gy0 / 640) * 1000),
+    x1: Math.round(((gx0 + 6 * cell) / 360) * 1000),
+    y1: Math.round(((gy0 + 6 * cell) / 640) * 1000),
+    cols: 6,
+    rows: 6,
+    verified: true,
+  };
+  const swap = findLocalMatch3Swap(f, grid);
+  assert.ok(swap, 'expected Tier-1 Match-3 swap');
+  assert.equal(swap.shape, 'rocket_4');
+  assert.deepEqual(swap.fromCell, [2, 2]);
+  assert.deepEqual(swap.toCell, [2, 3]);
+
+  // 3. Genre-native Memory & Feishu Card (Royal Match = 消除/城堡Meta, Monopoly GO! = 掷骰/地标Meta; NO "合成"!)
+  const dir = mkdtempSync(join(tmpdir(), 'sky-v3-'));
+  try {
+    const mem = new SkyMemory(join(dir, 'mem.json'));
+    mem.recordOutcome('royalmatch', { dhash: '0123456789abcdef', scene: 'board', prevScene: 'meta', action: 'drag', from: [400, 500], to: [500, 500], verified: true, stage: 'source-clear-target-changed', reason: 'tier1_match3_rocket_4' });
+    mem.recordOutcome('royalmatch', { dhash: '1123456789abcdef', scene: 'meta', prevScene: 'board', action: 'tap', point: [500, 820], verified: true, stage: 'screen-changed', reason: 'Tap Castle Tasks to renovate throne room' });
+    mem.recordProgress('royalmatch', { level: 'Level 12', metaGoal: '装修城堡大厅 2/5', resources: '星星 3' });
+    mem.recordTip('royalmatch', 'Tap green Level button on Castle hub to launch next match-3 stage');
+
+    mem.recordOutcome('monopolygo', { dhash: '2123456789abcdef', scene: 'board', prevScene: 'title', action: 'tap', point: [500, 880], verified: true, stage: 'screen-changed', reason: 'Tap bottom-center GO dice roll button' });
+    mem.recordOutcome('monopolygo', { dhash: '3123456789abcdef', scene: 'minigame', prevScene: 'board', action: 'tap', point: [500, 460], verified: true, stage: 'screen-changed', reason: 'Tap glowing target in Shutdown minigame' });
+    mem.recordProgress('monopolygo', { level: 'Board 2', metaGoal: '建造纽约地标 3/5', resources: '骰子 42' });
+
+    const s = mem.summary();
+    assert.equal(s.royalmatch.mergesConfirmed, 0);
+    assert.equal(s.royalmatch.coreConfirmed, 1);
+    assert.equal(s.royalmatch.metaConfirmed, 1);
+    assert.equal(s.royalmatch.tipsCount, 1);
+    assert.equal(s.royalmatch.uiTransitions, 2);
+    assert.equal(s.monopolygo.mergesConfirmed, 0);
+    assert.equal(s.monopolygo.coreConfirmed, 1);
+    assert.equal(s.monopolygo.metaConfirmed, 1);
+
+    const card = formatSkyCard({
+      sky: {
+        engine: 'sky-engine/v1',
+        games: s,
+        telemetry: {
+          totals: { turns: 5, steps: 10, vlmCalls: 4, tier0Hits: 2, tier1Hits: 4, costMicros: 40000, actionsSent: 4, actionsConfirmed: 4, coreConfirmed: 2, metaConfirmed: 2, vlmSaveRatio: 0.6, avgCostFenPerAction: 1.0 },
+          today: { day: '2026-12-16', turns: 5, actionsConfirmed: 4, coreConfirmed: 2, metaConfirmed: 2, costMicros: 40000 },
+          recentSteps: [],
+        },
+      },
+    }, { imgKey: 'img_v3_0123456789abcdef', imgCaption: 'Royal Match 实机对比' });
+
+    const md = JSON.stringify(card);
+    assert.match(md, /Royal Match\*\* \[三消\]/);
+    assert.match(md, /消除 \*\*1\*\* · 城堡\/活动Meta \*\*1\*\*/);
+    assert.match(md, /Monopoly GO!\*\* \[大富翁\]/);
+    assert.match(md, /掷骰 \*\*1\*\* · 地标\/拆家Meta \*\*1\*\*/);
+    assert.match(md, /"tag":"img","img_key":"img_v3_0123456789abcdef"/);
+    assert.doesNotMatch(md, /Royal Match[^\n]*合成/);
+    assert.doesNotMatch(md, /Monopoly GO![^\n]*合成/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

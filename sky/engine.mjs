@@ -6,8 +6,9 @@
 //   Layer 3: Tier-2 On-Demand HK Qwen3-VL-Plus (1-2 compact frames, native [0..999] grounding)
 //   Layer 4: Real ADB Execution + Dual-Frame Visual Verification + Self-Correction + Play-CLI Bridge
 import { setTimeout as wait } from 'node:timers/promises';
-import { SKY_GAMES, SKY_PRIMARY_IDS, skyGameById } from './catalog.mjs';
+import { SKY_GAMES, SKY_PRIMARY_IDS, skyGameById, skyGenreMeta } from './catalog.mjs';
 import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
+import { findLocalMatch3Swap } from './match3.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
 import { findActiveRegionNorm, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
@@ -236,26 +237,32 @@ export async function runSkyTurn({
       let tokens = null;
 
       // 0. Open-board Zero-VLM Fast Path: on any bright non-spotlight screen with a verified board grid,
-      //    check the already-settled newest frame directly before spending an ADB capture or VLM call!
-      if (!pendingReverseDrag && gMem.grid?.verified && ring.newest()) {
+      //    run the genre-appropriate Tier-1 local CV solver (Merge-2 OR Match-3!) with 0 VLM calls!
+      const genreMeta = skyGenreMeta(game.genre);
+      if (!pendingReverseDrag && gMem.grid?.verified && ring.newest() && (game.genre === 'merge2' || game.genre === 'match3')) {
         const cur = ring.newest();
         const spotlight = findActiveRegionNorm(cur, null);
         if (!spotlight && cur.dhash !== tier1FailedHash) {
-          const fastPair = findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
-          if (fastPair) {
+          const fastMove = game.genre === 'match3'
+            ? findLocalMatch3Swap(cur, gMem.grid, excludedLocalPairs)
+            : findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
+          if (fastMove) {
+            const isM3 = game.genre === 'match3';
             const candidate = {
               scene: 'board',
               risk: 'safe',
               action: 'drag',
-              from: fastPair.from,
-              to: fastPair.to,
+              from: fastMove.from,
+              to: fastMove.to,
               point: null,
-              durationMs: 460,
-              confidence: Math.min(0.95, fastPair.ncc),
-              reason: `tier1_fast_merge(${fastPair.fromCell}->${fastPair.toCell},ncc=${fastPair.ncc})`,
+              durationMs: isM3 ? 260 : 460,
+              confidence: isM3 ? Math.min(0.95, 0.72 + fastMove.score / 250) : Math.min(0.95, fastMove.ncc),
+              reason: isM3
+                ? `tier1_match3_${fastMove.shape}(${fastMove.fromCell}<->${fastMove.toCell},score=${fastMove.score})`
+                : `tier1_fast_merge(${fastMove.fromCell}->${fastMove.toCell},ncc=${fastMove.ncc})`,
               grid: null,
               event: null,
-              _localPairKey: fastPair.pairKey,
+              _localPairKey: isM3 ? fastMove.swapKey : fastMove.pairKey,
             };
             if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
               primary = cur;
@@ -337,23 +344,28 @@ export async function runSkyTurn({
           }
         }
 
-        // Tier-1: Cross-game Local Merge-Pair CV Scanner (when verified board grid is known & no spotlight/hand animation)
-        if (!plan && gMem.grid?.verified && !view.motion?.localized && primary.dhash !== tier1FailedHash && !findActiveRegionNorm(primary, null)) {
-          const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
-          if (localPair) {
+        // Tier-1: Cross-game Local Board CV Solver (Merge-2 pair matcher OR Match-3 swap solver, 0 VLM!)
+        if (!plan && gMem.grid?.verified && (game.genre === 'merge2' || game.genre === 'match3') && !view.motion?.localized && primary.dhash !== tier1FailedHash && !findActiveRegionNorm(primary, null)) {
+          const isM3 = game.genre === 'match3';
+          const localMove = isM3
+            ? findLocalMatch3Swap(primary, gMem.grid, excludedLocalPairs)
+            : findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
+          if (localMove) {
             const candidate = {
               scene: 'board',
               risk: 'safe',
               action: 'drag',
-              from: localPair.from,
-              to: localPair.to,
+              from: localMove.from,
+              to: localMove.to,
               point: null,
-              durationMs: 480,
-              confidence: Math.min(0.95, localPair.ncc),
-              reason: `tier1_local_merge(${localPair.fromCell}->${localPair.toCell},ncc=${localPair.ncc})`,
+              durationMs: isM3 ? 260 : 480,
+              confidence: isM3 ? Math.min(0.95, 0.72 + localMove.score / 250) : Math.min(0.95, localMove.ncc),
+              reason: isM3
+                ? `tier1_match3_${localMove.shape}(${localMove.fromCell}<->${localMove.toCell},score=${localMove.score})`
+                : `tier1_local_merge(${localMove.fromCell}->${localMove.toCell},ncc=${localMove.ncc})`,
               grid: null,
               event: null,
-              _localPairKey: localPair.pairKey,
+              _localPairKey: isM3 ? localMove.swapKey : localMove.pairKey,
             };
             if (!stall.isRepeatedFailure(primary.dhash, candidate)) {
               tier = 'tier1';
@@ -362,7 +374,7 @@ export async function runSkyTurn({
           }
         }
 
-        // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding
+        // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding (Genre-Aware + Meta-Play + Self-Evolved Tips)
         if (!plan) {
           if (vlmCalls >= maxVlmCalls) {
             stopReason = 'vlm_turn_cap';
@@ -377,10 +389,13 @@ export async function runSkyTurn({
           const framesForVlm = view.secondary ? [view.primary, view.secondary] : [view.primary];
           const vlmRes = await vlmPlanner({
             gameName: game.name,
+            gameGenre: game.genre,
             frames: framesForVlm,
             motionHint: view.motion,
             pointerHint,
             learnedGrid: gMem.grid,
+            tips: gMem.tips,
+            lastProgress: gMem.progress,
             feedback,
             stepHistory: stepHistoryText,
             vault,
@@ -392,8 +407,10 @@ export async function runSkyTurn({
           tokens = vlmRes.tokens;
           plan = vlmRes.decision;
 
-          // Continuously learn board grid & live events from VLM observations!
-          if (plan.grid) memory.recordGrid(game.id, plan.grid);
+          // Continuously learn board grid, live progression, Mobile-Agent-E Tips, and LiveOps events!
+          if (plan.grid && game.genre !== 'board_dice') memory.recordGrid(game.id, plan.grid);
+          if (plan.progress) memory.recordProgress(game.id, plan.progress);
+          if (plan.tip) memory.recordTip(game.id, plan.tip);
           if (plan.event) {
             memory.recordEvent(game.id, plan.event);
             telemetry.saveShot(primary, { game: game.id, tag: 'event', step });
@@ -444,14 +461,15 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
-        if (waitCount >= 2 || left() < 22_000) {
+        if (waitCount >= 2 || left() < 20_000) {
+          try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
         }
-        // Zero-VLM ChangeGate wait loop: poll every 3s up to 24s until splash/loading screen actually transitions!
+        // Zero-VLM ChangeGate wait loop: poll every 3s up to 30s until splash/loading screen actually transitions!
         const waitStart = performance.now();
         let transitioned = false;
-        while (active() && performance.now() - waitStart < 24_000 && left() > 20_000) {
+        while (active() && performance.now() - waitStart < 30_000 && left() > 18_000) {
           await sleep(3000);
           try {
             const poll = await phone.capture(game);
@@ -465,6 +483,7 @@ export async function runSkyTurn({
           } catch { /* transient capture during load */ }
         }
         if (!transitioned) {
+          try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
         }
@@ -524,8 +543,9 @@ export async function runSkyTurn({
         pxTo = normToPx(plan.to, devW, devH);
         verFrom = normToPx(plan.from, primary.width, primary.height);
         verTo = normToPx(plan.to, primary.width, primary.height);
-        // Self-correction: if an earlier drag failed on this screen, slightly slow the swipe for Unity/Cocos drag threshold
-        const dur = feedback ? Math.min(720, (plan.durationMs || 480) + 120) : (plan.durationMs || 480);
+        // Genre-tuned swipe duration: crisp 260ms for Match-3 swaps, steady 480ms for Merge-2 drags
+        const baseDur = game.genre === 'match3' ? Math.min(340, plan.durationMs || genreMeta.swipeMs) : (plan.durationMs || genreMeta.swipeMs);
+        const dur = feedback ? Math.min(720, baseDur + 100) : baseDur;
         receipt = await phone.drag(game, pxFrom[0], pxFrom[1], pxTo[0], pxTo[1], dur);
       } else if (plan.action === 'tap') {
         pxPt = normToPx(plan.point, devW, devH);
@@ -575,9 +595,11 @@ export async function runSkyTurn({
       ring.push(after2, gate.check(after2));
 
       // 7. Update Memory, Self-Correction Guard, and Telemetry
+      const prevScene = gMem.lastScene;
       memory.recordOutcome(game.id, {
         dhash: primary.dhash,
         scene: plan.scene,
+        prevScene,
         action: plan.action,
         from: plan.from,
         to: plan.to,
@@ -589,14 +611,14 @@ export async function runSkyTurn({
       });
       if (!verify.verified && plan._localPairKey) {
         excludedLocalPairs.add(plan._localPairKey);
-        // After 1 failed Tier-1 pair on this exact board (e.g. only locked/cloth clones remain),
-        // hand off immediately to Tier-2 VLM to unlock grey items, tap spawners, or fulfill orders!
+        // After 1 failed Tier-1 move on this exact board (e.g. locked clones / non-swappable blocker),
+        // hand off immediately to Tier-2 VLM to handle meta/spawners/boosters/orders!
         tier1FailedHash = primary.dhash;
       } else if (verify.verified) {
         tier1FailedHash = null;
       }
-      // Queue a 0-VLM reversed-direction self-correction drag if a VLM drag failed with minimal global screen change!
-      if (!verify.verified && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
+      // Queue a 0-VLM reversed-direction self-correction drag for Merge-2 only (Match-3 swaps are symmetric!)
+      if (!verify.verified && game.genre === 'merge2' && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
         pendingReverseDrag = {
           scene: plan.scene,
           risk: 'safe',
@@ -626,6 +648,7 @@ export async function runSkyTurn({
       const rec = {
         at: receipt?.sentAt || new Date().toISOString(),
         game: game.id,
+        genre: game.genre,
         step,
         tier,
         scene: plan.scene,
@@ -633,6 +656,7 @@ export async function runSkyTurn({
         normCoords: plan.action === 'drag' ? { from: plan.from, to: plan.to } : plan.point ? { point: plan.point } : null,
         reason: plan.reason,
         confidence: plan.confidence,
+        progress: plan.progress || null,
         event: plan.event || null,
         safety,
         receipt,

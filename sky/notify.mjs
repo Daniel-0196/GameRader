@@ -8,6 +8,7 @@ import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { skyGenreMeta } from './catalog.mjs';
 
 const WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}$/;
 const DEFAULT_CONFIG_PATH = join(homedir(), '.config', 'gamerader', 'sky-notify.json');
@@ -25,12 +26,26 @@ const GAME_NAMES = {
 };
 const PRIMARY_ROSTER = ['tasty', 'foodstars', 'flambe', 'yumtopia', 'royalmatch', 'monopolygo'];
 
-const STAGE_LABEL = {
-  active_play: '开放棋盘持续推进',
-  tutorial: '新手引导推进中',
-  onboarding: '启动/初始化',
-  blocked: '暂停/异常冷却',
+const SCENE_LABEL = {
+  board: '核心对局',
+  meta: 'Meta 养成/装扮',
+  minigame: '小游戏/拆家抢劫',
+  event: '线上活动',
+  tutorial: '新手引导',
+  story: '剧情对话',
+  popup: '弹窗交互',
+  title: '标题页',
+  loading: '加载中',
 };
+
+function stageLabel(gameId, stage) {
+  const gm = skyGenreMeta(gameId);
+  if (stage === 'active_play') return gm.stageActiveLabel;
+  if (stage === 'tutorial') return '新手引导中';
+  if (stage === 'onboarding') return '启动/初始化';
+  if (stage === 'blocked') return '暂停/冷却';
+  return stage || '—';
+}
 
 function cstTime(iso, withDate = false) {
   const ms = Date.parse(iso);
@@ -103,6 +118,8 @@ export function extractSnapshot(status) {
     games[id] = {
       stage: g.stage,
       mergesConfirmed: g.mergesConfirmed || 0,
+      coreConfirmed: g.coreConfirmed ?? g.mergesConfirmed ?? 0,
+      metaConfirmed: g.metaConfirmed ?? 0,
       actionsConfirmed: g.actionsConfirmed || 0,
       actionsSent: g.actionsSent || 0,
       eventsCount: (g.events || []).length,
@@ -118,6 +135,8 @@ export function extractSnapshot(status) {
     actionsSent: totals.actionsSent || 0,
     actionsConfirmed: totals.actionsConfirmed || 0,
     mergesConfirmed: totals.mergesConfirmed || 0,
+    coreConfirmed: totals.coreConfirmed ?? totals.mergesConfirmed ?? 0,
+    metaConfirmed: totals.metaConfirmed ?? 0,
     costMicros: totals.costMicros || 0,
     budgetSpentRmb: sky.budget?.spentRmb ?? null,
     games,
@@ -125,9 +144,9 @@ export function extractSnapshot(status) {
 }
 
 /**
- * Format a clean, structured Feishu Interactive Card for SkyEngine live progress + budget consumption.
+ * Format a clean, genre-aware Feishu Interactive Card for SkyEngine live progress + Meta play + budget consumption.
  */
-export function formatSkyCard(status, { prevState = null, timerInfo = '', now = new Date() } = {}) {
+export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey = '', imgCaption = '', now = new Date() } = {}) {
   const sky = status?.sky;
   if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
   const tel = sky.telemetry || {};
@@ -139,7 +158,10 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
 
   const nowIso = now.toISOString();
   const nowCst = cstTime(nowIso, true);
-  const deltaMerges = prevState ? Math.max(0, (totals.mergesConfirmed || 0) - (prevState.mergesConfirmed || 0)) : 0;
+  const coreTotal = totals.coreConfirmed ?? totals.mergesConfirmed ?? 0;
+  const prevCoreTotal = prevState ? (prevState.coreConfirmed ?? prevState.mergesConfirmed ?? 0) : null;
+  const metaTotal = totals.metaConfirmed ?? Math.max(0, (totals.actionsConfirmed || 0) - coreTotal);
+  const deltaCore = prevCoreTotal !== null ? Math.max(0, coreTotal - prevCoreTotal) : 0;
   const deltaActions = prevState ? Math.max(0, (totals.actionsConfirmed || 0) - (prevState.actionsConfirmed || 0)) : 0;
   const deltaTurns = prevState ? Math.max(0, (totals.turns || 0) - (prevState.turns || 0)) : 0;
   const deltaCostMicros = prevState ? Math.max(0, (totals.costMicros || 0) - (prevState.costMicros || 0)) : 0;
@@ -152,7 +174,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
   } else if (budget && budget.availableRmb < 5) {
     template = 'orange';
     statusBadge = '额度偏低提醒';
-  } else if (deltaMerges > 0 || deltaActions > 0 || (latestRun?.actionsConfirmed || 0) > 0) {
+  } else if (deltaCore > 0 || deltaActions > 0 || (latestRun?.actionsConfirmed || 0) > 0) {
     template = 'green';
     statusBadge = '持续推进中';
   }
@@ -161,44 +183,55 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
   const avgFen = totals.avgCostFenPerAction ?? 0;
   const kpiLines = [
     `**状态**：${statusBadge}　·　**累计轮次**：${totals.turns || 0}${fmtDelta(totals.turns, prevState?.turns, '+')}`,
-    `**验证合成**：**${totals.mergesConfirmed || 0}** 次${fmtDelta(totals.mergesConfirmed, prevState?.mergesConfirmed, '+', ' 次')}　·　**确认动作**：**${totals.actionsConfirmed || 0}** / ${totals.actionsSent || 0}${fmtDelta(totals.actionsConfirmed, prevState?.actionsConfirmed, '+')}`,
-    `**零 VLM 节省**：**${savePct}%**（Tier-0 命中 ${totals.tier0Hits || 0} + Tier-1 命中 ${totals.tier1Hits || 0}）　·　**均摊单步**：${avgFen} 分/动作`,
+    `**实机验证推进**：**${totals.actionsConfirmed || 0}** / ${totals.actionsSent || 0} 步${fmtDelta(totals.actionsConfirmed, prevState?.actionsConfirmed, '+')}（核心玩法 **${coreTotal}**${fmtDelta(coreTotal, prevCoreTotal, '+')} · Meta/引导/活动 **${metaTotal}**）`,
+    `**零 VLM 节省**：**${savePct}%**（Tier-0 命中 ${totals.tier0Hits || 0} + Tier-1 本地求解 ${totals.tier1Hits || 0}）　·　**均摊单步**：${avgFen} 分/动作`,
   ];
   if (today && today.turns > 0) {
-    kpiLines.push(`**今日 (${today.day})**：${today.turns} 轮 · ${today.mergesConfirmed} 次合成 · ${today.actionsConfirmed} 次确认动作 · 消耗 ${fmtRmb(today.costMicros, true)}`);
+    const todayCore = today.coreConfirmed ?? today.mergesConfirmed ?? 0;
+    kpiLines.push(`**今日 (${today.day})**：${today.turns} 轮 · ${today.actionsConfirmed} 步实机确认（核心 ${todayCore}） · 消耗 ${fmtRmb(today.costMicros, true)}`);
   }
 
-  // Per-game progress breakdown across the 6 primary games (plus installed extras)
+  // Per-game genre-native progress breakdown across all 6 target games (NEVER hardcode "合成" for Match-3 / Monopoly!)
   const installedMap = new Map((sky.installed?.apps || []).map(a => [a.id, a]));
   const gameLines = [];
   for (const id of PRIMARY_ROSTER) {
     const g = games[id];
     const inst = installedMap.get(id);
+    const gm = skyGenreMeta(id);
     const name = GAME_NAMES[id] || id;
     if (!g && inst && !inst.installed) {
-      gameLines.push(`• **${name}**：⚪ 云手机尚未安装（安装后自动加入 30 分钟轮转）`);
+      gameLines.push(`• **${name}** [${gm.label}]：⚪ 云手机尚未安装（安装后自动加入 30 分钟轮转）`);
       continue;
     }
     if (!g) {
-      gameLines.push(`• **${name}**：⏳ 待下一轮探测/启动`);
+      gameLines.push(`• **${name}** [${gm.label}]：⏳ 待下一轮探测/启动`);
       continue;
     }
     const prevG = prevState?.games?.[id];
-    const stageText = STAGE_LABEL[g.stage] || g.stage || '—';
-    const dM = fmtDelta(g.mergesConfirmed, prevG?.mergesConfirmed, '+');
+    const stageText = stageLabel(id, g.stage);
+    const coreCnt = g.coreConfirmed ?? (gm.id === 'merge2' ? (g.mergesConfirmed || 0) : 0);
+    const prevCoreCnt = prevG ? (prevG.coreConfirmed ?? (gm.id === 'merge2' ? (prevG.mergesConfirmed || 0) : 0)) : null;
+    const metaCnt = g.metaConfirmed ?? Math.max(0, (g.actionsConfirmed || 0) - coreCnt);
+    const dC = fmtDelta(coreCnt, prevCoreCnt, '+');
     const dA = fmtDelta(g.actionsConfirmed, prevG?.actionsConfirmed, '+');
     const lastAt = cstTime(g.lastRunAt, false);
     if (g.lastBlocker?.code === 'app_blank') {
-      gameLines.push(`• **${name}**：白屏冷却中（0 VLM / 0 元自动避让 · 上次检测 ${lastAt}）`);
+      gameLines.push(`• **${name}** [${gm.label}]：白屏冷却中（0 VLM 自动避让 · 上次 ${lastAt}）`);
       continue;
     }
+    const progParts = [];
+    if (g.progress?.level) progParts.push(cleanText(g.progress.level, 18));
+    if (g.progress?.metaGoal) progParts.push(cleanText(g.progress.metaGoal, 24));
+    const progText = progParts.length ? ` · 进度：${progParts.join(' / ')}` : '';
     const evList = (g.events || []).slice(-2).map(e =>
       cleanText(e.name, 20) + (e.countdown ? `(${cleanText(e.countdown, 12)})` : ''),
     );
     const evText = evList.length ? ` · 活动：${evList.join('、')}` : '';
     const gridTag = g.grid?.verified ? ` · 已学 ${g.grid.cols}×${g.grid.rows} 棋盘` : '';
+    const sceneTag = g.lastScene && SCENE_LABEL[g.lastScene] ? ` · ${SCENE_LABEL[g.lastScene]}` : '';
+    const metricSummary = `${gm.coreLabel} **${coreCnt}**${dC} · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${dA}`;
     gameLines.push(
-      `• **${name}**（${stageText}）：合成 **${g.mergesConfirmed || 0}**${dM} · 确认动作 **${g.actionsConfirmed || 0}**${dA}${gridTag}${evText} · 活跃 ${lastAt}`,
+      `• **${name}** [${gm.label}]（${stageText}${sceneTag}）：${metricSummary}${progText}${gridTag}${evText} · 活跃 ${lastAt}`,
     );
   }
 
@@ -241,11 +274,24 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
 
   const elements = [
     { tag: 'markdown', content: kpiLines.join('\n') },
+  ];
+  if (imgKey && /^img_[A-Za-z0-9_-]{8,128}$/.test(imgKey)) {
+    elements.push(
+      { tag: 'hr' },
+      {
+        tag: 'img',
+        img_key: imgKey,
+        mode: 'fit_horizontal',
+        alt: { tag: 'plain_text', content: cleanText(imgCaption || '最新云手机实机画面', 64) },
+      },
+    );
+  }
+  elements.push(
     { tag: 'hr' },
-    { tag: 'markdown', content: '**🎮 各游戏最新进度**\n' + (gameLines.join('\n') || '暂无记录') },
+    { tag: 'markdown', content: '**🎮 各游戏最新进度（按品类与 Meta 维度）**\n' + (gameLines.join('\n') || '暂无记录') },
     { tag: 'hr' },
     { tag: 'markdown', content: '**💰 额度消耗与主机健康**\n' + quotaLines.join('\n') },
-  ];
+  );
   if (recentLines.length) {
     elements.push(
       { tag: 'hr' },
@@ -317,6 +363,53 @@ function fetchHkStatus(sshConfig = DEFAULT_SSH_CONFIG) {
   return { status: JSON.parse(raw), timerInfo };
 }
 
+export function exportStatusMedia(status, mediaDir) {
+  if (!mediaDir) return null;
+  mkdirSync(mediaDir, { recursive: true });
+  const out = { previewPng: null, livePng: null, clipMp4: null, clipCoverPng: null, caption: '' };
+  const shots = status?.skyShots;
+  if (shots?.inline && shots.before?.pngBase64 && shots.after?.pngBase64) {
+    const bPath = join(mediaDir, 'latest-before.png');
+    const aPath = join(mediaDir, 'latest-after.png');
+    const pPath = join(mediaDir, 'latest-preview.png');
+    writeFileSync(bPath, Buffer.from(shots.before.pngBase64, 'base64'));
+    writeFileSync(aPath, Buffer.from(shots.after.pngBase64, 'base64'));
+    const gName = GAME_NAMES[shots.game] || shots.game || 'Game';
+    out.caption = `${gName} 实机对比 (${shots.action || 'step'} · ${cstTime(shots.at, false)})`;
+    try {
+      execFileSync('ffmpeg', [
+        '-y', '-loglevel', 'error',
+        '-i', bPath, '-i', aPath,
+        '-filter_complex', '[0:v]scale=320:568,pad=328:568:0:0:color=0x111827[l];[1:v]scale=320:568[r];[l][r]hstack=inputs=2',
+        pPath,
+      ], { timeout: 10_000 });
+      out.previewPng = pPath;
+    } catch {
+      out.previewPng = aPath;
+    }
+  }
+  if (shots?.latestLive?.pngBase64) {
+    const lPath = join(mediaDir, 'latest-live-frame.png');
+    writeFileSync(lPath, Buffer.from(shots.latestLive.pngBase64, 'base64'));
+    out.livePng = lPath;
+    if (!out.previewPng) out.previewPng = lPath;
+  }
+  const clip = status?.skyClip;
+  if (clip?.inline && clip.h264Base64) {
+    const hPath = join(mediaDir, 'latest-clip.h264');
+    const mPath = join(mediaDir, 'latest-live.mp4');
+    const cPath = join(mediaDir, 'latest-live-cover.png');
+    writeFileSync(hPath, Buffer.from(clip.h264Base64, 'base64'));
+    try {
+      execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'h264', '-framerate', '25', '-i', hPath, '-c:v', 'copy', '-movflags', '+faststart', mPath], { timeout: 10_000 });
+      out.clipMp4 = mPath;
+      execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', mPath, '-frames:v', '1', cPath], { timeout: 10_000 });
+      out.clipCoverPng = cPath;
+    } catch { /* optional ffmpeg remux */ }
+  }
+  return out;
+}
+
 async function main(argv) {
   const args = new Set(argv);
   const getArg = flag => {
@@ -325,6 +418,8 @@ async function main(argv) {
   };
   const configPath = getArg('--webhook-file') || DEFAULT_CONFIG_PATH;
   const statePath = getArg('--state-file') || DEFAULT_STATE_PATH;
+  const exportDir = getArg('--export-media') || null;
+  const imgKey = getArg('--img-key') || '';
   const dryRun = args.has('--dry-run');
   const fromStdin = args.has('--status-stdin');
 
@@ -334,11 +429,12 @@ async function main(argv) {
   } else {
     ({ status, timerInfo } = fetchHkStatus(getArg('--ssh-config') || DEFAULT_SSH_CONFIG));
   }
+  const media = exportDir ? exportStatusMedia(status, exportDir) : null;
   const prevState = loadNotifyState(statePath);
-  const card = formatSkyCard(status, { prevState, timerInfo });
+  const card = formatSkyCard(status, { prevState, timerInfo, imgKey, imgCaption: media?.caption || '' });
 
   if (dryRun) {
-    console.log(JSON.stringify(card, null, 2));
+    console.log(JSON.stringify({ card, media }, null, 2));
     return;
   }
   const { webhook, secret } = loadWebhookConfig({ configPath });
@@ -349,9 +445,12 @@ async function main(argv) {
     sent: true,
     code: result.code,
     turns: nextSnapshot.turns,
+    coreConfirmed: nextSnapshot.coreConfirmed,
+    metaConfirmed: nextSnapshot.metaConfirmed,
     mergesConfirmed: nextSnapshot.mergesConfirmed,
     actionsConfirmed: nextSnapshot.actionsConfirmed,
     budgetSpentRmb: nextSnapshot.budgetSpentRmb,
+    media,
   }));
 }
 

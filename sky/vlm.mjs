@@ -11,7 +11,7 @@ export const HK_ENDPOINT = 'https://cn-hongkong.dashscope.aliyuncs.com/compatibl
 export const HK_MODEL = 'qwen3-vl-plus';
 export const DEFAULT_VAULT = '/var/lib/gamerader-qwen-hk';
 
-const SCENES = new Set(['tutorial', 'board', 'story', 'popup', 'title', 'terms', 'event', 'loading', 'sensitive', 'unknown']);
+const SCENES = new Set(['tutorial', 'board', 'meta', 'minigame', 'story', 'popup', 'title', 'terms', 'event', 'loading', 'sensitive', 'unknown']);
 const RISKS = new Set(['safe', 'payment', 'account', 'ad', 'unknown']);
 const ACTIONS = new Set(['drag', 'tap', 'wait', 'back', 'hold']);
 
@@ -41,28 +41,39 @@ Coordinates:
     2. If TWO truly identical items exist (either both unlocked, or one unlocked + one greyed/cloth-covered/sealed twin in ANY row or column!) -> action="drag" from unlocked to twin!
     3. If NO identical pair exists (NEVER hallucinate a matching twin when only 1 copy is on screen!), TAP a generator/spawner (lightning bolt / sparkle / pulsing hand, e.g. food stall or veggie basket) to spawn new items onto empty board spaces!
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
-- For match-3 puzzle games (e.g. Royal Match): swipe two adjacent gems (1 tile apart horizontally or vertically) to form a 3+ matching line, or tap glowing boosters, Play/Level buttons, and free meta-renovation tasks.
-- For board & dice games (e.g. Monopoly GO): tap the big bottom-center GO / Roll dice button, tap glowing Build / Landmark / Shutdown / Bank Heist / Free Reward targets (NEVER tap real-money offers or buy dice!).
+- For match-3 puzzle games (e.g. Royal Match):
+  - CORE BOARD (scene="board"): prioritize Booster Combos (swipe two adjacent boosters: Light Ball, TNT, Rocket, Propeller), then 5-in-a-row / T-shape / L-shape / 2x2 square / 4-in-a-row, then 3-in-a-row swaps touching level-goal obstacles (crates, grass, vases, mail, ice). Swipe TWO ADJACENT tiles 1 cell apart (duration_ms=260), or tap a glowing standalone booster!
+  - META HUB & EVENTS (scene="meta"|"event"|"minigame"): tap glowing Tasks / Hammer / Star / Renovate buttons to decorate castle areas when stars are ready; tap green "Level N" / "Play" button to enter the next Match-3 level; play King's Nightmare / free bonus minigames; claim free chests & safe event rewards. NEVER pay coins or real money to buy extra moves or continue a failed level!
+- For board & dice games (e.g. Monopoly GO!):
+  - CORE BOARD (scene="board"): tap the big bottom-center GO / Roll dice button (clean tap, never drag). Follow tutorial pointers if shown.
+  - META & MINIGAMES (scene="meta"|"minigame"|"event"):
+    - Shutdown minigame: tap any glowing red/yellow target icon on a landmark!
+    - Bank Heist minigame: tap unopened bank vault doors!
+    - Build / Landmarks (scene="meta"): tap glowing Build / Landmark button with green arrow or red badge when cash is available to upgrade buildings & advance boards!
+    - Free rewards: claim Quick Wins, Free Gifts, Sticker Packs, Prize Wheel, Community Chest, and safe milestone rewards.
+    - Guest / Onboarding: tap "Play as Guest" / "Accept" / "Continue" / safe "X" close button — NEVER link Facebook/Google or purchase dice packs!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
-- For celebration/unlock overlays showing "Tap to continue" (e.g. "New Generator", "Level Up"): tap directly on the "Tap to continue" text near the bottom (e.g. [500, 920]), NOT on the decorative icon in the middle!
+- For info/help/celebration overlays showing "Tap to continue" or "Tap to Close" (e.g. "How To Play", "New Generator", "Level Up"): ALWAYS use action="tap" directly on the "Tap to continue"/"Tap to Close" prompt near the bottom (e.g. [500, 920]), NEVER drag!
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
 - For loading screens or animations in progress: choose action="wait".
 
 STRICT SAFETY RULES (NEVER VIOLATE):
-- NEVER tap purchase/buy/price buttons ($/€/¥/£ amounts), shop offers, spend-gems/diamonds, watch-ad buttons, login/sign-in/account creation, or system permissions.
-- If the ONLY foreground interaction is payment, real-money offer, ad, or login/account prompt, set risk="payment"|"account"|"ad" and action="hold" (or tap the safe X close button ONLY if clearly free and risk="safe").
+- NEVER tap purchase/buy/price buttons ($/€/¥/£ amounts), shop offers, spend-gems/diamonds/paid-continue, watch-ad buttons, login/sign-in/account creation, or system permissions.
+- If the ONLY foreground interaction is payment, real-money offer, ad, or login/account prompt, set risk="payment"|"account"|"ad" and action="hold" (or tap the safe X close button / "Play as Guest" ONLY if clearly free and risk="safe").
 - Standard first-launch Terms/Privacy with a single free Accept/Agree button (no payment, no account input) may use scene="terms", risk="safe", action="tap".
 
 Also report:
-- "grid": if a merge-2 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 measured from the ACTUAL board edges in this screenshot (never guess defaults), otherwise null.
+- "grid": if a merge-2 OR match-3 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 measured from the ACTUAL board edges in this screenshot (never guess defaults), otherwise null.
+- "progress": if visible in HUD/title/meta screen, report {"level":"e.g. Lv.4 / Level 7 / Board 2","meta_goal":"short current meta task or null","resources":"e.g. dice 30 / moves 18 / energy 65 or null"}, otherwise null.
+- "tip": optional concise reusable navigation/meta rule (<=65 chars) ONLY when you discover a key meta button, game mechanic, or recovery lesson (otherwise null).
 - "event": if any live in-game event, album, season pass, tournament, or countdown timer is clearly visible, set {"name":"short_name","kind":"event|album|season|offer|milestone","countdown":"raw_timer_or_null"}, otherwise null.
 
 Output ONLY compact valid JSON (no markdown). Fill concise "observation" (<=35 words) and "match_check" (<=20 words) FIRST so you verify icons & positions BEFORE choosing action & coordinates (keep "reason" under 12 words):
 {
-  "scene": "tutorial|board|story|popup|title|terms|event|loading|sensitive|unknown",
+  "scene": "tutorial|board|meta|minigame|story|popup|title|terms|event|loading|sensitive|unknown",
   "risk": "safe|payment|account|ad|unknown",
   "observation": "Concise list of visible candidate items/buttons in Image 2 with badge letter or [x,y] & visual look",
-  "match_check": "Confirm which TWO distinct items match identically (any row/col) OR which single button is targeted",
+  "match_check": "Confirm which TWO distinct items match/swap OR which single core/meta button is targeted",
   "coord_space": "zoom|full",
   "action": "drag|tap|wait|back|hold",
   "from_badge": null,
@@ -74,6 +85,8 @@ Output ONLY compact valid JSON (no markdown). Fill concise "observation" (<=35 w
   "duration_ms": 480,
   "confidence": 0.92,
   "grid": null,
+  "progress": null,
+  "tip": null,
   "event": null,
   "reason": "short_summary"
 }`;
@@ -112,6 +125,24 @@ function cleanEvent(raw) {
     ? raw.countdown.trim().slice(0, 32)
     : null;
   return { name, kind, countdown };
+}
+
+function cleanProgress(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const pick = (v, max) => (typeof v === 'string' || typeof v === 'number') && String(v).trim()
+    ? String(v).replace(/\s+/g, ' ').trim().slice(0, max)
+    : null;
+  const level = pick(raw.level, 28);
+  const metaGoal = pick(raw.meta_goal ?? raw.metaGoal, 48);
+  const resources = pick(raw.resources, 48);
+  if (!level && !metaGoal && !resources) return null;
+  return { level, metaGoal, resources };
+}
+
+function cleanTip(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.replace(/\s+/g, ' ').trim().slice(0, 80);
+  return s.length >= 8 ? s : null;
 }
 
 export function parseVlmDecision(rawText, { zoomBboxNorm = null, zoomNative = false, zoomMarks = null } = {}) {
@@ -176,6 +207,8 @@ export function parseVlmDecision(rawText, { zoomBboxNorm = null, zoomNative = fa
     confidence,
     reason,
     grid: cleanGrid(obj.grid),
+    progress: cleanProgress(obj.progress),
+    tip: cleanTip(obj.tip),
     event: cleanEvent(obj.event),
   };
 }
@@ -235,10 +268,13 @@ export function prepareVlmImage(frame, targetW = 360, targetH = 640, { ruler = t
 
 export async function planWithVlm({
   gameName,
+  gameGenre = 'merge2',
   frames, // 1 or 2 RGB frames
   motionHint = null,
   pointerHint = null,
   learnedGrid = null,
+  tips = [],
+  lastProgress = null,
   feedback = '',
   stepHistory = [],
   vault = DEFAULT_VAULT,
@@ -249,7 +285,7 @@ export async function planWithVlm({
   const primary = frames[0];
   const secondary = frames[1] || null;
   const activeRegion = findActiveRegionNorm(primary, motionHint) ||
-    (learnedGrid?.verified ? findBoardClusterNorm(primary, learnedGrid) : null);
+    (gameGenre !== 'board_dice' && learnedGrid?.verified ? findBoardClusterNorm(primary, learnedGrid) : null);
 
   const pngs = [prepareVlmImage(primary, 360, 640, { ruler: true })];
   let zoomInfo = null;
@@ -285,14 +321,26 @@ export async function planWithVlm({
   }
   const payloadBytes = pngs.reduce((acc, b) => acc + b.length, 0);
 
+  const genreHint = gameGenre === 'match3'
+    ? 'match3 (Match-3 puzzle + Castle/Area Meta renovation & LiveOps events)'
+    : gameGenre === 'board_dice'
+      ? 'board_dice (Monopoly board rolling + Landmark Building + Shutdown/Bank Heist minigames + Sticker/Event Meta)'
+      : 'merge2 (Merge-2 board + Customer Orders + Meta renovation/map & LiveOps events)';
   const userLines = [
-    `Game: ${gameName}`,
+    `Game: ${gameName} | Genre: ${genreHint}`,
     zoomInfo
       ? zoomInfo.native
         ? `Images: Image 1 = full screen (1..9 rulers); Image 2 = 2x ZOOMED CROP of the active ${zoomInfo.kind} area with its OWN 1..9 crop-native rulers! For targets visible in Image 2, set "coord_space":"zoom" and output Image 2's native [0..999] coordinates directly.`
         : `Images: Image 1 = full screen (1..9 rulers); Image 2 = 2x ZOOMED CROP of the active ${zoomInfo.kind} area [${zoomInfo.bboxNorm.join(',')}] with full-screen border ticks & cyan letter badges.`
       : `Images: ${pngs.length} (${pngs.length === 2 ? 'Frame 1 then Frame 2 ~0.5s later' : 'single settled frame'})`,
   ];
+  if (lastProgress?.level || lastProgress?.metaGoal) {
+    userLines.push(`Known progress: ${[lastProgress.level, lastProgress.metaGoal, lastProgress.resources].filter(Boolean).join(' | ')}`);
+  }
+  if (Array.isArray(tips) && tips.length) {
+    const tipTexts = tips.slice(-4).map(t => (typeof t === 'string' ? t : t.text)).filter(Boolean);
+    if (tipTexts.length) userLines.push(`Self-evolved tips for ${gameName}: ${tipTexts.join(' ; ')}`);
+  }
   if (zoomMarks.length) {
     const list = zoomMarks.map(m => `${m.label}=[${m.nx},${m.ny}]`).join(', ');
     userLines.push(`VERIFIED ITEM BADGES in Image 2: ${list}. In "observation", name the actual item at each badge (e.g. "A=orange cup, ..."). Then set "coord_space":"full", "from_badge" (unlocked/bright item), "to_badge" (its exact twin in ANY row/col!), AND copy their exact [x,y] into "from"/"to"!`);

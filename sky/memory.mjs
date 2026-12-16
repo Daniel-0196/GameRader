@@ -3,6 +3,7 @@
 import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
+import { skyGameById } from './catalog.mjs';
 import { hammingHex64 } from './pixels.mjs';
 
 const DEFAULT_PATH = 'observer/sky-memory.json';
@@ -10,12 +11,18 @@ const MAX_SKILLS_PER_GAME = 32;
 const MAX_FAILURES_PER_GAME = 24;
 const MAX_EVENTS_PER_GAME = 32;
 const MAX_MILESTONES_PER_GAME = 40;
+const MAX_TIPS_PER_GAME = 8;
+const MAX_GRAPH_EDGES_PER_GAME = 24;
 
 function emptyGame(gameId) {
+  const genre = skyGameById(gameId)?.genre || 'merge2';
   return {
     game: gameId,
+    genre,
     stage: 'onboarding', // onboarding | tutorial | active_play | blocked
     mergesConfirmed: 0,
+    coreConfirmed: 0,
+    metaConfirmed: 0,
     actionsSent: 0,
     actionsConfirmed: 0,
     termsAccepted: 0,
@@ -23,8 +30,11 @@ function emptyGame(gameId) {
     lastRunAt: null,
     lastScene: null,
     lastBlocker: null,
+    progress: null, // { level, metaGoal, resources, updatedAt }
     grid: null,
     skills: [],
+    tips: [],
+    uiGraph: [],
     failures: [],
     events: [],
     milestones: [],
@@ -46,8 +56,21 @@ export class SkyMemory {
         if (!Array.isArray(parsed.installed)) parsed.installed = [];
         if (typeof parsed.installedAt !== 'string') parsed.installedAt = null;
         // Auto-heal any previously stored narrowed or unverified parroted board grid
-        for (const g of Object.values(parsed.games)) {
-          if (g?.grid && ((g.grid.x1 - g.grid.x0) < 780 || (!g.grid.verified && (g.mergesConfirmed || 0) === 0))) {
+        // and hydrate v3 genre/meta/tips/uiGraph fields cleanly for backward compatibility
+        for (const [id, g] of Object.entries(parsed.games)) {
+          if (!g || typeof g !== 'object') continue;
+          const genre = skyGameById(id)?.genre || g.genre || 'merge2';
+          g.genre = genre;
+          if (!Number.isFinite(g.coreConfirmed)) {
+            g.coreConfirmed = genre === 'merge2' ? (g.mergesConfirmed || 0) : 0;
+          }
+          if (!Number.isFinite(g.metaConfirmed)) {
+            g.metaConfirmed = Math.max(0, (g.actionsConfirmed || 0) - g.coreConfirmed);
+          }
+          if (!Array.isArray(g.tips)) g.tips = [];
+          if (!Array.isArray(g.uiGraph)) g.uiGraph = [];
+          if (!('progress' in g)) g.progress = null;
+          if (g.grid && ((g.grid.x1 - g.grid.x0) < 780 || (!g.grid.verified && (g.coreConfirmed || 0) === 0))) {
             g.grid = null;
           }
         }
@@ -93,10 +116,13 @@ export class SkyMemory {
   }
 
   /**
-   * Compile/reinforce a verified action into Tier-0 skill cache, or invalidate on failure.
+   * Compile/reinforce a verified action into Tier-0 skill cache, genre-native progress counters,
+   * Mobile-Agent-E self-evolving Tips, and AppAgent UI transition edges, or invalidate on failure.
    */
-  recordOutcome(gameId, { dhash, scene, action, from, to, point, durationMs, verified, stage, reason, now = new Date().toISOString() }) {
+  recordOutcome(gameId, { dhash, scene, action, from, to, point, durationMs, verified, stage, reason, prevScene = null, now = new Date().toISOString() }) {
     const g = this.game(gameId);
+    const genre = g.genre || skyGameById(gameId)?.genre || 'merge2';
+    const priorScene = prevScene || g.lastScene;
     g.lastRunAt = now;
     g.lastScene = scene || g.lastScene;
     g.actionsSent++;
@@ -104,13 +130,30 @@ export class SkyMemory {
       g.actionsConfirmed++;
       g.consecutiveBlocks = 0;
       g.lastBlocker = null;
-      if (action === 'drag') {
-        g.mergesConfirmed++;
-        if (g.grid) g.grid.verified = true;
-        if (g.mergesConfirmed === 1) {
-          this.addMilestone(gameId, 'first_merge', `First verified merge (${stage})`, now);
+
+      // Classify verified action cleanly into Core Gameplay vs Meta/Event/Onboarding by game genre
+      const isCoreBoard =
+        (genre === 'merge2' && action === 'drag') ||
+        (genre === 'match3' && (scene === 'board' || scene === 'tutorial') && (action === 'drag' || /booster|bomb|rocket|propeller|ball/i.test(reason || ''))) ||
+        (genre === 'board_dice' && (scene === 'board' || scene === 'tutorial') && action === 'tap' && /\b(go|roll|dice|multiplier)\b|掷骰|骰子/i.test(reason || ''));
+      const isMetaPlay = ['meta', 'minigame', 'event'].includes(scene) ||
+        /\b(build|landmark|renovat|castle|order|serve|heist|shutdown|album|sticker|wheel|claim|collect|reward|quest|task|upgrade|area|chest)\b|订单|装修|地标|拆家|抢劫|领奖|活动|任务|建造/i.test(reason || '');
+
+      if (isCoreBoard) {
+        g.coreConfirmed = (g.coreConfirmed || 0) + 1;
+        if (genre === 'merge2' && action === 'drag') {
+          g.mergesConfirmed++;
         }
-        g.stage = g.mergesConfirmed >= 3 ? 'active_play' : 'tutorial';
+        if (g.grid) g.grid.verified = true;
+        if (g.coreConfirmed === 1) {
+          const kind = genre === 'merge2' ? 'first_merge' : genre === 'match3' ? 'first_match3' : 'first_roll';
+          this.addMilestone(gameId, kind, `First verified ${genre} core action (${stage})`, now);
+        }
+        g.stage = g.coreConfirmed >= 3 ? 'active_play' : 'tutorial';
+      } else if (isMetaPlay) {
+        g.metaConfirmed = (g.metaConfirmed || 0) + 1;
+        if (g.stage === 'onboarding') g.stage = 'tutorial';
+        else if ((g.coreConfirmed || 0) + g.metaConfirmed >= 4) g.stage = 'active_play';
       } else if (scene === 'terms') {
         g.termsAccepted++;
         this.addMilestone(gameId, 'terms_accepted', reason || 'Accepted terms', now);
@@ -121,8 +164,13 @@ export class SkyMemory {
         g.stage = 'tutorial';
       }
 
-      // Only compile stable non-drag UI transitions (e.g. skip story / dismiss repeatable popup / play button)
-      // Drags change board tiles, so board merges use Tier-1 Local Merge Scanner instead of fixed dHash drags!
+      // Record AppAgent-style UI state transition edge when scene advances
+      if (priorScene && scene && priorScene !== scene) {
+        this.recordUiEdge(gameId, { fromScene: priorScene, toScene: scene, action, point: point || from || null, now });
+      }
+
+      // Only compile stable non-drag UI transitions (e.g. skip story / dismiss repeatable popup / play button / GO roll)
+      // Drags change board tiles, so Merge-2 / Match-3 use Tier-1 local CV scanners instead of fixed dHash drags!
       if (action === 'tap' && point && ['story', 'popup', 'title'].includes(scene)) {
         const existing = g.skills.find(s => s.action === action && hammingHex64(s.dhash, dhash) <= 3);
         if (existing) {
@@ -178,6 +226,64 @@ export class SkyMemory {
     const prevSpan = g.grid ? (g.grid.x1 - g.grid.x0) : 0;
     if (g.grid?.verified && prevSpan >= 800) return;
     g.grid = { ...grid, verified: Boolean(g.grid?.verified && newSpan >= 800), learnedAt: now };
+  }
+
+  recordProgress(gameId, progress, now = new Date().toISOString()) {
+    if (!progress || typeof progress !== 'object') return;
+    const g = this.game(gameId);
+    const prev = g.progress || {};
+    const next = {
+      level: progress.level || prev.level || null,
+      metaGoal: progress.metaGoal || prev.metaGoal || null,
+      resources: progress.resources || prev.resources || null,
+      updatedAt: now,
+    };
+    if (next.level || next.metaGoal || next.resources) {
+      if (progress.level && prev.level && progress.level !== prev.level) {
+        this.addMilestone(gameId, 'level_up', `${prev.level} -> ${progress.level}`, now);
+      }
+      g.progress = next;
+    }
+  }
+
+  /**
+   * Mobile-Agent-E inspired self-evolving Tips store (max 8 reusable game heuristics per game).
+   */
+  recordTip(gameId, tipText, now = new Date().toISOString()) {
+    const clean = typeof tipText === 'string' ? tipText.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    if (!clean || clean.length < 8) return;
+    const g = this.game(gameId);
+    if (!Array.isArray(g.tips)) g.tips = [];
+    const norm = clean.toLowerCase();
+    const existing = g.tips.find(t => t.text.toLowerCase() === norm || t.text.toLowerCase().includes(norm.slice(0, 28)));
+    if (existing) {
+      existing.hits = (existing.hits || 1) + 1;
+      existing.lastUsedAt = now;
+      return;
+    }
+    g.tips.push({ text: clean, hits: 1, learnedAt: now, lastUsedAt: now });
+    if (g.tips.length > MAX_TIPS_PER_GAME) {
+      g.tips.sort((a, b) => (b.hits || 1) - (a.hits || 1));
+      g.tips.length = MAX_TIPS_PER_GAME;
+    }
+  }
+
+  /**
+   * AppAgent-style directed UI transition graph recording how scenes connect (e.g. meta -> board -> minigame).
+   */
+  recordUiEdge(gameId, { fromScene, toScene, action, point = null, now = new Date().toISOString() }) {
+    if (!fromScene || !toScene || fromScene === toScene) return;
+    const g = this.game(gameId);
+    if (!Array.isArray(g.uiGraph)) g.uiGraph = [];
+    const existing = g.uiGraph.find(e => e.from === fromScene && e.to === toScene && e.action === action);
+    if (existing) {
+      existing.count++;
+      existing.lastAt = now;
+      if (point) existing.lastPoint = point;
+    } else {
+      g.uiGraph.push({ from: fromScene, to: toScene, action, count: 1, lastPoint: point, lastAt: now });
+      if (g.uiGraph.length > MAX_GRAPH_EDGES_PER_GAME) g.uiGraph.shift();
+    }
   }
 
   recordEvent(gameId, evt, now = new Date().toISOString()) {
@@ -245,12 +351,19 @@ export class SkyMemory {
     const out = {};
     for (const [id, g] of Object.entries(this.data.games)) {
       out[id] = {
+        genre: g.genre || skyGameById(id)?.genre || 'merge2',
         stage: g.stage,
         mergesConfirmed: g.mergesConfirmed,
+        coreConfirmed: g.coreConfirmed ?? g.mergesConfirmed ?? 0,
+        metaConfirmed: g.metaConfirmed ?? 0,
         actionsSent: g.actionsSent,
         actionsConfirmed: g.actionsConfirmed,
         termsAccepted: g.termsAccepted,
         compiledSkills: g.skills.length,
+        tipsCount: (g.tips || []).length,
+        tips: (g.tips || []).slice(-4).map(t => t.text),
+        uiTransitions: (g.uiGraph || []).length,
+        progress: g.progress || null,
         hasGrid: Boolean(g.grid),
         grid: g.grid,
         events: g.events.slice(-8),
