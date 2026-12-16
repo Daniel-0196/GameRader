@@ -12,13 +12,13 @@ import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { findLocalMatch3Swap } from './match3.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
-import { assessMergePairCandidate, findActiveRegionNorm, findAllLocalMergePairs, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
+import { assessMergePairCandidate, findActiveRegionNorm, findAllLocalMergePairs, findBoardAnimationTarget, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { isRustCoreActive } from './rust-bridge.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.7.1';
+export const RADARPILOT_VERSION = 'v5.7.2';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -512,17 +512,20 @@ export async function runSkyTurn({
           }
 
           view = ring.analyzeRecent();
+          const ptrOpts = (game.genre === 'merge2' || game.genre === 'match3') && (!gMem.lastScene || gMem.lastScene === 'board' || gMem.lastScene === 'tutorial')
+            ? { minYRatio: 0.29, maxYRatio: 0.88 }
+            : { minYRatio: 0.08, maxYRatio: 0.92 };
           if (view.motion?.localized && left() > 15_000) {
             await sleep(480);
             const fSpan = await phone.capture(game);
             clocks.captureMs += fSpan.captureMs || 0;
             const keptSpan = ring.push(fSpan, gate.check(fSpan));
             pointerFrames = ring.latest(3).filter(f => f.seq >= view.primary.seq);
-            pointerHint = trackPointerMotion(pointerFrames);
+            pointerHint = trackPointerMotion(pointerFrames, ptrOpts);
             view = { primary: view.primary, secondary: keptSpan, motion: view.motion };
           } else if (view.secondary) {
             pointerFrames = [view.primary, view.secondary];
-            pointerHint = trackPointerMotion(pointerFrames);
+            pointerHint = trackPointerMotion(pointerFrames, ptrOpts);
           }
           primary = view.primary;
         } else {
@@ -591,26 +594,23 @@ export async function runSkyTurn({
           }
         }
 
-        // Tier-1b: Deterministic Pulsing/Bouncing-Hand Tap Reflex (0 VLM, 0 hallucination!)
-        // When an animated tutorial finger/ring is localized inside the playable board AND
-        // either 1 drag already failed/vetoed OR a crisp pulse was tracked, tap directly on
-        // the fingertip / sparkle tile (upper-left 35% of the animated hand+sparkle bbox)!
-        const animBbox = view?.motion?.localized && Array.isArray(view.motion.bboxNorm) ? view.motion.bboxNorm : null;
-        const animTarget = pointerHint?.kind === 'pulse' && Array.isArray(pointerHint.center)
-          ? [Math.max(80, Math.min(920, pointerHint.center[0] - 22)), Math.max(200, Math.min(900, pointerHint.center[1] - 18))]
-          : (animBbox && consecutiveDragFails >= 1)
-            ? [
-              Math.max(80, Math.min(920, Math.round(animBbox[0] + (animBbox[2] - animBbox[0]) * 0.36))),
-              Math.max(200, Math.min(900, Math.round(animBbox[1] + (animBbox[3] - animBbox[1]) * 0.36))),
-            ]
+        // Tier-1b: Board-Only Animated Hand / Sparkling Generator Tap Reflex (0 VLM, 0 hallucination!)
+        // Strictly scans inside the playable board (y = 300..860), ignoring top-banner animated NPCs/snow!
+        const boardAnim = (game.genre === 'merge2' && pointerFrames.length >= 2)
+          ? findBoardAnimationTarget(pointerFrames[0], pointerFrames[pointerFrames.length - 1])
+          : (game.genre === 'merge2' && ring.latest(2).length === 2)
+            ? findBoardAnimationTarget(ring.latest(2)[0], ring.latest(2)[1])
             : null;
+        const animTarget = boardAnim?.point || (
+          pointerHint?.kind === 'pulse' && Array.isArray(pointerHint.center) && pointerHint.center[1] >= 290
+            ? [Math.max(80, Math.min(920, pointerHint.center[0] - 22)), Math.max(290, Math.min(870, pointerHint.center[1] - 18))]
+            : null
+        );
         if (
           !plan &&
           animTarget &&
           primary.dhash !== pulseTapTriedHash &&
-          animTarget[0] >= 120 && animTarget[0] <= 880 &&
-          animTarget[1] >= 250 && animTarget[1] <= 860 &&
-          (consecutiveDragFails >= 1 || (pointerHint?.kind === 'pulse' && pointerHint.samples >= 3))
+          (consecutiveDragFails >= 1 || (boardAnim && boardAnim.activeCells >= 2 && !gMem.grid?.verified) || (pointerHint?.kind === 'pulse' && pointerHint.samples >= 3))
         ) {
           const [tx, ty] = animTarget;
           const pulseCand = {
@@ -621,8 +621,8 @@ export async function runSkyTurn({
             to: null,
             point: [tx, ty],
             durationMs: 260,
-            confidence: 0.92,
-            reason: `tier1_pulse_tap:fingertip/sparkle at [${tx},${ty}]`,
+            confidence: 0.93,
+            reason: `tier1_generator_hand_tap:[${tx},${ty}]`,
             grid: null,
             event: null,
             _isPulseTap: true,
@@ -888,22 +888,21 @@ export async function runSkyTurn({
         break;
       }
 
-      // 4b. Pre-Execution Merge-2 Visual Drag Sanity Gate (0.05ms — blocks dumb empty-tile / unrelated-item drags!)
+      // 4b. Pre-Execution Merge-2 Visual Drag Sanity Gate (0.05ms — blocks dumb empty-tile / unrelated-item drags for VLM & followups!)
       let dragAssess = null;
-      if (game.genre === 'merge2' && plan.action === 'drag' && plan.from && plan.to && tier === 'vlm') {
+      if (game.genre === 'merge2' && plan.action === 'drag' && plan.from && plan.to && (tier === 'vlm' || plan._isFollowup)) {
         dragAssess = assessMergePairCandidate(primary, plan.from, plan.to);
         if ((consecutiveDragFails >= 2 || !dragAssess.valid) && dragVetoRetries < 3 && vlmCalls < maxVlmCalls && left() > 16_000) {
           dragVetoRetries++;
           consecutiveDragFails++;
-          // If an animated tutorial hand/sparkle is right on the board, convert the vetoed drag immediately
-          // into a real fingertip tap instead of stalling with 0 touches!
-          const mBox = view?.motion?.localized && Array.isArray(view.motion.bboxNorm) ? view.motion.bboxNorm : null;
-          if (mBox && primary.dhash !== pulseTapTriedHash) {
-            const tx = Math.max(80, Math.min(920, Math.round(mBox[0] + (mBox[2] - mBox[0]) * 0.36)));
-            const ty = Math.max(250, Math.min(860, Math.round(mBox[1] + (mBox[3] - mBox[1]) * 0.36)));
+          // Immediately fall back to board-only animated hand/sparkle generator tap (ignoring top NPCs/snow!)
+          const recent2 = ring.latest(2);
+          const bAnim = recent2.length === 2 ? findBoardAnimationTarget(recent2[0], recent2[1]) : null;
+          if (bAnim?.point && primary.dhash !== pulseTapTriedHash) {
+            const [tx, ty] = bAnim.point;
             const tapFallback = {
               scene: 'tutorial', risk: 'safe', action: 'tap', from: null, to: null, point: [tx, ty],
-              durationMs: 260, confidence: 0.91, reason: `veto_to_hand_tap:[${tx},${ty}]`, grid: null, event: null, _isPulseTap: true,
+              durationMs: 260, confidence: 0.93, reason: `veto_to_generator_tap:[${tx},${ty}]`, grid: null, event: null, _isPulseTap: true,
             };
             if (!stall.isRepeatedFailure(primary.dhash, tapFallback)) {
               pulseTapTriedHash = primary.dhash;

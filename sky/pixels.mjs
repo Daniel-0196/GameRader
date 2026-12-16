@@ -1277,7 +1277,7 @@ export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks
  * Uses 3-frame background-agreement foreground masking (detects ANY moving white hand,
  * green/yellow arrow, or pulsing glow regardless of color!) with a 2-frame brightness fallback.
  */
-export function trackPointerMotion(frames) {
+export function trackPointerMotion(frames, { minYRatio = 0.08, maxYRatio = 0.92 } = {}) {
   if (!Array.isArray(frames) || frames.length < 2) return null;
   const { width, height } = frames[0];
   if (!frames.every(f => f && f.width === width && f.height === height && f.rgb?.length === width * height * 3)) {
@@ -1297,7 +1297,7 @@ export function trackPointerMotion(frames) {
     const r1 = frames[(i + 1) % frames.length].rgb;
     const r2 = useThree ? frames[(i + 2) % frames.length].rgb : r1;
     let sumX = 0, sumY = 0, weightSum = 0, count = 0;
-    for (let y = Math.round(height * 0.08); y < Math.round(height * 0.92); y += step) {
+    for (let y = Math.round(height * minYRatio); y < Math.round(height * maxYRatio); y += step) {
       const row = y * width * 3;
       for (let x = Math.round(width * 0.04); x < Math.round(width * 0.96); x += step) {
         const p = row + x * 3;
@@ -1442,6 +1442,94 @@ export function assessMergePairCandidate(frame, fromNorm, toNorm) {
     ncc: Number(ncc.toFixed(3)),
     rgbDist: Number(rgbDist.toFixed(1)),
   };
+}
+
+/**
+ * Locate the exact pulsing tutorial hand / sparkling generator INSIDE the playable board
+ * (strictly excluding top 0..29% animated NPC characters / snowfall / HUD banners!).
+ * Returns { point: [nx, ny], bboxNorm: [x0, y0, x1, y1], activePixels } or null.
+ */
+export function findBoardAnimationTarget(frameA, frameB, { minYNorm = 300, maxYNorm = 860, minXNorm = 60, maxXNorm = 940 } = {}) {
+  if (!frameA?.rgb || !frameB?.rgb || frameA.width !== frameB.width || frameA.height !== frameB.height) return null;
+  const { width, height, rgb: a } = frameA;
+  const b = frameB.rgb;
+  const x0Px = Math.max(0, Math.floor((minXNorm / 1000) * width));
+  const x1Px = Math.min(width - 1, Math.ceil((maxXNorm / 1000) * width));
+  const y0Px = Math.max(0, Math.floor((minYNorm / 1000) * height));
+  const y1Px = Math.min(height - 1, Math.ceil((maxYNorm / 1000) * height));
+
+  // Divide board region into a fine 16x18 grid and find the single densest localized motion cluster
+  const cols = 16, rows = 18;
+  const bw = (x1Px - x0Px) / cols;
+  const bh = (y1Px - y0Px) / rows;
+  const active = new Uint8Array(cols * rows);
+  let totalActive = 0;
+  for (let r = 0; r < rows; r++) {
+    const sy0 = Math.floor(y0Px + r * bh);
+    const sy1 = Math.min(y1Px, Math.floor(y0Px + (r + 1) * bh));
+    for (let c = 0; c < cols; c++) {
+      const sx0 = Math.floor(x0Px + c * bw);
+      const sx1 = Math.min(x1Px, Math.floor(x0Px + (c + 1) * bw));
+      let sum = 0, n = 0;
+      for (let y = sy0; y < sy1; y += 2) {
+        const rowOff = y * width * 3;
+        for (let x = sx0; x < sx1; x += 2) {
+          const p = rowOff + x * 3;
+          sum += Math.abs(a[p] - b[p]) + Math.abs(a[p + 1] - b[p + 1]) + Math.abs(a[p + 2] - b[p + 2]);
+          n += 3;
+        }
+      }
+      if (n > 0 && sum / n >= 11) {
+        active[r * cols + c] = 1;
+        totalActive++;
+      }
+    }
+  }
+  if (totalActive < 1 || totalActive > Math.floor(cols * rows * 0.25)) return null;
+
+  // Connected-component BFS to pick the largest localized moving object (tutorial hand + sparkle)
+  const vis = new Uint8Array(cols * rows);
+  let best = null;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (!active[idx] || vis[idx]) continue;
+      const q = [[r, c]];
+      vis[idx] = 1;
+      let minC = c, maxC = c, minR = r, maxR = r, cnt = 0;
+      for (let h = 0; h < q.length; h++) {
+        const [cr, cc] = q[h];
+        cnt++;
+        if (cc < minC) minC = cc;
+        if (cc > maxC) maxC = cc;
+        if (cr < minR) minR = cr;
+        if (cr > maxR) maxR = cr;
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+          const nr = cr + dr, nc = cc + dc;
+          if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+            const ni = nr * cols + nc;
+            if (active[ni] && !vis[ni]) { vis[ni] = 1; q.push([nr, nc]); }
+          }
+        }
+      }
+      if (!best || cnt > best.cnt) best = { minC, maxC, minR, maxR, cnt };
+    }
+  }
+  if (!best) return null;
+
+  const bx0 = Math.round(((x0Px + best.minC * bw) / width) * 1000);
+  const by0 = Math.round(((y0Px + best.minR * bh) / height) * 1000);
+  const bx1 = Math.round(((x0Px + (best.maxC + 1) * bw) / width) * 1000);
+  const by1 = Math.round(((y0Px + (best.maxR + 1) * bh) / height) * 1000);
+  // Hand icons point from bottom-right palm toward top-left fingertip; if bbox is wide/tall enough to include palm,
+  // bias slightly toward upper-left (34%) to hit the underlying generator tile squarely!
+  const wNorm = bx1 - bx0;
+  const hNorm = by1 - by0;
+  const biasX = wNorm >= 110 ? 0.32 : 0.45;
+  const biasY = hNorm >= 65 ? 0.34 : 0.45;
+  const tx = Math.max(80, Math.min(920, Math.round(bx0 + wNorm * biasX)));
+  const ty = Math.max(minYNorm, Math.min(maxYNorm, Math.round(by0 + hNorm * biasY)));
+  return { point: [tx, ty], bboxNorm: [bx0, by0, bx1, by1], activeCells: best.cnt };
 }
 
 
