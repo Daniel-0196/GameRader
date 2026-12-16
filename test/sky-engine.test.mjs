@@ -204,8 +204,19 @@ test('v2.2 active spotlight zoom crop and 3-frame colored/white pointer trajecto
   const slide = trackPointerMotion([base1, base2, base3]);
   assert.ok(slide, 'expected 3-frame pointer motion');
   assert.equal(slide.kind, 'slide');
+  assert.equal(slide.axis, 'diagonal');
   assert.ok(slide.dist >= 150, `expected long slide distance, got ${slide.dist}`);
   assert.ok(Math.abs(slide.start[0] - 372) < 40 && Math.abs(slide.end[0] - 622) < 40);
+
+  // 2b. 3-frame vertical sliding pointer -> axis='vertical'
+  const v1 = makeBoardFrame(360, 640, { pairPresent: true });
+  const v2 = makeBoardFrame(360, 640, { pairPresent: true });
+  const v3 = makeBoardFrame(360, 640, { pairPresent: true });
+  paintRect(v1, 170, 290, 28, 30, () => [245, 210, 175]);
+  paintRect(v2, 172, 345, 28, 30, () => [245, 210, 175]);
+  paintRect(v3, 174, 400, 28, 30, () => [245, 210, 175]);
+  const vSlide = trackPointerMotion([v1, v2, v3]);
+  assert.ok(vSlide && vSlide.kind === 'slide' && vSlide.axis === 'vertical');
 
   // 3. 3-frame pulsing arrow in place -> kind='pulse'
   const p1 = makeBoardFrame(360, 640, { pairPresent: true });

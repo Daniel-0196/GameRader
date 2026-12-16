@@ -29,7 +29,7 @@ Coordinates:
   - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers).
   - ICON IDENTITY CHECK: Before choosing action="drag", verify closely (especially in the 2x zoomed view!) that the "from" icon and "to" icon are the EXACT SAME item/level (identical shape & color family, even if the target is slightly greyed-out or draped under pink cloth/cobweb). NEVER drag two different items together (e.g. a yellow stall/generator onto a green drink!).
   - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item has bright selection brackets [ ] around it, inspect THAT tile FIRST as "from". If an item is greyed-out, covered/draped in cloth, cobwebbed, dusty, or semi-locked, it CANNOT be picked up — it MUST be "to", NEVER "from"!
-  - NON-ADJACENT MERGES ARE VALID: Two matching items do NOT have to be touching! Scan ALL visible tiles inside the spotlight or board (even 2-3 rows/cols apart or diagonal!).
+  - NON-ADJACENT AND VERTICAL MERGES ARE VALID: Matching items can be stacked VERTICALLY (same X, different Y — e.g. one above the other!), HORIZONTALLY (same Y, different X), or DIAGONALLY (1-3 rows/cols apart!). NEVER assume pairs are always horizontal — verify BOTH X and Y of each item against the yellow border rulers!
   - When action="drag", you MUST provide BOTH "from":[x1,y1] and "to":[x2,y2] with distinct centers (>= 40 units apart).
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
@@ -45,10 +45,12 @@ Also report:
 - "grid": if a merge-2 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 measured from the ACTUAL board edges in this screenshot (never guess defaults), otherwise null.
 - "event": if any live in-game event, album, season pass, tournament, or countdown timer is clearly visible, set {"name":"short_name","kind":"event|album|season|offer|milestone","countdown":"raw_timer_or_null"}, otherwise null.
 
-Output ONLY compact valid JSON (no markdown, no explanation, keep "reason" under 12 words):
+Output ONLY compact valid JSON (no markdown). Fill "observation" and "match_check" FIRST so you verify visual positions BEFORE choosing action & coordinates (keep "reason" under 12 words):
 {
   "scene": "tutorial|board|story|popup|title|terms|event|loading|sensitive|unknown",
   "risk": "safe|payment|account|ad|unknown",
+  "observation": "List visible candidate items/buttons in Image 2 with their letter badge OR exact [x,y] and visual look",
+  "match_check": "Confirm which TWO distinct items are visually identical (and their vertical/horizontal/diagonal layout) OR which single button is targeted",
   "action": "drag|tap|wait|back|hold",
   "from": [x1, y1],
   "to": [x2, y2],
@@ -227,7 +229,7 @@ export async function planWithVlm({
     const z = buildZoomCrop(zoomSrc, activeRegion.bbox, 440);
     try {
       if (learnedGrid?.verified) {
-        zoomMarks = annotateZoomGridCells(primary, z, learnedGrid, 14);
+        zoomMarks = annotateZoomGridCells(primary, z, learnedGrid, 12);
       }
       pngs.push(encodePngRgb(z.frame, 3));
       zoomInfo = { kind: activeRegion.kind, bboxNorm: z.bboxNorm };
@@ -246,8 +248,8 @@ export async function planWithVlm({
       : `Images: ${pngs.length} (${pngs.length === 2 ? 'Frame 1 then Frame 2 ~0.5s later' : 'single settled frame'})`,
   ];
   if (zoomMarks.length) {
-    const list = zoomMarks.map(m => `#${m.id}=[${m.nx},${m.ny}]`).join(', ');
-    userLines.push(`ZOOMED TILE TAGS in Image 2 (exact verified tile centers): ${list}. Visually match the EXACT SAME item icons in Image 2, then copy the matching tags' EXACT [x,y] coordinates for "from" (unlocked/bright) and "to" (matching/greyed target)!`);
+    const list = zoomMarks.map(m => `${m.label}=[${m.nx},${m.ny}]`).join(', ');
+    userLines.push(`ZOOMED TILE BADGES in Image 2 (exact verified tile centers): ${list}. In "observation", name the item inside each relevant badge (e.g. "A: ..., F: ..."), then copy the TWO matching badges' EXACT [x,y] coordinates for "from" (unlocked/bright) and "to" (matching/greyed target)!`);
   } else if (learnedGrid?.verified && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
     const cw = (learnedGrid.x1 - learnedGrid.x0) / learnedGrid.cols;
     const ch = (learnedGrid.y1 - learnedGrid.y0) / learnedGrid.rows;
@@ -255,9 +257,14 @@ export async function planWithVlm({
     const ys = Array.from({ length: learnedGrid.rows }, (_, r) => Math.round(learnedGrid.y0 + (r + 0.5) * ch));
     userLines.push(`Verified board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}].`);
   }
-  // Qualitative pointer motion hint ONLY (never feed raw hand-palm coordinates, which cause anchoring drift!).
+  // Qualitative pointer motion & palm-free axis cue ONLY (never feed raw hand-palm coordinates!).
   if (pointerHint?.kind === 'slide') {
-    userLines.push('Motion cue: an animated tutorial hand is sliding inside the zoomed area — IGNORE the hand palm/wrist position and drag between the EXACT centers of the two matching item icons in Image 2!');
+    const axisDesc = pointerHint.axis === 'vertical'
+      ? 'VERTICAL (same column X, different Y — check items stacked ABOVE/BELOW each other!)'
+      : pointerHint.axis === 'horizontal'
+        ? 'HORIZONTAL (same row Y, different X — check items side-by-side!)'
+        : 'DIAGONAL (different X AND different Y — check items across rows & columns!)';
+    userLines.push(`Motion cue: an animated tutorial hand is sliding along a ${axisDesc} path inside Image 2 — IGNORE the hand palm/wrist position and read the EXACT centers of the TWO matching items!`);
   } else if (pointerHint?.kind === 'pulse') {
     userLines.push('Motion cue: an animated/pulsing arrow or pointer is active in Image 2 — tap the TARGET button/tile it POINTS AT (never the floating arrow shaft!).');
   } else if (motionHint?.localized && motionHint.bboxNorm) {
@@ -277,7 +284,7 @@ export async function planWithVlm({
     stream: false,
     temperature: 0,
     enable_thinking: false,
-    max_tokens: 450,
+    max_tokens: 720,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },

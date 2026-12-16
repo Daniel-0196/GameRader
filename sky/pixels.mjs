@@ -582,6 +582,68 @@ const DIGIT_3X5 = {
   9: ['111', '101', '111', '001', '111'],
 };
 
+const LETTER_3X5 = {
+  A: ['010', '101', '111', '101', '101'],
+  B: ['110', '101', '110', '101', '110'],
+  C: ['011', '100', '100', '100', '011'],
+  D: ['110', '101', '101', '101', '110'],
+  E: ['111', '100', '110', '100', '111'],
+  F: ['111', '100', '110', '100', '100'],
+  G: ['011', '100', '101', '101', '011'],
+  H: ['101', '101', '111', '101', '101'],
+  J: ['001', '001', '001', '101', '010'],
+  K: ['101', '101', '110', '101', '101'],
+  L: ['100', '100', '100', '100', '111'],
+  M: ['101', '111', '111', '101', '101'],
+  N: ['110', '101', '101', '101', '101'],
+  P: ['110', '101', '110', '100', '100'],
+};
+const TAG_LETTERS = Object.keys(LETTER_3X5);
+
+function drawBoldLabel(frame, x0, y0, text, bgRgb, fgRgb, scale = 2) {
+  const { width, height, rgb } = frame;
+  const chars = String(text).split('');
+  const charW = 3 * scale;
+  const charH = 5 * scale;
+  const gap = scale;
+  const padX = 3;
+  const padY = 3;
+  const pillW = chars.length * charW + Math.max(0, chars.length - 1) * gap + padX * 2;
+  const pillH = charH + padY * 2;
+  const px0 = Math.max(0, Math.min(width - pillW, Math.round(x0)));
+  const py0 = Math.max(0, Math.min(height - pillH, Math.round(y0)));
+  for (let dy = 0; dy < pillH; dy++) {
+    for (let dx = 0; dx < pillW; dx++) {
+      const p = ((py0 + dy) * width + (px0 + dx)) * 3;
+      const border = dy === 0 || dy === pillH - 1 || dx === 0 || dx === pillW - 1;
+      if (border) {
+        rgb[p] = fgRgb[0]; rgb[p + 1] = fgRgb[1]; rgb[p + 2] = fgRgb[2];
+      } else {
+        rgb[p] = Math.round(rgb[p] * 0.1 + bgRgb[0] * 0.9);
+        rgb[p + 1] = Math.round(rgb[p + 1] * 0.1 + bgRgb[1] * 0.9);
+        rgb[p + 2] = Math.round(rgb[p + 2] * 0.1 + bgRgb[2] * 0.9);
+      }
+    }
+  }
+  chars.forEach((ch, ci) => {
+    const glyph = LETTER_3X5[ch] || DIGIT_3X5[Number(ch)];
+    if (!glyph) return;
+    const ox = px0 + padX + ci * (charW + gap);
+    for (let gy = 0; gy < 5; gy++) {
+      for (let gx = 0; gx < 3; gx++) {
+        if (glyph[gy][gx] === '1') {
+          for (let sy = 0; sy < scale; sy++) {
+            for (let sx = 0; sx < scale; sx++) {
+              const p = ((py0 + padY + gy * scale + sy) * width + (ox + gx * scale + sx)) * 3;
+              rgb[p] = fgRgb[0]; rgb[p + 1] = fgRgb[1]; rgb[p + 2] = fgRgb[2];
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
 function drawTinyNumber(frame, x0, y0, num, bgRgb, fgRgb) {
   const { width, height, rgb } = frame;
   const digits = String(num).split('').map(Number);
@@ -770,22 +832,30 @@ export function findActiveRegionNorm(frame, motion = null) {
   }
   vals.sort((a, b) => a - b);
   const p50 = vals[Math.floor(vals.length * 0.50)];
+  const p85 = vals[Math.floor(vals.length * 0.85)];
   const p90 = vals[Math.floor(vals.length * 0.90)];
+  const p95 = vals[Math.floor(vals.length * 0.95)];
 
-  // Bimodal dark-masked spotlight: median is dark (<75) while top 10% is much brighter (+55)
-  if (p50 < 75 && p90 - p50 >= 55) {
+  // Dual-mode spotlight detector:
+  // (a) Dark-masked tutorial spotlight: median is dark (<85) while top 10% is bright (+55)
+  // (b) Bright-halo / semi-dimmed spotlight (e.g. Foodstars): top 5% glows sharply (+70 over median) while p85 stays flat (<=45)
+  const isDarkSpot = p50 < 85 && p90 - p50 >= 55;
+  const isBrightHalo = !isDarkSpot && p95 - p50 >= 70 && p85 - p50 <= 45;
+  if (isDarkSpot || isBrightHalo) {
     // Identify bright white dialog banner rows (>=40% near-white pixels) so speech bubbles don't merge into the spotlight
     const bannerRow = new Uint8Array(H);
     for (let y = 0; y < H; y++) {
       let wc = 0;
-      for (let x = 0; x < W; x++) if (thumb[y * W + x] >= 225) wc++;
-      if (wc >= W * 0.40) {
-        for (let dy = -1; dy <= 1; dy++) if (y + dy >= 0 && y + dy < H) bannerRow[y + dy] = 1;
+      for (let x = 0; x < W; x++) if (thumb[y * W + x] >= 220) wc++;
+      if (wc >= W * 0.36) {
+        for (let dy = -2; dy <= 2; dy++) if (y + dy >= 0 && y + dy < H) bannerRow[y + dy] = 1;
       }
     }
-    const thresh = Math.max(100, p50 + 50);
+    const thresh = isDarkSpot ? Math.max(100, p50 + 50) : Math.min(225, p50 + 55);
     const mask = new Uint8Array(W * H);
-    for (let y = 8; y < 72; y++) {
+    const yMin = isBrightHalo ? 14 : 8;
+    const yMax = isBrightHalo ? 68 : 72;
+    for (let y = yMin; y < yMax; y++) {
       if (bannerRow[y]) continue;
       for (let x = 2; x < 46; x++) {
         if (thumb[y * W + x] >= thresh) mask[y * W + x] = 1;
@@ -795,7 +865,7 @@ export function findActiveRegionNorm(frame, motion = null) {
     const visited = new Uint8Array(W * H);
     let best = null;
     const qx = new Int16Array(W * H), qy = new Int16Array(W * H);
-    for (let y = 8; y < 72; y++) {
+    for (let y = yMin; y < yMax; y++) {
       for (let x = 2; x < 46; x++) {
         const idx = y * W + x;
         if (!mask[idx] || visited[idx]) continue;
@@ -809,7 +879,7 @@ export function findActiveRegionNorm(frame, motion = null) {
           if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
           for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const nx = cx + dx, ny = cy + dy;
-            if (nx < 2 || nx >= 46 || ny < 8 || ny >= 72) continue;
+            if (nx < 2 || nx >= 46 || ny < yMin || ny >= yMax) continue;
             const ni = ny * W + nx;
             if (mask[ni] && !visited[ni]) {
               visited[ni] = 1;
@@ -822,13 +892,14 @@ export function findActiveRegionNorm(frame, motion = null) {
         }
       }
     }
-    if (best && best.area >= 30 && best.area <= W * H * 0.42) {
-      const x0 = Math.max(0, Math.round(((best.minX - 2) / W) * 1000));
-      const y0 = Math.max(0, Math.round(((best.minY - 2) / H) * 1000));
-      const x1 = Math.min(999, Math.round(((best.maxX + 3) / W) * 1000));
-      const y1 = Math.min(999, Math.round(((best.maxY + 3) / H) * 1000));
+    if (best && best.area >= 24 && best.area <= W * H * 0.42) {
+      const pad = isBrightHalo ? 4 : 2;
+      const x0 = Math.max(0, Math.round(((best.minX - pad) / W) * 1000));
+      const y0 = Math.max(0, Math.round(((best.minY - pad) / H) * 1000));
+      const x1 = Math.min(999, Math.round(((best.maxX + pad + 1) / W) * 1000));
+      const y1 = Math.min(999, Math.round(((best.maxY + pad + 1) / H) * 1000));
       if (x1 - x0 >= 160 && y1 - y0 >= 120 && x1 - x0 <= 820 && y1 - y0 <= 620) {
-        return { kind: 'spotlight', bbox: [x0, y0, x1, y1] };
+        return { kind: 'spotlight', bbox: [x0, y0, x1, y1], bgMedian: p50 };
       }
     }
   }
@@ -859,7 +930,7 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
   const sy1 = Math.min(height, Math.ceil((ny1 / 1000) * height));
   const cw = Math.max(16, sx1 - sx0);
   const ch = Math.max(16, sy1 - sy0);
-  const scale = Math.min(2.4, maxOutEdge / Math.max(cw, ch));
+  const scale = Math.min(3.2, maxOutEdge / Math.max(cw, ch));
   const outW = Math.max(64, Math.round(cw * scale));
   const outH = Math.max(64, Math.round(ch * scale));
   const outRgb = Buffer.allocUnsafe(outW * outH * 3);
@@ -895,39 +966,50 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
   const realNy1 = (sy1 / height) * 1000;
   const xSpan = realNx1 - realNx0;
   const ySpan = realNy1 - realNy0;
-  const xStep = (outW / (xSpan / 50)) >= 36 ? 50 : 100;
-  const yStep = (outH / (ySpan / 50)) >= 22 ? 50 : 100;
+  // ViT-legible 2x-scale labels (16px tall!) on 100-unit major ticks, 1x on 50-unit minor ticks
+  const xStep = (outW / (xSpan / 50)) >= 48 ? 50 : 100;
+  const yStep = (outH / (ySpan / 50)) >= 30 ? 50 : 100;
   for (let v = xStep; v <= 950; v += xStep) {
     if (v >= realNx0 && v <= realNx1) {
       const px = Math.round(((v - realNx0) / xSpan) * outW);
-      if (px >= 28 && px <= outW - 28) {
+      if (px >= 34 && px <= outW - 34) {
         const major = v % 100 === 0;
-        const alpha = major ? 0.28 : 0.14;
-        for (let y = 12; y < outH - 12; y += (major ? 8 : 14)) {
+        const alpha = major ? 0.30 : 0.14;
+        for (let y = 18; y < outH - 18; y += (major ? 8 : 14)) {
           const p = (y * outW + px) * 3;
           outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
           outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
           outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
         }
-        drawTinyNumber(zoomed, px - 10, 2, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
-        drawTinyNumber(zoomed, px - 10, outH - 11, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
+        if (major) {
+          drawBoldLabel(zoomed, px - 14, 1, String(v), [10, 14, 22], [255, 240, 90], 2);
+          drawBoldLabel(zoomed, px - 14, outH - 17, String(v), [10, 14, 22], [255, 240, 90], 2);
+        } else {
+          drawTinyNumber(zoomed, px - 10, 4, v, [10, 14, 22], [200, 215, 160]);
+          drawTinyNumber(zoomed, px - 10, outH - 13, v, [10, 14, 22], [200, 215, 160]);
+        }
       }
     }
   }
   for (let v = yStep; v <= 950; v += yStep) {
     if (v >= realNy0 && v <= realNy1) {
       const py = Math.round(((v - realNy0) / ySpan) * outH);
-      if (py >= 16 && py <= outH - 16) {
+      if (py >= 24 && py <= outH - 24) {
         const major = v % 100 === 0;
-        const alpha = major ? 0.28 : 0.14;
-        for (let x = 22; x < outW - 22; x += (major ? 8 : 14)) {
+        const alpha = major ? 0.30 : 0.14;
+        for (let x = 32; x < outW - 32; x += (major ? 8 : 14)) {
           const p = (py * outW + x) * 3;
           outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
           outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
           outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
         }
-        drawTinyNumber(zoomed, 2, py - 4, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
-        drawTinyNumber(zoomed, outW - 22, py - 4, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
+        if (major) {
+          drawBoldLabel(zoomed, 1, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
+          drawBoldLabel(zoomed, outW - 29, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
+        } else {
+          drawTinyNumber(zoomed, 3, py - 4, v, [10, 14, 22], [200, 215, 160]);
+          drawTinyNumber(zoomed, outW - 23, py - 4, v, [10, 14, 22], [200, 215, 160]);
+        }
       }
     }
   }
@@ -938,29 +1020,47 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
 }
 
 /**
- * Filter bright occupied cells from a VERIFIED board grid strictly inside a 2x zoom crop
- * and paint tiny (<1% tile area) corner tags #1..#N onto the magnified crop so VLM gets
- * both crystal-clear 100px icons AND pixel-exact cell center coordinates.
+ * Filter bright lit occupied cells from a VERIFIED board grid strictly inside a 2x zoom crop
+ * and paint ViT-legible 2x-bold single-letter corner badges [A..P] (12x16px, <2% of a 100px tile!)
+ * so VLM reads every tag effortlessly without ever confusing tiny 3x5 digits.
  */
-export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 14) {
+export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 12) {
   if (!verifiedGrid?.verified || !zoomObj?.frame || !zoomObj?.bboxNorm) return [];
   const all = detectBrightGridCells(fullFrame, verifiedGrid, 40);
   const [zx0, zy0, zx1, zy1] = zoomObj.bboxNorm;
   const cwNorm = (verifiedGrid.x1 - verifiedGrid.x0) / verifiedGrid.cols;
   const chNorm = (verifiedGrid.y1 - verifiedGrid.y0) / verifiedGrid.rows;
+  // Require cell center to be cleanly lit (excluding dark-masked rim cells outside spotlight!)
+  const { width: fw, height: fh, rgb: frgb } = fullFrame;
+  const cellCenterLum = (nx, ny) => {
+    const cx = Math.round((nx / 1000) * fw);
+    const cy = Math.round((ny / 1000) * fh);
+    let s = 0, n = 0;
+    for (let dy = -6; dy <= 6; dy += 3) {
+      for (let dx = -6; dx <= 6; dx += 3) {
+        const x = Math.max(0, Math.min(fw - 1, cx + dx));
+        const y = Math.max(0, Math.min(fh - 1, cy + dy));
+        const p = (y * fw + x) * 3;
+        s += 0.299 * frgb[p] + 0.587 * frgb[p + 1] + 0.114 * frgb[p + 2];
+        n++;
+      }
+    }
+    return n ? s / n : 0;
+  };
   const inside = all.filter(m =>
-    m.nx >= zx0 + cwNorm * 0.25 && m.nx <= zx1 - cwNorm * 0.25 &&
-    m.ny >= zy0 + chNorm * 0.25 && m.ny <= zy1 - chNorm * 0.25,
+    m.nx >= zx0 + cwNorm * 0.45 && m.nx <= zx1 - cwNorm * 0.45 &&
+    m.ny >= zy0 + chNorm * 0.45 && m.ny <= zy1 - chNorm * 0.45 &&
+    cellCenterLum(m.nx, m.ny) >= 115,
   );
-  if (!inside.length || inside.length > maxMarks) return [];
+  if (!inside.length || inside.length > Math.min(maxMarks, TAG_LETTERS.length)) return [];
   const { width: zw, height: zh } = zoomObj.frame;
   const marks = inside.map((m, idx) => {
-    const id = idx + 1;
-    // Extreme top-left corner of the magnified ~100x100 cell (<1.4% of cell area, never colliding with border ruler!)
-    const lx = Math.max(26, Math.min(zw - 36, ((m.nx - cwNorm * 0.44 - zx0) / (zx1 - zx0)) * zw));
-    const ly = Math.max(14, Math.min(zh - 22, ((m.ny - chNorm * 0.44 - zy0) / (zy1 - zy0)) * zh));
-    drawTinyNumber(zoomObj.frame, lx, ly, id, [0, 70, 110], [120, 255, 255]);
-    return { id, r: m.r, c: m.c, nx: m.nx, ny: m.ny };
+    const label = TAG_LETTERS[idx];
+    // Extreme top-left corner of the magnified ~100x100 cell (12x16px bold badge, zero sprite occlusion!)
+    const lx = Math.max(30, Math.min(zw - 42, ((m.nx - cwNorm * 0.44 - zx0) / (zx1 - zx0)) * zw));
+    const ly = Math.max(20, Math.min(zh - 36, ((m.ny - chNorm * 0.44 - zy0) / (zy1 - zy0)) * zh));
+    drawBoldLabel(zoomObj.frame, lx, ly, label, [10, 20, 40], [80, 255, 255], 2);
+    return { label, id: idx + 1, r: m.r, c: m.c, nx: m.nx, ny: m.ny };
   });
   return marks;
 }
@@ -1046,8 +1146,13 @@ export function trackPointerMotion(frames) {
   if (!bestPair) return null;
   const [pA, pB] = bestPair;
   if (maxDist >= 45) {
+    // Compare displacement in isotropic pixel aspect ratio (portrait 9:16 normalized X is 1.78x stretched!)
+    const adxPx = Math.abs(pB.nx - pA.nx) * width;
+    const adyPx = Math.abs(pB.ny - pA.ny) * height;
+    const axis = adyPx >= adxPx * 1.55 ? 'vertical' : adxPx >= adyPx * 1.55 ? 'horizontal' : 'diagonal';
     return {
       kind: 'slide',
+      axis,
       start: [pA.nx, pA.ny],
       end: [pB.nx, pB.ny],
       dist: Math.round(maxDist),
