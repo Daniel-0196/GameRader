@@ -274,6 +274,22 @@ test('vlm safety gate hard-blocks payments, ads, accounts, and settles budget cl
   assert.deepEqual(safeMerge.grid, { x0: 64, y0: 264, x1: 939, y1: 686, cols: 7, rows: 6 });
   assert.equal(safeMerge.event.name, 'Summer Feast');
 
+  // Native zoom crop projection ("coord_space": "zoom") -> exact full-screen [0..999]
+  const zoomProjected = parseVlmDecision(JSON.stringify({
+    scene: 'tutorial', risk: 'safe', coord_space: 'zoom', action: 'drag', from: [500, 350], to: [500, 650], confidence: 0.96,
+    reason: 'Merge vertical bowls in zoomed crop',
+  }), { zoomBboxNorm: [313, 425, 692, 664], zoomNative: true });
+  assert.deepEqual(zoomProjected.from, [503, 509]);
+  assert.deepEqual(zoomProjected.to, [503, 580]);
+
+  // Verified badge resolution ("from_badge"/"to_badge") -> exact tile centers
+  const badgeResolved = parseVlmDecision(JSON.stringify({
+    scene: 'tutorial', risk: 'safe', coord_space: 'full', action: 'drag', from_badge: 'A', to_badge: 'H',
+    from: [620, 580], to: [500, 720], confidence: 0.97, reason: 'Merge identical orange cups',
+  }), { zoomMarks: [{ label: 'A', nx: 625, ny: 578 }, { label: 'H', nx: 500, ny: 718 }] });
+  assert.deepEqual(badgeResolved.from, [625, 578]);
+  assert.deepEqual(badgeResolved.to, [500, 718]);
+
   // Test budget settlement on success AND on HTTP 500 (must NOT deadlock reservedMicros!)
   const vault = mkdtempSync(join(tmpdir(), 'sky-vault-'));
   try {

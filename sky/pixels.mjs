@@ -921,7 +921,7 @@ export function findActiveRegionNorm(frame, motion = null) {
  * Crop frame to normalized bbox [x0, y0, x1, y1] and upscale 2x (bilinear) into a crisp VLM zoom view,
  * drawing exact full-screen [0..999] coordinate labels along the crop's outer borders.
  */
-export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
+export function buildZoomCrop(frame, bbox, maxOutEdge = 440, { nativeRuler = false } = {}) {
   const [nx0, ny0, nx1, ny1] = bbox;
   const { width, height, rgb } = frame;
   const sx0 = Math.max(0, Math.floor((nx0 / 1000) * width));
@@ -959,70 +959,100 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
     }
   }
   const zoomed = { width: outW, height: outH, rgb: outRgb };
-  // Draw exact full-screen 50-unit / 100-unit coordinate ticks along crop outer borders (zero interior occlusion!)
   const realNx0 = (sx0 / width) * 1000;
   const realNy0 = (sy0 / height) * 1000;
   const realNx1 = (sx1 / width) * 1000;
   const realNy1 = (sy1 / height) * 1000;
-  const xSpan = realNx1 - realNx0;
-  const ySpan = realNy1 - realNy0;
-  // ViT-legible 2x-scale labels (16px tall!) on 100-unit major ticks, 1x on 50-unit minor ticks
-  const xStep = (outW / (xSpan / 50)) >= 48 ? 50 : 100;
-  const yStep = (outH / (ySpan / 50)) >= 30 ? 50 : 100;
-  for (let v = xStep; v <= 950; v += xStep) {
-    if (v >= realNx0 && v <= realNx1) {
-      const px = Math.round(((v - realNx0) / xSpan) * outW);
-      if (px >= 34 && px <= outW - 34) {
-        const major = v % 100 === 0;
-        const alpha = major ? 0.30 : 0.14;
-        for (let y = 18; y < outH - 18; y += (major ? 8 : 14)) {
-          const p = (y * outW + px) * 3;
-          outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
-          outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
-          outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
-        }
-        if (major) {
-          drawBoldLabel(zoomed, px - 14, 1, String(v), [10, 14, 22], [255, 240, 90], 2);
-          drawBoldLabel(zoomed, px - 14, outH - 17, String(v), [10, 14, 22], [255, 240, 90], 2);
-        } else {
-          drawTinyNumber(zoomed, px - 10, 4, v, [10, 14, 22], [200, 215, 160]);
-          drawTinyNumber(zoomed, px - 10, outH - 13, v, [10, 14, 22], [200, 215, 160]);
+
+  if (nativeRuler) {
+    // Crop-native 1..9 (100..900) rulers matching Qwen3-VL's pretrained native [0..999] grounding space!
+    // Exact full-screen projection happens in Node: fullX = zx0 + (cropX/1000)*(zx1 - zx0).
+    for (let i = 1; i <= 9; i++) {
+      const px = Math.round((i / 10) * outW);
+      const py = Math.round((i / 10) * outH);
+      for (let y = 18; y < outH - 18; y += 8) {
+        const p = (y * outW + px) * 3;
+        outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
+        outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
+        outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+      }
+      for (let x = 22; x < outW - 22; x += 8) {
+        const p = (py * outW + x) * 3;
+        outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
+        outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
+        outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+      }
+      if (px >= 18 && px <= outW - 18) {
+        drawBoldLabel(zoomed, px - 6, 1, String(i), [10, 14, 22], [255, 240, 90], 2);
+        drawBoldLabel(zoomed, px - 6, outH - 17, String(i), [10, 14, 22], [255, 240, 90], 2);
+      }
+      if (py >= 20 && py <= outH - 20) {
+        drawBoldLabel(zoomed, 1, py - 8, String(i), [10, 14, 22], [255, 240, 90], 2);
+        drawBoldLabel(zoomed, outW - 13, py - 8, String(i), [10, 14, 22], [255, 240, 90], 2);
+      }
+    }
+  } else {
+    // Exact full-screen coordinate ticks on outer borders (used alongside verified grid badges)
+    const xSpan = realNx1 - realNx0;
+    const ySpan = realNy1 - realNy0;
+    const xStep = (outW / (xSpan / 50)) >= 48 ? 50 : 100;
+    const yStep = (outH / (ySpan / 50)) >= 30 ? 50 : 100;
+    for (let v = xStep; v <= 950; v += xStep) {
+      if (v >= realNx0 && v <= realNx1) {
+        const px = Math.round(((v - realNx0) / xSpan) * outW);
+        if (px >= 34 && px <= outW - 34) {
+          const major = v % 100 === 0;
+          const alpha = major ? 0.30 : 0.14;
+          for (let y = 18; y < outH - 18; y += (major ? 8 : 14)) {
+            const p = (y * outW + px) * 3;
+            outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
+            outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
+            outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
+          }
+          if (major) {
+            drawBoldLabel(zoomed, px - 14, 1, String(v), [10, 14, 22], [255, 240, 90], 2);
+            drawBoldLabel(zoomed, px - 14, outH - 17, String(v), [10, 14, 22], [255, 240, 90], 2);
+          } else {
+            drawTinyNumber(zoomed, px - 10, 4, v, [10, 14, 22], [200, 215, 160]);
+            drawTinyNumber(zoomed, px - 10, outH - 13, v, [10, 14, 22], [200, 215, 160]);
+          }
         }
       }
     }
-  }
-  for (let v = yStep; v <= 950; v += yStep) {
-    if (v >= realNy0 && v <= realNy1) {
-      const py = Math.round(((v - realNy0) / ySpan) * outH);
-      if (py >= 24 && py <= outH - 24) {
-        const major = v % 100 === 0;
-        const alpha = major ? 0.30 : 0.14;
-        for (let x = 32; x < outW - 32; x += (major ? 8 : 14)) {
-          const p = (py * outW + x) * 3;
-          outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
-          outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
-          outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
-        }
-        if (major) {
-          drawBoldLabel(zoomed, 1, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
-          drawBoldLabel(zoomed, outW - 29, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
-        } else {
-          drawTinyNumber(zoomed, 3, py - 4, v, [10, 14, 22], [200, 215, 160]);
-          drawTinyNumber(zoomed, outW - 23, py - 4, v, [10, 14, 22], [200, 215, 160]);
+    for (let v = yStep; v <= 950; v += yStep) {
+      if (v >= realNy0 && v <= realNy1) {
+        const py = Math.round(((v - realNy0) / ySpan) * outH);
+        if (py >= 24 && py <= outH - 24) {
+          const major = v % 100 === 0;
+          const alpha = major ? 0.30 : 0.14;
+          for (let x = 32; x < outW - 32; x += (major ? 8 : 14)) {
+            const p = (py * outW + x) * 3;
+            outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
+            outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
+            outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
+          }
+          if (major) {
+            drawBoldLabel(zoomed, 1, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
+            drawBoldLabel(zoomed, outW - 29, py - 8, String(v), [10, 14, 22], [255, 240, 90], 2);
+          } else {
+            drawTinyNumber(zoomed, 3, py - 4, v, [10, 14, 22], [200, 215, 160]);
+            drawTinyNumber(zoomed, outW - 23, py - 4, v, [10, 14, 22], [200, 215, 160]);
+          }
         }
       }
     }
   }
   return {
     frame: zoomed,
+    nativeRuler,
     bboxNorm: [Math.round(realNx0), Math.round(realNy0), Math.round(realNx1), Math.round(realNy1)],
   };
 }
 
 /**
- * Filter bright lit occupied cells from a VERIFIED board grid strictly inside a 2x zoom crop
- * and paint ViT-legible 2x-bold single-letter corner badges [A..P] (12x16px, <2% of a 100px tile!)
- * so VLM reads every tag effortlessly without ever confusing tiny 3x5 digits.
+ * Filter bright lit OCCUPIED item cells from a VERIFIED board grid strictly inside a 2x zoom crop
+ * (rejecting empty checkerboard squares & dark dimmed rim tiles!) and paint ViT-legible
+ * 2x-bold single-letter corner badges [A..P] (12x16px, <2% of a 100px tile!).
  */
 export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 12) {
   if (!verifiedGrid?.verified || !zoomObj?.frame || !zoomObj?.bboxNorm) return [];
@@ -1030,33 +1060,51 @@ export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks
   const [zx0, zy0, zx1, zy1] = zoomObj.bboxNorm;
   const cwNorm = (verifiedGrid.x1 - verifiedGrid.x0) / verifiedGrid.cols;
   const chNorm = (verifiedGrid.y1 - verifiedGrid.y0) / verifiedGrid.rows;
-  // Require cell center to be cleanly lit (excluding dark-masked rim cells outside spotlight!)
+  // Measure inner 50% core texture & luminance to strictly exclude empty checkerboard/spotlight-edge tiles!
   const { width: fw, height: fh, rgb: frgb } = fullFrame;
-  const cellCenterLum = (nx, ny) => {
-    const cx = Math.round((nx / 1000) * fw);
-    const cy = Math.round((ny / 1000) * fh);
-    let s = 0, n = 0;
-    for (let dy = -6; dy <= 6; dy += 3) {
-      for (let dx = -6; dx <= 6; dx += 3) {
-        const x = Math.max(0, Math.min(fw - 1, cx + dx));
-        const y = Math.max(0, Math.min(fh - 1, cy + dy));
+  const coreStats = (nx, ny) => {
+    const cx = (nx / 1000) * fw;
+    const cy = (ny / 1000) * fh;
+    const rx = (cwNorm / 1000) * fw * 0.25;
+    const ry = (chNorm / 1000) * fh * 0.25;
+    let sumL = 0, sumL2 = 0, sumSat = 0, edgeSum = 0, n = 0;
+    const step = 2;
+    for (let y = Math.max(1, Math.round(cy - ry)); y <= Math.min(fh - 2, Math.round(cy + ry)); y += step) {
+      for (let x = Math.max(1, Math.round(cx - rx)); x <= Math.min(fw - 2, Math.round(cx + rx)); x += step) {
         const p = (y * fw + x) * 3;
-        s += 0.299 * frgb[p] + 0.587 * frgb[p + 1] + 0.114 * frgb[p + 2];
+        const R = frgb[p], G = frgb[p + 1], B = frgb[p + 2];
+        const l = 0.299 * R + 0.587 * G + 0.114 * B;
+        sumL += l; sumL2 += l * l;
+        const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+        sumSat += mx > 0 ? (mx - mn) / mx : 0;
+        const pr = p + 6;
+        const pd = p + fw * 6;
+        const lr = 0.299 * frgb[pr] + 0.587 * frgb[pr + 1] + 0.114 * frgb[pr + 2];
+        const ld = 0.299 * frgb[pd] + 0.587 * frgb[pd + 1] + 0.114 * frgb[pd + 2];
+        edgeSum += Math.abs(l - lr) + Math.abs(l - ld);
         n++;
       }
     }
-    return n ? s / n : 0;
+    if (!n) return { meanL: 0, stdL: 0, meanSat: 0, edge: 0 };
+    const meanL = sumL / n;
+    return {
+      meanL,
+      stdL: Math.sqrt(Math.max(0, sumL2 / n - meanL * meanL)),
+      meanSat: sumSat / n,
+      edge: edgeSum / n,
+    };
   };
-  const inside = all.filter(m =>
-    m.nx >= zx0 + cwNorm * 0.45 && m.nx <= zx1 - cwNorm * 0.45 &&
-    m.ny >= zy0 + chNorm * 0.45 && m.ny <= zy1 - chNorm * 0.45 &&
-    cellCenterLum(m.nx, m.ny) >= 115,
-  );
+  const inside = all.filter(m => {
+    if (m.nx < zx0 + cwNorm * 0.45 || m.nx > zx1 - cwNorm * 0.45) return false;
+    if (m.ny < zy0 + chNorm * 0.45 || m.ny > zy1 - chNorm * 0.45) return false;
+    const st = coreStats(m.nx, m.ny);
+    // Real item sprite has strong internal edge detail (>=14) & luminance contrast (stdL>=18); empty checkerboard has edge < 8!
+    return st.meanL >= 105 && st.stdL >= 18 && st.edge >= 14;
+  });
   if (!inside.length || inside.length > Math.min(maxMarks, TAG_LETTERS.length)) return [];
   const { width: zw, height: zh } = zoomObj.frame;
   const marks = inside.map((m, idx) => {
     const label = TAG_LETTERS[idx];
-    // Extreme top-left corner of the magnified ~100x100 cell (12x16px bold badge, zero sprite occlusion!)
     const lx = Math.max(30, Math.min(zw - 42, ((m.nx - cwNorm * 0.44 - zx0) / (zx1 - zx0)) * zw));
     const ly = Math.max(20, Math.min(zh - 36, ((m.ny - chNorm * 0.44 - zy0) / (zy1 - zy0)) * zh));
     drawBoldLabel(zoomObj.frame, lx, ly, label, [10, 20, 40], [80, 255, 255], 2);
