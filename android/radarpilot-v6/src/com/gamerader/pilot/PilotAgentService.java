@@ -229,8 +229,8 @@ public final class PilotAgentService extends Service {
                 String gname = intent.getStringExtra("game_name");
                 String genre = intent.getStringExtra("genre");
                 String hint = intent.getStringExtra("hint");
-                int maxSteps = Math.max(1, Math.min(40, intent.getIntExtra("max_steps", 12)));
-                int budgetSec = Math.max(20, Math.min(600, intent.getIntExtra("budget_sec", 80)));
+                int maxSteps = Math.max(1, Math.min(300, intent.getIntExtra("max_steps", 120)));
+                int budgetSec = Math.max(20, Math.min(1800, intent.getIntExtra("budget_sec", 540)));
 
                 synchronized (sessionLock) {
                     SessionState s = new SessionState();
@@ -738,8 +738,9 @@ public final class PilotAgentService extends Service {
         }
         if (lower.contains("fatmerge")) return new GameProfile("tasty", "Tasty Travels", "merge2", false);
         if (lower.contains("foodstars")) return new GameProfile("foodstars", "Foodstars", "merge2", false);
-        if (lower.contains("flambe")) return new GameProfile("flambe", "Flambé", "merge2", false);
+        if (lower.equals("com.cola.game") || lower.contains("flambe")) return new GameProfile("flambe", "Flambé", "merge2", false);
         if (lower.contains("merge.foodie") || lower.contains("yumtopia")) return new GameProfile("yumtopia", "Yumtopia", "merge2", false);
+        if (lower.contains("gossipharbor") || lower.contains("gossip")) return new GameProfile("gossip", "Gossip Harbor", "merge2", false);
         if (lower.contains("royalmatch")) return new GameProfile("royalmatch", "Royal Match", "match3", false);
         if (lower.contains("monopolygo")) return new GameProfile("monopolygo", "Monopoly GO!", "board_dice", false);
         if (lower.isEmpty() || "com.gamerader.pilot".equals(lower) || lower.contains("launcher") || lower.contains("upslide")) {
@@ -1378,11 +1379,9 @@ public final class PilotAgentService extends Service {
                 consecutiveFails++;
                 pushHistory(recentHistory, formatActionLog(dec.primary, "UNCHANGED"));
                 if ("drag".equals(dec.primary.action)) {
-                    feedback = "Last DRAG [" + dec.primary.fx + "," + dec.primary.fy + "]->[" + dec.primary.tx + "," + dec.primary.ty
-                            + "] produced ZERO board change! Either those two tiles are NOT identical, source is locked/cobwebbed, or it's a generator to TAP (not drag). Pick a DIFFERENT move!";
+                    feedback = "Last DRAG (marked with BLUE line on Image 1) produced ZERO board change! Either those two tiles are NOT identical, source is locked/cobwebbed, or it's a generator to TAP (not drag). Pick a DIFFERENT move!";
                 } else {
-                    feedback = "Last TAP [" + dec.primary.px + "," + dec.primary.py
-                            + "] produced ZERO playfield change (ignoring bottom info bar)! Do NOT repeat that tap; find the actual glowing generator, active button, or movable merge pair.";
+                    feedback = "Last TAP (marked with BLUE circle on Image 1) produced ZERO playfield change (ignoring bottom info bar)! Do NOT repeat that tap; check for a green ready order button, locked-tile merge, glowing generator, or active UI button.";
                 }
                 if (consecutiveFails >= 4) {
                     finishManagedSession("stuck_4x");
@@ -1538,10 +1537,7 @@ public final class PilotAgentService extends Service {
     }
 
     private static String formatActionLog(PilotVlmClient.ActionItem a, String status) {
-        if ("drag".equals(a.action)) {
-            return "drag[" + a.fx + "," + a.fy + "->" + a.tx + "," + a.ty + "]:" + status;
-        }
-        return a.action + "[" + a.px + "," + a.py + "]:" + status;
+        return a.action + "(" + (a.reason == null ? "" : a.reason.replaceAll("\\s+", " ").trim()) + "):" + status;
     }
 
     private static void sleepQuiet(long ms) {

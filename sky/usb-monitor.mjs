@@ -34,18 +34,18 @@ mkdirSync(SHOTS_ARCHIVE_DIR, { recursive: true });
 const GAME_CATALOG = [
   { id: 'tasty', name: 'Tasty Travels', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['fatmerge'] },
   { id: 'foodstars', name: 'Foodstars', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['foodstars'] },
-  { id: 'flambe', name: 'Flambé', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['flambe'] },
+  { id: 'flambe', name: 'Flambé', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['com.cola.game', 'flambe'] },
   { id: 'yumtopia', name: 'Yumtopia', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['merge.foodie', 'yumtopia'] },
+  { id: 'gossip', name: 'Gossip Harbor', genre: 'merge2', genreLabel: '二合', coreLabel: '合成', pkgMatch: ['gossipharbor'] },
   { id: 'royalmatch', name: 'Royal Match', genre: 'match3', genreLabel: '三消', coreLabel: '消除', pkgMatch: ['royalmatch'] },
-  { id: 'monopolygo', name: 'Monopoly GO!', genre: 'board_dice', genreLabel: '大富翁', coreLabel: '掷骰', pkgMatch: ['monopolygo'] },
 ];
 
 function loadHubState() {
   const fresh = {
     schema: 'radarpilot-usb-hub/v1',
     createdAt: new Date().toISOString(),
-    autoFeishuMin: 15,
-    autoRotate: false,
+    autoFeishuMin: 12,
+    autoRotate: true,
     rotateMin: 10,
     rotationIdx: 0,
     roundCount: 0,
@@ -526,7 +526,7 @@ async function launchAndStartGame(gameId) {
     `--es game '${meta.id}'`,
     `--es game_name '${meta.name}'`,
     `--es genre '${meta.genre}'`,
-    '--ei max_steps 40',
+    '--ei max_steps 200',
     `--ei budget_sec ${budgetSec}`,
   ].join(' ')], { timeout: 4500 });
   hub.lastRotateAt = Date.now();
