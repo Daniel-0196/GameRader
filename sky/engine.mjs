@@ -101,7 +101,7 @@ export async function runSkyTurn({
   const memory = new SkyMemory(memoryPath);
   const telemetry = new SkyTelemetry({ telemetryPath, shotsDir });
   const gate = new ChangeGate({ threshold: 1.5, settleThreshold: 0.85, heartbeatMs: 2500 });
-  const ring = new FrameRing(3);
+  const ring = new FrameRing(2);
   const stall = new StallGuard();
 
   const installedIds = (device?.apps || [])
@@ -147,6 +147,7 @@ export async function runSkyTurn({
 
     const excludedLocalPairs = new Set();
     let parseRetries = 0;
+    let pendingReverseDrag = null;
 
     for (let step = 1; firstFrame && step <= maxSteps; step++) {
       if (!active() || left() < 16_000) {
@@ -182,14 +183,24 @@ export async function runSkyTurn({
       const gMem = memory.game(game.id);
       const feedback = stall.recentFeedback(primary.dhash);
 
-      // 2. Hierarchical Planner: Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
+      // 2. Hierarchical Planner: Reverse-Drag Reflex -> Tier-0 Skill -> Tier-1 Local Merge CV -> Tier-2 On-Demand VLM
       let tier = null;
       let plan = null;
       let stepCostMicros = 0;
       let tokens = null;
 
+      // Autonomous Self-Correction Reflex (0 VLM calls, 0 RMB):
+      // If the previous drag had no effect, try reversing from<->to (unlocked onto locked/covered item).
+      if (pendingReverseDrag && !stall.isRepeatedFailure(primary.dhash, pendingReverseDrag)) {
+        tier = 'tier0';
+        plan = pendingReverseDrag;
+        pendingReverseDrag = null;
+      } else {
+        pendingReverseDrag = null;
+      }
+
       // Tier-0: Compiled Skill Cache (0 VLM calls, 0 RMB)
-      if (!feedback) {
+      if (!plan && !feedback) {
         const compiled = memory.lookupSkill(game.id, primary.dhash);
         if (compiled) {
           tier = 'tier0';
@@ -248,6 +259,7 @@ export async function runSkyTurn({
           gameName: game.name,
           frames: framesForVlm,
           motionHint: view.motion,
+          learnedGrid: gMem.grid,
           feedback,
           stepHistory: stepHistoryText,
           vault,
@@ -358,19 +370,25 @@ export async function runSkyTurn({
         break;
       }
 
-      // 5. Save real BEFORE screenshot & execute real ADB action
+      // 5. Save real BEFORE screenshot & execute real ADB action (using full device origWidth x origHeight!)
       const beforeShot = telemetry.saveShot(primary, { game: game.id, tag: `before-${plan.action}`, step });
       let receipt = null;
       let pxFrom = null, pxTo = null, pxPt = null;
+      let verFrom = null, verTo = null, verPt = null;
+      const devW = primary.origWidth || primary.width;
+      const devH = primary.origHeight || primary.height;
 
       if (plan.action === 'drag') {
-        pxFrom = normToPx(plan.from, primary.width, primary.height);
-        pxTo = normToPx(plan.to, primary.width, primary.height);
+        pxFrom = normToPx(plan.from, devW, devH);
+        pxTo = normToPx(plan.to, devW, devH);
+        verFrom = normToPx(plan.from, primary.width, primary.height);
+        verTo = normToPx(plan.to, primary.width, primary.height);
         // Self-correction: if an earlier drag failed on this screen, slightly slow the swipe for Unity/Cocos drag threshold
-        const dur = feedback ? Math.min(720, (plan.durationMs || 480) + 140) : (plan.durationMs || 480);
+        const dur = feedback ? Math.min(720, (plan.durationMs || 480) + 120) : (plan.durationMs || 480);
         receipt = await phone.drag(game, pxFrom[0], pxFrom[1], pxTo[0], pxTo[1], dur);
       } else if (plan.action === 'tap') {
-        pxPt = normToPx(plan.point, primary.width, primary.height);
+        pxPt = normToPx(plan.point, devW, devH);
+        verPt = normToPx(plan.point, primary.width, primary.height);
         receipt = await phone.tap(game, pxPt[0], pxPt[1]);
       } else if (plan.action === 'back') {
         receipt = await phone.back(game);
@@ -386,9 +404,9 @@ export async function runSkyTurn({
 
       let verify;
       if (plan.action === 'drag') {
-        verify = verifyDrag(primary, after1, after2, pxFrom, pxTo);
+        verify = verifyDrag(primary, after1, after2, verFrom, verTo);
       } else {
-        verify = verifyTap(primary, after1, after2, pxPt);
+        verify = verifyTap(primary, after1, after2, verPt);
       }
       clocks.verifyMs = Math.round(performance.now() - verT0);
       clocks.totalMs = Math.round(performance.now() - stepT0);
@@ -418,6 +436,23 @@ export async function runSkyTurn({
       });
       if (!verify.verified && plan._localPairKey) {
         excludedLocalPairs.add(plan._localPairKey);
+      }
+      // Queue a 0-VLM reversed-direction self-correction drag if drag failed with minimal global screen change!
+      if (!verify.verified && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
+        pendingReverseDrag = {
+          scene: plan.scene,
+          risk: 'safe',
+          action: 'drag',
+          from: plan.to,
+          to: plan.from,
+          point: null,
+          durationMs: 560,
+          confidence: plan.confidence,
+          reason: `reverse_drag_reflex:${plan.reason.slice(0, 48)}`,
+          grid: null,
+          event: null,
+          _isReverseReflex: true,
+        };
       }
       stall.record({
         dhash: primary.dhash,

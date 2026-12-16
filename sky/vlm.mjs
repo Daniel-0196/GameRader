@@ -26,7 +26,8 @@ Coordinates:
 - Normalized [x, y] integers in [0, 999] relative to the FULL image (0,0 = top-left; 999,999 = bottom-right).
 - For merge tutorials or merge boards:
   - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers across both frames).
-  - You CAN drag an unlocked/selected/bright item onto a matching covered/cobwebbed/dusty/semi-locked item (adjacent OR diagonal drags are both valid when matching!).
+  - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item is covered/draped in cloth, cobwebbed, dusty, greyed, or semi-locked, it CANNOT be picked up — it MUST be "to", NEVER "from"!
+  - Adjacent OR diagonal drags are both valid when matching!
   - When action="drag", you MUST provide BOTH "from":[x1,y1] and "to":[x2,y2] with distinct centers (>= 40 units apart).
   - When a tutorial/arrow points to a SINGLE button, generator, order serve button, gift box, dialogue bubble, or Play/Continue button (NOT two matching items), use action="tap" with "point":[x,y] (do NOT use action="drag").
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
@@ -200,6 +201,7 @@ export async function planWithVlm({
   gameName,
   frames, // 1 or 2 RGB frames
   motionHint = null,
+  learnedGrid = null,
   feedback = '',
   stepHistory = [],
   vault = DEFAULT_VAULT,
@@ -214,6 +216,13 @@ export async function planWithVlm({
     `Game: ${gameName}`,
     `Frames provided: ${pngs.length} (${pngs.length === 2 ? 'Frame 1 then Frame 2 ~0.5s later' : 'single settled frame'})`,
   ];
+  if (learnedGrid && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
+    const cw = (learnedGrid.x1 - learnedGrid.x0) / learnedGrid.cols;
+    const ch = (learnedGrid.y1 - learnedGrid.y0) / learnedGrid.rows;
+    const xs = Array.from({ length: learnedGrid.cols }, (_, c) => Math.round(learnedGrid.x0 + (c + 0.5) * cw));
+    const ys = Array.from({ length: learnedGrid.rows }, (_, r) => Math.round(learnedGrid.y0 + (r + 0.5) * ch));
+    userLines.push(`Learned board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}]. Snap tile drag centers accurately to the matching tile centers.`);
+  }
   if (motionHint?.localized && motionHint.bboxNorm) {
     userLines.push(`Local animation/motion detected in normalized region [x0=${motionHint.bboxNorm[0]}, y0=${motionHint.bboxNorm[1]}, x1=${motionHint.bboxNorm[2]}, y1=${motionHint.bboxNorm[3]}].`);
   }

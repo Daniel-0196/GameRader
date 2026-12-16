@@ -45,9 +45,11 @@ export function parseRawScreencap(buf) {
 }
 
 /**
- * Decode any standard 8-bit RGB/RGBA PNG into { width, height, rgb }.
+ * Decode any standard 8-bit RGB/RGBA PNG into { width, height, origWidth, origHeight, rgb }.
+ * When `halfRes: true` and dimensions are even and >= 640, downscales 2x immediately
+ * and wipes the full-resolution buffer to cut peak RAM by 4x on 1 GiB Linux servers.
  */
-export function decodePng(png) {
+export function decodePng(png, { halfRes = false } = {}) {
   if (!Buffer.isBuffer(png) || png.length < 33 || !png.subarray(0, 8).equals(PNG_SIG)) {
     throw new Error('PNG_BAD_SIG');
   }
@@ -97,6 +99,30 @@ export function decodePng(png) {
       raw[j] = (raw[j] + delta) & 255;
     }
   }
+  if (halfRes && (width & 1) === 0 && (height & 1) === 0 && width >= 640) {
+    const hw = width >> 1;
+    const hh = height >> 1;
+    const out = Buffer.allocUnsafe(hw * hh * 3);
+    try {
+      let dst = 0;
+      for (let y = 0; y < height; y += 2) {
+        const r0 = y * stride + 1;
+        const r1 = r0 + stride;
+        for (let x = 0; x < width; x += 2) {
+          const i00 = r0 + x * ch;
+          const i01 = i00 + ch;
+          const i10 = r1 + x * ch;
+          const i11 = i10 + ch;
+          out[dst++] = (raw[i00] + raw[i01] + raw[i10] + raw[i11] + 2) >> 2;
+          out[dst++] = (raw[i00 + 1] + raw[i01 + 1] + raw[i10 + 1] + raw[i11 + 1] + 2) >> 2;
+          out[dst++] = (raw[i00 + 2] + raw[i01 + 2] + raw[i10 + 2] + raw[i11 + 2] + 2) >> 2;
+        }
+      }
+      return { width: hw, height: hh, origWidth: width, origHeight: height, rgb: out };
+    } finally {
+      raw.fill(0);
+    }
+  }
   // Compact RGB directly in-place inside `raw` to avoid allocating a second 2.76 MiB buffer!
   let dst = 0;
   for (let y = 0; y < height; y++) {
@@ -114,7 +140,7 @@ export function decodePng(png) {
   }
   // Zero trailing unused bytes in-place and return a zero-copy view
   raw.fill(0, dst);
-  return { width, height, rgb: raw.subarray(0, dst) };
+  return { width, height, origWidth: width, origHeight: height, rgb: raw.subarray(0, dst) };
 }
 
 /**
@@ -443,7 +469,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
   const gy1 = (grid.y1 / 1000) * height;
   const cellW = (gx1 - gx0) / grid.cols;
   const cellH = (gy1 - gy0) / grid.rows;
-  if (cellW < 36 || cellH < 36 || cellW > 200 || cellH > 200) return null;
+  if (cellW < 22 || cellH < 22 || cellW > 200 || cellH > 200) return null;
 
   const S = 12; // 12x12 inner patch per cell
   const cells = [];

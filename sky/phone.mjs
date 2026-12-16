@@ -232,7 +232,8 @@ export function createSkyPhone({
     const t0 = performance.now();
     const buf = await adb(['exec-out', 'screencap', '-p'], { binary: true, timeout: 10000, maxBuffer: MAX_RAW_BUFFER });
     try {
-      const frame = decodePng(buf);
+      // Decode directly into 360x640 RGB (0.69 MiB vs 2.76 MiB) while preserving origWidth/origHeight (720x1280)
+      const frame = decodePng(buf, { halfRes: true });
       return { ...frame, captureMs: Math.round(performance.now() - t0), mode: 'png' };
     } finally {
       buf.fill(0);

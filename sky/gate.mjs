@@ -60,6 +60,8 @@ export class FrameRing {
       at: now,
       width: rawFrame.width,
       height: rawFrame.height,
+      origWidth: rawFrame.origWidth || rawFrame.width,
+      origHeight: rawFrame.origHeight || rawFrame.height,
       rgb: rawFrame.rgb,
       thumb: gateResult.thumb,
       dhash: dHash64(rawFrame),

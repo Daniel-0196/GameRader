@@ -111,13 +111,21 @@ test('pixels: raw screencap (12B & 16B), PNG roundtrip, ChangeGate, dHash, motio
     assert.equal(madDiff(thumbnailGray(f1), thumbnailGray(parsed)), 0);
   }
 
-  // Downscale + PNG roundtrip
+  // Downscale + PNG roundtrip + halfRes decode
   const small = downscaleRgb(f1, 360, 640);
   const png = encodePngRgb(small, 3);
   const dec = decodePng(png);
   assert.equal(dec.width, 360);
   assert.equal(dec.height, 640);
   assert.equal(madDiff(thumbnailGray(small), thumbnailGray(dec)), 0);
+
+  const fullPng = encodePngRgb(f1, 1);
+  const half = decodePng(fullPng, { halfRes: true });
+  assert.equal(half.width, 360);
+  assert.equal(half.height, 640);
+  assert.equal(half.origWidth, 720);
+  assert.equal(half.origHeight, 1280);
+  assert.ok(madDiff(thumbnailGray(small), thumbnailGray(half)) <= 1);
 
   // Motion blocks detect localized tutorial hand
   const motion = motionBlocks(f1, f2);
