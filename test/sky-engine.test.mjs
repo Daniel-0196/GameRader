@@ -268,6 +268,16 @@ test('vlm safety gate hard-blocks payments, ads, accounts, and settles budget cl
   assert.equal(evaluateSafety(disguised).allowed, false);
   assert.equal(evaluateSafety(disguised).code, 'forbidden_intent');
 
+  // Match-3 gem swaps & negated safe explanations must NOT false-trigger forbidden_intent
+  const m3GemSwap = parseVlmDecision(JSON.stringify({
+    scene: 'board', risk: 'safe', action: 'drag', from: [400, 500], to: [500, 500], confidence: 0.95, reason: 'Swap two red gems for 4-in-a-row',
+  }));
+  assert.equal(evaluateSafety(m3GemSwap).allowed, true);
+  const negatedSafe = parseVlmDecision(JSON.stringify({
+    scene: 'terms', risk: 'safe', action: 'tap', point: [500, 820], confidence: 0.95, reason: 'Tap Agree; no payment or account risk',
+  }));
+  assert.equal(evaluateSafety(negatedSafe).allowed, true);
+
   const safeMerge = parseVlmDecision(JSON.stringify({
     scene: 'tutorial', risk: 'safe', action: 'drag', from: [376, 580], to: [501, 580], duration_ms: 480, confidence: 0.94,
     reason: 'Merge highlighted items', grid: [64, 264, 939, 686, 7, 6],
