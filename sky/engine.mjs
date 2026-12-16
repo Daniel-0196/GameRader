@@ -225,6 +225,9 @@ export async function runSkyTurn({
     const excludedLocalPairs = new Set();
     let tier1FailedHash = null;
     let parseRetries = 0;
+    let repeatRetries = 0;
+    let transientErrors = 0;
+    let vlmConsecutiveFails = 0;
     let pendingReverseDrag = null;
     const followupQueue = [];
     let lastStepVerified = false;
@@ -237,6 +240,7 @@ export async function runSkyTurn({
       const stepT0 = performance.now();
       const clocks = { captureMs: 0, gateMs: 0, vlmMs: 0, actMs: 0, verifyMs: 0, totalMs: 0 };
       const gMem = memory.game(game.id);
+      try {
 
       let view = null;
       let primary = null;
@@ -536,6 +540,19 @@ export async function runSkyTurn({
       // 3. Code-Enforced Safety Gate
       const safety = evaluateSafety(plan, gMem);
       if (!safety.allowed) {
+        // Low-confidence parse/decision retries once with exploratory self-correction instead of aborting turn
+        if (safety.code === 'low_confidence' && parseRetries < 2 && vlmCalls < maxVlmCalls && left() > 16_000) {
+          parseRetries++;
+          stall.record({
+            dhash: primary.dhash,
+            action: { action: 'hold' },
+            verified: false,
+            stage: 'low_confidence_retry',
+            feedback: 'Previous decision had low confidence; inspect Image 1 carefully and choose ONE clear safe button, merge pair, swap, or wait.',
+          });
+          lastStepVerified = false;
+          continue;
+        }
         memory.recordBlocker(game.id, safety.code, plan.reason);
         clocks.totalMs = Math.round(performance.now() - stepT0);
         const rec = {
@@ -576,7 +593,7 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
-        if (waitCount >= 3 || left() < 20_000) {
+        if (waitCount >= 5 || left() < 18_000) {
           try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
@@ -584,7 +601,7 @@ export async function runSkyTurn({
         // Zero-VLM ChangeGate wait loop: poll every 3s up to 24s until splash/loading screen actually transitions!
         const waitStart = performance.now();
         let transitioned = false;
-        while (active() && performance.now() - waitStart < 24_000 && left() > 18_000) {
+        while (active() && performance.now() - waitStart < 24_000 && left() > 16_000) {
           await sleep(3000);
           try {
             const poll = await phone.capture(game);
@@ -602,6 +619,7 @@ export async function runSkyTurn({
           stopReason = 'waiting_scene';
           break;
         }
+        lastStepVerified = false;
         continue;
       }
 
@@ -639,8 +657,22 @@ export async function runSkyTurn({
         break;
       }
 
-      // 4. Anti-Repeat Check
+      // 4. Anti-Repeat Self-Correction (redirect VLM to a DIFFERENT target instead of immediately quitting!)
       if (stall.isRepeatedFailure(primary.dhash, plan)) {
+        followupQueue.length = 0;
+        if (repeatRetries < 2 && vlmCalls < maxVlmCalls && left() > 16_000) {
+          repeatRetries++;
+          const tried = plan.action === 'drag' ? `[${plan.from}]->[${plan.to}]` : `[${plan.point}]`;
+          stall.record({
+            dhash: primary.dhash,
+            action: { action: 'hold' },
+            verified: false,
+            stage: 'repeat_redirect',
+            feedback: `YOU ALREADY TRIED ${plan.action} ${tried} AND IT FAILED! Pick a COMPLETELY DIFFERENT target on screen (e.g. a glowing button like Day 1/Play/Tasks/Hammer/GO/Serve/X, a generator/spawner, a different item pair, or action="back").`,
+          });
+          lastStepVerified = false;
+          continue;
+        }
         stopReason = 'repeat_stall';
         break;
       }
@@ -756,9 +788,18 @@ export async function runSkyTurn({
           _isReverseReflex: true,
         };
       }
+      if (verify.verified) {
+        vlmConsecutiveFails = 0;
+        repeatRetries = 0;
+      } else if (tier === 'vlm') {
+        vlmConsecutiveFails++;
+      }
+
       const feedbackNote = !verify.verified && plan._isReverseReflex
-        ? `BOTH directions between [${plan.from}] and [${plan.to}] failed — those two tiles are NOT a valid merge pair! Find a DIFFERENT pair of identical items (including grey/covered items 1-3 tiles away or diagonal) or a tap target.`
-        : verify.feedback;
+        ? `BOTH directions between [${plan.from}] and [${plan.to}] failed — those two tiles are NOT a valid merge pair! Pick a DIFFERENT pair OR tap a generator/spawner/order/meta button (Day 1, Tasks, Hammer, Play, Serve, X).`
+        : (!verify.verified && vlmConsecutiveFails >= 2)
+          ? `${verify.feedback} Try a COMPLETELY DIFFERENT interaction type (if drag failed, tap a generator/button/X; if tap failed, tap a different visible button or arrow target!).`
+          : verify.feedback;
       stall.record({
         dhash: primary.dhash,
         action: plan,
@@ -794,9 +835,28 @@ export async function runSkyTurn({
         `s${step}:${plan.action}(${plan.scene})=>${verify.verified ? 'OK:' + verify.stage : 'FAIL:' + verify.stage}`,
       );
 
-      if (stall.consecutiveFailures() >= 3) {
+      // Only genuine consecutive VLM failures (>= 5) abort a turn; cheap 0-RMB Tier-1 / reverse probes never kill a session!
+      if (vlmConsecutiveFails >= 5) {
         stopReason = 'consecutive_failures';
         break;
+      }
+      } catch (stepErr) {
+        // Hard security / takeover / deadline errors still stop immediately; transient ADB hiccups recover cleanly!
+        const code = stepErr?.code || '';
+        const fatal = ['HUMAN_TAKEOVER', 'ROUTE_MISMATCH', 'IDENTITY_MISMATCH', 'PHONE_LOCKED_OR_ASLEEP', 'SESSION_INACTIVE', 'DEADLINE', 'DEVICE_POLICY'].includes(code);
+        if (fatal || transientErrors >= 2 || left() < 18_000) {
+          throw stepErr;
+        }
+        transientErrors++;
+        followupQueue.length = 0;
+        lastStepVerified = false;
+        await sleep(1200);
+        try {
+          const st = await phone.getState();
+          if (st.pkg !== game.pkg && !st.sensitive) await phone.launch(game);
+          const fresh = await phone.capture(game);
+          ring.push(fresh, gate.check(fresh));
+        } catch { /* next step will re-check */ }
       }
     }
   } catch (err) {

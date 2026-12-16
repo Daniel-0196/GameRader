@@ -363,7 +363,7 @@ export function createSkyPhone({
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
       const t0 = performance.now();
-      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { timeout: 5000 });
+      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { timeout: 8000 });
       const actMs = Math.round(performance.now() - t0);
       const sentAt = new Date().toISOString();
       const after = await refreshOwnActivityTs();
@@ -395,7 +395,7 @@ export function createSkyPhone({
       const t0 = performance.now();
       const out = await adb(
         ['shell', 'input', 'swipe', String(ix1), String(iy1), String(ix2), String(iy2), String(dur)],
-        { timeout: 6000 },
+        { timeout: 9000 },
       );
       const actMs = Math.round(performance.now() - t0);
       const sentAt = new Date().toISOString();

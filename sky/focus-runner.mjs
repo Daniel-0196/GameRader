@@ -52,6 +52,7 @@ async function main() {
   };
 
   let zeroConfirmedStreak = 0;
+  let sshErrStreak = 0;
 
   for (let i = 1; i <= opts.maxBursts; i++) {
     if (i > 1 && Date.now() >= deadlineMs - 25_000) {
@@ -61,10 +62,16 @@ async function main() {
     let out;
     try {
       out = runOneBurst(opts.sshConfig);
+      sshErrStreak = 0;
     } catch (err) {
       session.lastStopReason = 'ssh_error:' + String(err?.message || '').slice(0, 48);
-      session.stopWhy = 'error';
-      break;
+      sshErrStreak++;
+      if (sshErrStreak >= 2) {
+        session.stopWhy = 'error';
+        break;
+      }
+      await new Promise(r => setTimeout(r, 3000));
+      continue;
     }
 
     if (out?.stage === 'busy') {
@@ -102,19 +109,18 @@ async function main() {
       zeroConfirmedStreak = 0;
     }
 
-    // Stop early on hard blockers, budget halts, or 2 consecutive zero-progress bursts (e.g. cold-boot wait stuck)
+    // Stop early on hard blockers, budget halts, or 3 consecutive zero-progress bursts (so cold-boot loading never cuts short)
     if (
       sky.stopReason?.startsWith('vlm_unavailable') ||
       sky.stopReason?.startsWith('safety_') ||
-      sky.stopReason?.startsWith('error:') ||
       sky.stopReason === 'app_blank_or_not_ready' ||
       sky.stopReason === 'model_hold'
     ) {
       session.stopWhy = sky.stopReason;
       break;
     }
-    if (zeroConfirmedStreak >= 2) {
-      session.stopWhy = 'zero_progress_2x';
+    if (zeroConfirmedStreak >= 3) {
+      session.stopWhy = 'zero_progress_3x';
       break;
     }
   }
