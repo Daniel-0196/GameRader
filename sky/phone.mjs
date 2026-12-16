@@ -1,13 +1,13 @@
 // Fast, hardened Private-ADB Cloud Phone driver for SkyEngine.
 // Keeps WireGuard route pinning, Android ID SHA-256 verification, sensitive-window
 // blocking, and human-takeover detection WITHOUT the legacy 68.5s blind sleep.
-import { execFile as exec } from 'node:child_process';
+import { execFile as exec, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
-import { selectedGames } from '../phone-catalog.mjs';
+import { SKY_GAMES } from './catalog.mjs';
 import { decodePng, parseRawScreencap } from './pixels.mjs';
 
 const execute = promisify(exec);
@@ -81,7 +81,7 @@ export function createSkyPhone({
   captureMode = 'png', // 'png' (fastest & lowest RAM over WireGuard) | 'raw' | 'auto'
   sessionFile = 'observer/sky-session.json',
 } = {}) {
-  const packages = new Map(selectedGames.map(g => [g.id, g.pkg]));
+  const packages = new Map(SKY_GAMES.map(g => [g.id, g.pkg]));
   const digest = env.RADAR_DEVICE_SHA256;
 
   let sessionVerified = false;
@@ -419,6 +419,76 @@ export function createSkyPhone({
         actMs,
         focusBefore: before.pkg,
         focusAfter: after.pkg,
+      };
+    },
+
+    async probeInstalled(games = SKY_GAMES) {
+      ensure(sessionVerified, 'NO_SESSION');
+      // Single batched shell check (~80ms) for all pinned catalog packages
+      const lines = games.map(g =>
+        `if pm path ${g.pkg} >/dev/null 2>&1; then v=$(dumpsys package ${g.pkg} | grep -m1 'versionName=' | sed 's/.*versionName=//'); echo "${g.id}=1:$v"; else echo "${g.id}=0:"; fi`,
+      );
+      const out = await adb(['shell', lines.join('\n')], { timeout: 8000, maxBuffer: 16384 });
+      const found = [];
+      const map = new Map();
+      for (const raw of out.split(/\r?\n/)) {
+        const m = /^([a-z0-9_]+)=([01]):(.*)$/.exec(raw.trim());
+        if (m) map.set(m[1], { installed: m[2] === '1', version: m[3].trim() || null });
+      }
+      for (const g of games) {
+        const hit = map.get(g.id) || { installed: false, version: null };
+        found.push({ id: g.id, name: g.name, pkg: g.pkg, genre: g.genre, installed: hit.installed, version: hit.version });
+      }
+      return found;
+    },
+
+    /**
+     * Record a real hardware-encoded H.264 gameplay clip directly from the cloud phone
+     * (0% CPU on the HK Linux server!). Runs concurrently while gameplay executes; never throws.
+     */
+    startClip(game, { seconds = 14, bitRate = 280000, size = '368x640', maxBytes = 900 * 1024 } = {}) {
+      if (!sessionVerified) return { finish: async () => null };
+      let pkg;
+      try { pkg = targetPkg(game); checkAllowed(); } catch { return { finish: async () => null }; }
+      const sec = Math.max(4, Math.min(20, Math.round(seconds)));
+      const bps = Math.max(150000, Math.min(800000, Math.round(bitRate)));
+      const child = spawn('/usr/bin/adb', [
+        '-s', SERIAL, 'exec-out', 'screenrecord',
+        '--output-format=h264', '--size', size, '--time-limit', String(sec), '--bit-rate', String(bps), '-',
+      ], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        cwd: '/',
+        env: { LANG: 'C', PATH: '/usr/bin:/bin', HOME: '/nonexistent' },
+      });
+      const chunks = [];
+      let total = 0;
+      let truncated = false;
+      child.stdout.on('data', buf => {
+        if (total + buf.length <= maxBytes) {
+          chunks.push(buf);
+          total += buf.length;
+        } else {
+          truncated = true;
+          try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        }
+      });
+      const done = new Promise(resolve => {
+        const guard = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, (sec + 5) * 1000);
+        child.once('close', () => {
+          clearTimeout(guard);
+          if (total < 4096) return resolve(null);
+          const h264 = Buffer.concat(chunks, total);
+          // Validate H.264 Annex-B start code (00 00 00 01 or 00 00 01)
+          const validNal = h264.length >= 4 && (h264.readUInt32BE(0) === 1 || h264.readUIntBE(0, 3) === 1);
+          if (!validNal) { h264.fill(0); return resolve(null); }
+          const [w, h] = size.split('x').map(Number);
+          resolve({ h264, game: game.id, pkg, bytes: h264.length, seconds: sec, width: w, height: h, truncated });
+        });
+        child.once('error', () => { clearTimeout(guard); resolve(null); });
+      });
+      return {
+        stop() { try { child.kill('SIGINT'); } catch { /* ignore */ } },
+        finish: () => done,
       };
     },
 

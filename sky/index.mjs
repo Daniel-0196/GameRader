@@ -40,6 +40,7 @@ export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryP
   return {
     engine: 'sky-engine/v1',
     budget: readLiveBudget(vault),
+    installed: mem.getInstalled(),
     games: mem.summary(),
     telemetry: tel.summary(),
   };
@@ -48,7 +49,13 @@ export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryP
 export function skyShots({ telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {
   if (!lstatSync(telemetryPath, { throwIfNoEntry: false })?.isFile()) return undefined;
   const tel = new SkyTelemetry({ telemetryPath, shotsDir });
-  return tel.exportLatestShots() || undefined;
+  return tel.exportLatestShots({ maxTotalBytes: 420 * 1024 }) || undefined;
+}
+
+export function skyClip({ telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {
+  if (!lstatSync(telemetryPath, { throwIfNoEntry: false })?.isFile()) return undefined;
+  const tel = new SkyTelemetry({ telemetryPath, shotsDir });
+  return tel.exportLatestClip({ maxBytes: 580 * 1024 }) || undefined;
 }
 
 /**

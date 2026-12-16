@@ -6,7 +6,7 @@
 //   Layer 3: Tier-2 On-Demand HK Qwen3-VL-Plus (1-2 compact frames, native [0..999] grounding)
 //   Layer 4: Real ADB Execution + Dual-Frame Visual Verification + Self-Correction + Play-CLI Bridge
 import { setTimeout as wait } from 'node:timers/promises';
-import { selectedGames } from '../phone-catalog.mjs';
+import { SKY_GAMES, SKY_PRIMARY_IDS, skyGameById } from './catalog.mjs';
 import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
@@ -15,27 +15,21 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-const PLAYABLE_IDS = ['tasty', 'foodstars', 'gossip'];
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
+const PROBE_CACHE_MS = 20 * 60_000;
 
 /**
- * Pick the next game to advance:
- * 1. Prioritize Tasty Travels until its first verified merge milestone is achieved.
+ * Pick the next game to advance across the 6-game primary roster:
+ * 1. Prioritize installed primary games (Tasty Travels, Foodstars, Flambé, Yumtopia, Royal Match, Monopoly GO!).
  * 2. Apply adaptive cooldown: 6h for persistently blank/broken APKs (app_blank >= 2), 45m for normal blockers (>= 3).
- * 3. Fairly rotate across active playable games by oldest lastRunAt.
+ * 3. Fairly rotate across eligible installed games by oldest lastRunAt (1 game per 30-min cadence!).
  */
 export function selectNextGame(installedIds, memory, now = Date.now()) {
-  const candidates = PLAYABLE_IDS.filter(id => installedIds.includes(id));
+  const primaryInstalled = SKY_PRIMARY_IDS.filter(id => installedIds.includes(id));
+  const fallbackInstalled = SKY_GAMES.map(g => g.id).filter(id => !SKY_PRIMARY_IDS.includes(id) && installedIds.includes(id));
+  const candidates = primaryInstalled.length ? primaryInstalled : fallbackInstalled;
   if (!candidates.length) return null;
-
-  // Milestone #1 + tutorial completion priority: advance Tasty Travels first until active_play!
-  if (candidates.includes('tasty')) {
-    const tasty = memory.game('tasty');
-    if (tasty.mergesConfirmed < 4 && tasty.stage !== 'active_play' && tasty.consecutiveBlocks < 4) {
-      return selectedGames.find(g => g.id === 'tasty');
-    }
-  }
 
   const eligible = candidates.filter(id => {
     const g = memory.game(id);
@@ -56,7 +50,7 @@ export function selectNextGame(installedIds, memory, now = Date.now()) {
     const tb = Date.parse(memory.game(b).lastRunAt || 0) || 0;
     return ta - tb;
   });
-  return selectedGames.find(g => g.id === pool[0]) || null;
+  return skyGameById(pool[0]);
 }
 
 /**
@@ -100,6 +94,8 @@ export async function runSkyTurn({
   maxSteps = 5,
   maxVlmCalls = 4,
   targetGameId = null,
+  minTurnIntervalMs = 0,
+  recordClip = true,
 } = {}) {
   const turnStart = performance.now();
   const cpuStart = process.cpuUsage();
@@ -111,19 +107,27 @@ export async function runSkyTurn({
   const ring = new FrameRing(3);
   const stall = new StallGuard();
 
-  const installedIds = (device?.apps || [])
-    .filter(a => a.playInstalled === true && a.version)
-    .map(a => a.game);
-
-  const game = targetGameId
-    ? selectedGames.find(g => g.id === targetGameId && installedIds.includes(g.id))
-    : selectNextGame(installedIds, memory);
-
-  if (!game) {
-    return { stage: 'no-game', executed: 0, confirmed: 0, vlmCalls: 0 };
+  // Enforce 30-minute turn cadence on scheduled timer ticks with zero ADB/VLM overhead
+  if (minTurnIntervalMs > 0) {
+    const lastTs = memory.lastGlobalRunAt();
+    const age = Date.now() - lastTs;
+    if (lastTs > 0 && age >= 0 && age < minTurnIntervalMs) {
+      return {
+        stage: 'cadence_wait',
+        skipped: true,
+        nextEligibleInSec: Math.ceil((minTurnIntervalMs - age) / 1000),
+        executed: 0,
+        confirmed: 0,
+        vlmCalls: 0,
+      };
+    }
   }
 
   const phone = injectedPhone || createSkyPhone({ env, active, remaining: left, sleep });
+  let installedIds = (device?.apps || [])
+    .filter(a => a.playInstalled === true && a.version)
+    .map(a => a.game);
+
   const stepResults = [];
   const stepHistoryText = [];
   let vlmCalls = 0;
@@ -131,11 +135,39 @@ export async function runSkyTurn({
   let stopReason = 'completed';
   let captureBenchmark = null;
   let waitCount = 0;
+  let game = null;
+  let clipHandle = null;
+  let savedClip = null;
 
   try {
     if (!injectedPhone) {
       await phone.beginSession();
+      // Probe all 6 target games (cached 20m) so newly installed games join rotation automatically
+      const cachedProbe = memory.getInstalled();
+      const probeAge = cachedProbe.at ? Date.now() - Date.parse(cachedProbe.at) : Infinity;
+      let probedApps = cachedProbe.apps;
+      if (typeof phone.probeInstalled === 'function' && (!probedApps.length || probeAge < 0 || probeAge >= PROBE_CACHE_MS)) {
+        try {
+          probedApps = await phone.probeInstalled(SKY_GAMES);
+          memory.setInstalled(probedApps);
+        } catch { /* fallback to device.apps */ }
+      }
+      if (probedApps.length) {
+        const merged = new Set(installedIds);
+        for (const a of probedApps) if (a.installed) merged.add(a.id);
+        installedIds = [...merged];
+      }
     }
+
+    game = targetGameId
+      ? (installedIds.includes(targetGameId) ? skyGameById(targetGameId) : null)
+      : selectNextGame(installedIds, memory);
+
+    if (!game) {
+      memory.save();
+      return { stage: 'no-game', executed: 0, confirmed: 0, vlmCalls: 0 };
+    }
+
     const launchRes = await phone.launch(game);
     let firstFrame = await waitForAppReady(phone, game, {
       active,
@@ -171,6 +203,10 @@ export async function runSkyTurn({
       if (firstFrame.benchmark) captureBenchmark = firstFrame.benchmark;
       const g0 = gate.check(firstFrame);
       ring.push(firstFrame, g0);
+      // Record real hardware-encoded H.264 gameplay clip concurrently (0% HK server CPU!)
+      if (recordClip && typeof phone.startClip === 'function' && left() > 25_000) {
+        clipHandle = phone.startClip(game, { seconds: 14, bitRate: 260000, size: '368x640', maxBytes: 560 * 1024 });
+      }
     }
 
     const excludedLocalPairs = new Set();
@@ -602,6 +638,19 @@ export async function runSkyTurn({
     stopReason = 'error:' + (err?.code || err?.message || 'unknown').slice(0, 48);
   } finally {
     ring.clear();
+    if (clipHandle) {
+      try {
+        clipHandle.stop?.();
+        const clip = await clipHandle.finish();
+        if (clip?.h264) {
+          try { savedClip = telemetry.saveClip(clip); } finally { clip.h264.fill(0); }
+        }
+      } catch { /* best effort clip capture */ }
+    }
+  }
+
+  if (!game) {
+    return { stage: 'error', stopReason, executed: 0, confirmed: 0, vlmCalls: 0 };
   }
 
   const endMetrics = sampleSystemMetrics();
@@ -630,6 +679,7 @@ export async function runSkyTurn({
     actionsConfirmed: confirmed,
     vlmCalls,
     costMicros: totalCostMicros,
+    clip: savedClip,
   };
 
   telemetry.recordRunSummary(runSummary);

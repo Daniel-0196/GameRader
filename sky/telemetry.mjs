@@ -104,6 +104,7 @@ export class SkyTelemetry {
       latestRun: null,
       latestMilestoneShotPair: null,
       latestStepShotPair: null,
+      latestClip: null,
       today: emptyToday(),
       recentSteps: [],
     };
@@ -149,6 +150,46 @@ export class SkyTelemetry {
       try { unlinkSync(join(this.shotsDir, old)); } catch { /* ignore */ }
     }
     return { file: name, bytes: png.length, width: 360, height: 640, at, game, tag: safeTag };
+  }
+
+  saveClip(clip, { at = new Date().toISOString() } = {}) {
+    if (!clip?.h264?.length) return null;
+    if (!lstatSync(this.shotsDir, { throwIfNoEntry: false })) {
+      mkdirSync(this.shotsDir, { recursive: true, mode: 0o700 });
+    }
+    const file = 'latest-clip.h264';
+    const full = join(this.shotsDir, file);
+    const tmp = `${full}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, clip.h264, { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(tmp, full);
+    const meta = {
+      file,
+      game: clip.game,
+      bytes: clip.h264.length,
+      seconds: clip.seconds,
+      width: clip.width,
+      height: clip.height,
+      truncated: Boolean(clip.truncated),
+      at,
+    };
+    this.data.latestClip = meta;
+    return meta;
+  }
+
+  exportLatestClip({ maxBytes = 680 * 1024 } = {}) {
+    const meta = this.data.latestClip;
+    if (!meta?.file) return null;
+    try {
+      const full = join(this.shotsDir, meta.file);
+      const st = lstatSync(full, { throwIfNoEntry: false });
+      if (!st?.isFile() || st.size <= 0 || st.size > maxBytes) {
+        return { ...meta, inline: false };
+      }
+      const buf = readFileSync(full);
+      return { ...meta, inline: true, h264Base64: buf.toString('base64') };
+    } catch {
+      return null;
+    }
   }
 
   _today(at = Date.now()) {
@@ -332,6 +373,7 @@ export class SkyTelemetry {
       },
       today: this._today(),
       latestRun: this.data.latestRun,
+      latestClip: this.data.latestClip || null,
       latestMilestoneShotPair: this.data.latestMilestoneShotPair,
       recentSteps: this.data.recentSteps.slice(-12),
       playEvidence: this.toPlayEvidence(),

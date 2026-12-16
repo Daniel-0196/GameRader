@@ -590,3 +590,43 @@ test('sky/notify formats rich Feishu progress & budget card and posts safely to 
   assert.equal(ok.ok, true);
   assert.equal(posted.body.msg_type, 'interactive');
 });
+
+test('6-game rotation, 30-min cadence gating, and H.264 clip export', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sky-v212-'));
+  try {
+    const mem = new SkyMemory(join(dir, 'mem.json'));
+    // Fairly rotates across all 6 target games by oldest lastRunAt
+    const all6 = ['tasty', 'foodstars', 'flambe', 'yumtopia', 'royalmatch', 'monopolygo'];
+    mem.touchRun('tasty', '2026-12-16T05:00:00Z');
+    mem.touchRun('foodstars', '2026-12-16T05:30:00Z');
+    const next = selectNextGame(all6, mem);
+    assert.equal(next.id, 'flambe');
+    mem.save();
+
+    // 30-minute cadence gate skips intermediate 15-min timer wakeup cleanly with 0 ADB/VLM calls
+    const recentMem = new SkyMemory(join(dir, 'mem2.json'));
+    recentMem.touchRun('tasty', new Date(Date.now() - 10 * 60_000).toISOString());
+    recentMem.save();
+    const gated = await runSkyTurn({
+      device: { apps: [{ game: 'tasty', playInstalled: true, version: '70.0.0' }] },
+      memoryPath: join(dir, 'mem2.json'),
+      telemetryPath: join(dir, 'tel2.json'),
+      shotsDir: join(dir, 'shots2'),
+      minTurnIntervalMs: 27 * 60_000,
+    });
+    assert.equal(gated.stage, 'cadence_wait');
+    assert.equal(gated.skipped, true);
+    assert.equal(gated.vlmCalls, 0);
+
+    // Clip save & inline export
+    const tel = new SkyTelemetry({ telemetryPath: join(dir, 'tel3.json'), shotsDir: join(dir, 'shots3') });
+    const fakeH264 = Buffer.concat([Buffer.from([0, 0, 0, 1, 0x67, 0x42]), Buffer.alloc(6000, 0x11)]);
+    const saved = tel.saveClip({ h264: fakeH264, game: 'tasty', seconds: 10, width: 368, height: 640 });
+    assert.equal(saved.game, 'tasty');
+    const exp = tel.exportLatestClip();
+    assert.equal(exp.inline, true);
+    assert.equal(Buffer.from(exp.h264Base64, 'base64').length, fakeH264.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -43,6 +43,8 @@ export class SkyMemory {
       if (!st || !st.isFile() || st.size > 512 * 1024) return { schema: 'sky-memory/v1', games: {} };
       const parsed = JSON.parse(readFileSync(this.filePath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
       if (parsed?.schema === 'sky-memory/v1' && parsed.games && typeof parsed.games === 'object') {
+        if (!Array.isArray(parsed.installed)) parsed.installed = [];
+        if (typeof parsed.installedAt !== 'string') parsed.installedAt = null;
         // Auto-heal any previously stored narrowed or unverified parroted board grid
         for (const g of Object.values(parsed.games)) {
           if (g?.grid && ((g.grid.x1 - g.grid.x0) < 780 || (!g.grid.verified && (g.mergesConfirmed || 0) === 0))) {
@@ -52,7 +54,7 @@ export class SkyMemory {
         return parsed;
       }
     } catch { /* fallback to clean memory */ }
-    return { schema: 'sky-memory/v1', games: {} };
+    return { schema: 'sky-memory/v1', installed: [], installedAt: null, games: {} };
   }
 
   save() {
@@ -199,6 +201,25 @@ export class SkyMemory {
       if (g.events.length > MAX_EVENTS_PER_GAME) g.events.shift();
       this.addMilestone(gameId, 'event_detected', `${evt.name}${evt.countdown ? ' (' + evt.countdown + ')' : ''}`, now);
     }
+  }
+
+  setInstalled(list, now = new Date().toISOString()) {
+    if (!Array.isArray(list)) return;
+    this.data.installed = list;
+    this.data.installedAt = now;
+  }
+
+  getInstalled() {
+    return { at: this.data.installedAt || null, apps: Array.isArray(this.data.installed) ? this.data.installed : [] };
+  }
+
+  lastGlobalRunAt() {
+    let best = 0;
+    for (const g of Object.values(this.data.games || {})) {
+      const ts = Date.parse(g?.lastRunAt || 0) || 0;
+      if (ts > best) best = ts;
+    }
+    return best;
   }
 
   touchRun(gameId, now = new Date().toISOString()) {

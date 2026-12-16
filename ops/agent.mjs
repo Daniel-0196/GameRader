@@ -32,7 +32,7 @@ import {inspector, observe, settings} from './guide-status.mjs';
 import {plan} from './observer-policy.mjs';
 import {readReceipt} from './tutorial-receipt.mjs';
 import {benchmark} from './agent-replay.mjs';
-import {appendSkyHistory, runSkyTurn, skyShots, skySummary} from '../sky/index.mjs';
+import {appendSkyHistory, runSkyTurn, skyClip, skyShots, skySummary} from '../sky/index.mjs';
 
 const python = fileURLToPath(new URL('../../venv/bin/python',import.meta.url));
 const digest = '7224463e610f7333957395724cf282c0b5641aaee16a64930cf0a5737b8ed053';
@@ -436,6 +436,7 @@ async function watchFour(env) {
         sleep:wait,
         maxSteps:8,
         maxVlmCalls:5,
+        minTurnIntervalMs:scheduled()?27*60_000:0,
       });
       try { appendSkyHistory(turn); } catch { /* secondary history sync */ }
       return {sky:turn,executed:turn.actionsSent||0,confirmed:turn.actionsConfirmed||0,vlmCalls:turn.vlmCalls||0};
@@ -494,6 +495,8 @@ async function main(op) {
       if(shot)result.privateBoard=shot;
       const shots=skyShots();
       if(shots)result.skyShots=shots;
+      const clip=skyClip();
+      if(clip)result.skyClip=clip;
     }
     return result;
   }

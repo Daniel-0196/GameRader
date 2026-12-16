@@ -17,8 +17,13 @@ const DEFAULT_SSH_CONFIG = join(homedir(), '.ssh', 'gamerader-hk', 'config');
 const GAME_NAMES = {
   tasty: 'Tasty Travels',
   foodstars: 'Foodstars',
+  flambe: 'Flambé',
+  yumtopia: 'Yumtopia',
+  royalmatch: 'Royal Match',
+  monopolygo: 'Monopoly GO!',
   gossip: 'Gossip Harbor',
 };
+const PRIMARY_ROSTER = ['tasty', 'foodstars', 'flambe', 'yumtopia', 'royalmatch', 'monopolygo'];
 
 const STAGE_LABEL = {
   active_play: '开放棋盘持续推进',
@@ -163,13 +168,22 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
     kpiLines.push(`**今日 (${today.day})**：${today.turns} 轮 · ${today.mergesConfirmed} 次合成 · ${today.actionsConfirmed} 次确认动作 · 消耗 ${fmtRmb(today.costMicros, true)}`);
   }
 
-  // Per-game progress breakdown
+  // Per-game progress breakdown across the 6 primary games (plus installed extras)
+  const installedMap = new Map((sky.installed?.apps || []).map(a => [a.id, a]));
   const gameLines = [];
-  for (const id of ['tasty', 'foodstars', 'gossip']) {
+  for (const id of PRIMARY_ROSTER) {
     const g = games[id];
-    if (!g) continue;
-    const prevG = prevState?.games?.[id];
+    const inst = installedMap.get(id);
     const name = GAME_NAMES[id] || id;
+    if (!g && inst && !inst.installed) {
+      gameLines.push(`• **${name}**：⚪ 云手机尚未安装（安装后自动加入 30 分钟轮转）`);
+      continue;
+    }
+    if (!g) {
+      gameLines.push(`• **${name}**：⏳ 待下一轮探测/启动`);
+      continue;
+    }
+    const prevG = prevState?.games?.[id];
     const stageText = STAGE_LABEL[g.stage] || g.stage || '—';
     const dM = fmtDelta(g.mergesConfirmed, prevG?.mergesConfirmed, '+');
     const dA = fmtDelta(g.actionsConfirmed, prevG?.actionsConfirmed, '+');
@@ -242,7 +256,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', now = 
     tag: 'note',
     elements: [{
       tag: 'plain_text',
-      content: `GameRader SkyEngine · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 15 分钟云手机自动游玩，每 30 分钟进度播报`,
+      content: `GameRader SkyEngine · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 30 分钟自动轮转游玩 1 款游戏，每 30 分钟飞书播报进度与额度`,
     }],
   });
 

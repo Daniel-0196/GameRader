@@ -41,6 +41,8 @@ Coordinates:
     2. If TWO truly identical items exist (either both unlocked, or one unlocked + one greyed/cloth-covered/sealed twin in ANY row or column!) -> action="drag" from unlocked to twin!
     3. If NO identical pair exists (NEVER hallucinate a matching twin when only 1 copy is on screen!), TAP a generator/spawner (lightning bolt / sparkle / pulsing hand, e.g. food stall or veggie basket) to spawn new items onto empty board spaces!
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
+- For match-3 puzzle games (e.g. Royal Match): swipe two adjacent gems (1 tile apart horizontally or vertically) to form a 3+ matching line, or tap glowing boosters, Play/Level buttons, and free meta-renovation tasks.
+- For board & dice games (e.g. Monopoly GO): tap the big bottom-center GO / Roll dice button, tap glowing Build / Landmark / Shutdown / Bank Heist / Free Reward targets (NEVER tap real-money offers or buy dice!).
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
 - For celebration/unlock overlays showing "Tap to continue" (e.g. "New Generator", "Level Up"): tap directly on the "Tap to continue" text near the bottom (e.g. [500, 920]), NOT on the decorative icon in the middle!
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
