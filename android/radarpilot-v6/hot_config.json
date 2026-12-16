@@ -1,5 +1,5 @@
 {
-  "version": "hot-v6.4.0",
+  "version": "hot-v6.3.4",
   "fastModel": "gpt-6.1-terra",
   "strongModel": "gpt-6.1-terra",
   "effort": "none",
@@ -9,16 +9,16 @@
   "jpegQuality": 72,
   "maxOutputTokens": 260,
   "retryMaxOutputTokens": 750,
-  "tapSettleMs": 200,
-  "dragSettleMs": 260,
-  "dragDurMs": 210,
+  "tapSettleMs": 220,
+  "dragSettleMs": 290,
+  "dragDurMs": 240,
   "maxStepsSinceVlm": 18,
   "maxVolleyPairs": 6,
   "maxGenBursts": 2,
   "brightNccMin": 0.89,
   "lockedUpperNccMin": 0.82,
   "enableLockedMerge": true,
-  "initialBalanceUsd": 220,
-  "dailyLimitUsd": 20,
-  "merge2ExtraRules": "1) ALWAYS output grid:[x0,y0,x1,y1,cols,rows] in exact image pixels whenever the merge board is visible so local 0ms CV unlocks & merges at 3 moves/sec! 2) Check top customer order cards for green Serve/完成 buttons FIRST; 3) Drag FROM bright unlocked item CENTER -> ONTO matching pink-cloth locked twin CENTER to unlock!"
+  "initialBalanceUsd": 220.0,
+  "dailyLimitUsd": 20.0,
+  "merge2ExtraRules": "CRITICAL COORDINATE SCALE: DO NOT output 360x800 image pixels! ALL point/from/to [x,y] and grid [x0,y0,x1,y1,cols,rows] MUST be normalized 0..999 (top-left=[0,0], exact center=[500,500], bottom-right=[999,999]; e.g. bottom-right green Day button is ~[750,910], NOT [270,730]!). 1) Tap ready green Serve/完成 order buttons FIRST; 2) Drag bright unlocked item onto matching cloth/cobweb locked twin to unlock; 3) Always output normalized 0..999 grid when board is visible."
 }
