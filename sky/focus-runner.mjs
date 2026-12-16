@@ -30,7 +30,7 @@ function parseArgs(argv) {
     staminaCycleMin: Math.max(15, Math.min(720, Number(get('--stamina-cycle-min', '180')) || 180)),
     sshConfig: get('--ssh-config', DEFAULT_SSH_CONFIG),
     skipNotify: argv.includes('--no-notify'),
-    skipKimi: argv.includes('--no-kimi'),
+    wantKimi: argv.includes('--kimi-review'),
   };
 }
 
@@ -251,7 +251,7 @@ async function main() {
         '--mode', 'auto',
         '--session-json', JSON.stringify(session),
       ];
-      if (!opts.skipKimi) notifyArgs.push('--kimi-review');
+      if (opts.wantKimi) notifyArgs.push('--kimi-review');
       const rawN = execFileSync(process.execPath, notifyArgs, {
         encoding: 'utf8',
         timeout: 90_000,

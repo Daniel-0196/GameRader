@@ -66,10 +66,10 @@ export class SkyAtlas {
       const st = lstatSync(this.filePath, { throwIfNoEntry: false });
       if (st?.isFile() && st.size <= 512 * 1024) {
         const parsed = JSON.parse(readFileSync(this.filePath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
-        if (parsed?.schema === 'radarpilot-atlas/v1' && parsed.games) return parsed;
+        if (parsed?.schema === 'radarpilot-atlas/v2' && parsed.games) return parsed;
       }
     } catch { /* clean atlas */ }
-    return { schema: 'radarpilot-atlas/v1', games: {} };
+    return { schema: 'radarpilot-atlas/v2', games: {} };
   }
 
   save() {

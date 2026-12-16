@@ -141,15 +141,19 @@ export function verifyTap(beforeFrame, after1, after2, ptPx = null) {
   const radius = Math.max(30, Math.round(Math.min(beforeFrame.width, beforeFrame.height) * 0.055));
   const roi1 = ptPx ? patchMetrics(beforeFrame, after1, ptPx[0], ptPx[1], radius) : null;
   const roi2 = ptPx ? patchMetrics(beforeFrame, after2, ptPx[0], ptPx[1], radius) : null;
-  // Also detect localized tile spawns (e.g. tapping a generator spawns 1 new item in an adjacent cell!)
-  // Require low post-action shimmer (afterStability < 1.6) so spinning sunburst rays on modal popups never fake a spawn!
+  // Detect localized tile spawns (e.g. tapping a generator spawns 1 new item in an adjacent cell),
+  // IGNORING bottom info tooltip bar (y > 86%) so merely selecting a locked tile never fakes a spawn!
   const blk1 = motionBlocks(beforeFrame, after1, 12, 20, 18);
   const blk2 = motionBlocks(beforeFrame, after2, 12, 20, 18);
-  const spawn1 = blk1.activeCount >= 2 && blk1.activeCount <= 16 && blk1.meanMad >= 0.9;
-  const spawn2 = blk2.activeCount >= 2 && blk2.activeCount <= 16 && blk2.meanMad >= 0.9 && afterStability < 1.6;
+  const notBottomTooltip = blk => !blk.bboxNorm || blk.bboxNorm[1] < 840;
+  const isOnlyBottomTooltip = blk => Boolean(blk.bboxNorm && blk.bboxNorm[1] >= 840);
+  const spawn1 = blk1.activeCount >= 2 && blk1.activeCount <= 16 && blk1.meanMad >= 0.9 && notBottomTooltip(blk1);
+  const spawn2 = blk2.activeCount >= 2 && blk2.activeCount <= 16 && blk2.meanMad >= 0.9 && afterStability < 1.6 && notBottomTooltip(blk2);
+  // If tap changed ONLY the bottom tooltip banner (y >= 84%) and local tap ROI barely changed, do NOT mark verified!
+  const tooltipOnly2 = isOnlyBottomTooltip(blk2) && gMad2 < 6.0;
 
-  const changed1 = gMad1 >= 3.0 || hDist1 >= 3 || spawn1 || (roi1 && roi1.mad >= 15 && roi1.changedRatio >= 0.24 && roi1.corr < 0.80);
-  const changed2 = gMad2 >= 3.0 || hDist2 >= 3 || spawn2 || (roi2 && roi2.mad >= 15 && roi2.changedRatio >= 0.24 && roi2.corr < 0.80);
+  const changed1 = !isOnlyBottomTooltip(blk1) && (gMad1 >= 3.0 || hDist1 >= 3 || spawn1 || (roi1 && roi1.mad >= 15 && roi1.changedRatio >= 0.24 && roi1.corr < 0.80));
+  const changed2 = !tooltipOnly2 && (gMad2 >= 3.0 || hDist2 >= 3 || spawn2 || (roi2 && roi2.mad >= 15 && roi2.changedRatio >= 0.24 && roi2.corr < 0.80));
   const verified = Boolean(changed1 && changed2);
   const stage = verified ? (spawn2 && gMad2 < 3.0 ? 'tile-spawned' : 'screen-changed') : (changed1 || changed2 ? 'uncertain' : 'unchanged');
   const feedback = verified

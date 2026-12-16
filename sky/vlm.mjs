@@ -234,11 +234,39 @@ function readVaultKey(vault) {
   return key;
 }
 
+function readProviderConfig(vault) {
+  const cfgPath = join(vault, 'provider.json');
+  try {
+    const st = lstatSync(cfgPath, { throwIfNoEntry: false });
+    if (!st || !st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size > 4096) return null;
+    const cfg = JSON.parse(readFileSync(cfgPath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
+    if (typeof cfg?.endpoint !== 'string' || !/^https:\/\//.test(cfg.endpoint) || typeof cfg?.model !== 'string') return null;
+    const keyFile = typeof cfg.keyFile === 'string' && /^[a-zA-Z0-9._-]+$/.test(cfg.keyFile) ? cfg.keyFile : 'provider.key';
+    const kp = join(vault, keyFile);
+    const kst = lstatSync(kp, { throwIfNoEntry: false });
+    if (!kst || !kst.isFile() || kst.nlink !== 1 || (kst.mode & 0o077) || kst.size > 256) return null;
+    const key = readFileSync(kp, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }).trim();
+    if (!key || key.length < 16) return null;
+    return {
+      endpoint: cfg.endpoint,
+      model: cfg.model,
+      strongModel: typeof cfg.strongModel === 'string' ? cfg.strongModel : cfg.model,
+      reasoningEffort: typeof cfg.reasoningEffort === 'string' ? cfg.reasoningEffort : 'minimal',
+      nativeGrounding: cfg.nativeGrounding !== false, // Gemini 3.x / Doubao Seed / GPT-5 excel on clean raw frame!
+      key,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function canUseVlm(vault = DEFAULT_VAULT) {
   try {
     const st = lstatSync(vault, { throwIfNoEntry: false });
     if (!st || !st.isDirectory() || (st.mode & 0o077)) return { ready: false, reason: 'vault_dir' };
     if (lstatSync(join(vault, 'pause'), { throwIfNoEntry: false })) return { ready: false, reason: 'vault_paused' };
+    const extProvider = readProviderConfig(vault);
+    if (extProvider) return { ready: true, provider: extProvider.model, budget: null };
     const b = budgetStatus(vault);
     if (!b.canReserve || b.reservedMicros > 0) return { ready: false, reason: 'budget_blocked', budget: b };
     readVaultKey(vault);
@@ -280,15 +308,24 @@ export async function planWithVlm({
   fetchImpl = globalThis.fetch,
   timeoutMs = 15000,
 }) {
-  const key = readVaultKey(vault);
+  const extProvider = readProviderConfig(vault);
+  const key = extProvider ? extProvider.key : readVaultKey(vault);
+  const activeEndpoint = extProvider ? extProvider.endpoint : HK_ENDPOINT;
+  const activeModel = extProvider
+    ? (feedback ? extProvider.strongModel : extProvider.model)
+    : HK_MODEL;
   const primary = frames[0];
   const secondary = frames[1] || null;
-  const allowBoardCluster = gameGenre !== 'board_dice' && learnedGrid?.verified && (!lastScene || lastScene === 'board' || lastScene === 'tutorial');
-  const activeRegion = findActiveRegionNorm(primary, motionHint) ||
-    (allowBoardCluster ? findBoardClusterNorm(primary, learnedGrid) : null);
+  // Frontier native-grounding models (Gemini 3.6/3.1, Doubao Seed, GPT-5.4) achieve 1-2px accuracy
+  // on ONE clean un-ruled full-screen image (no dual-coordinate zoom-crop distortion!).
+  const useNativeClean = Boolean(extProvider?.nativeGrounding);
+  const allowBoardCluster = !useNativeClean && gameGenre !== 'board_dice' && learnedGrid?.verified && (!lastScene || lastScene === 'board' || lastScene === 'tutorial');
+  const activeRegion = useNativeClean
+    ? null
+    : (findActiveRegionNorm(primary, motionHint) || (allowBoardCluster ? findBoardClusterNorm(primary, learnedGrid) : null));
 
   // Compact 320x568 + Rust 4:4:4 JPEG (~4.5x smaller HTTPS upload, 5x faster encode!)
-  const imgs = [prepareVlmImage(primary, activeRegion ? 360 : 320, activeRegion ? 640 : 568, { ruler: true })];
+  const imgs = [prepareVlmImage(primary, useNativeClean ? 360 : (activeRegion ? 360 : 320), useNativeClean ? 640 : (activeRegion ? 640 : 568), { ruler: !useNativeClean })];
   let zoomInfo = null;
   let zoomMarks = [];
   if (activeRegion) {
@@ -378,14 +415,12 @@ export async function planWithVlm({
   }
   userLines.push('Return ONE strict JSON action.');
 
-  const body = JSON.stringify({
-    model: HK_MODEL,
+  const reqPayload = {
+    model: activeModel,
     n: 1,
     stream: false,
     temperature: 0,
-    enable_thinking: false,
-    max_tokens: 260,
-    response_format: { type: 'json_object' },
+    max_tokens: 320,
     messages: [
       { role: 'system', content: buildSystemPrompt(gameGenre) },
       {
@@ -399,17 +434,29 @@ export async function planWithVlm({
         ],
       },
     ],
-  });
+  };
+  if (extProvider) {
+    if (/^gemini-/i.test(activeModel)) {
+      reqPayload.reasoning_effort = feedback ? 'low' : extProvider.reasoningEffort;
+    } else if (/^doubao-seed/i.test(activeModel)) {
+      reqPayload.thinking = { type: 'disabled' };
+    }
+  } else {
+    reqPayload.enable_thinking = false;
+    reqPayload.response_format = { type: 'json_object' };
+    reqPayload.max_tokens = 260;
+  }
+  const body = JSON.stringify(reqPayload);
   for (const item of imgs) item.data.fill(0);
 
-  const hold = reserveBudget(vault);
+  const hold = extProvider ? null : reserveBudget(vault);
   const start = performance.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let settled = false;
+  let settled = Boolean(extProvider);
 
   try {
-    const res = await fetchImpl(HK_ENDPOINT, {
+    const res = await fetchImpl(activeEndpoint, {
       method: 'POST',
       redirect: 'error',
       credentials: 'omit',
@@ -422,7 +469,7 @@ export async function planWithVlm({
       body,
     });
     if (!res?.ok || res.status !== 200 || res.redirected) {
-      settleBudget(vault, hold, null);
+      if (hold) settleBudget(vault, hold, null);
       settled = true;
       throw new Error('VLM_HTTP_' + (res?.status || 'ERR'));
     }
@@ -430,14 +477,15 @@ export async function planWithVlm({
     const usage = data?.usage;
     const validUsage = usage &&
       Number.isSafeInteger(usage.prompt_tokens) && usage.prompt_tokens >= 1 && usage.prompt_tokens <= 32000 &&
-      Number.isSafeInteger(usage.completion_tokens) && usage.completion_tokens >= 0 && usage.completion_tokens <= 1024 &&
-      usage.total_tokens === usage.prompt_tokens + usage.completion_tokens;
+      Number.isSafeInteger(usage.completion_tokens) && usage.completion_tokens >= 0 && usage.completion_tokens <= 2048;
 
-    const feeMicros = settleBudget(vault, hold, validUsage ? {
-      prompt_tokens: usage.prompt_tokens,
-      completion_tokens: usage.completion_tokens,
-      total_tokens: usage.total_tokens,
-    } : null);
+    const feeMicros = hold
+      ? settleBudget(vault, hold, validUsage && usage.total_tokens === usage.prompt_tokens + usage.completion_tokens ? {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+      } : null)
+      : (validUsage ? Math.round(usage.prompt_tokens * 1.5 + usage.completion_tokens * 8) : 0);
     settled = true;
 
     const content = data?.choices?.[0]?.message?.content;
