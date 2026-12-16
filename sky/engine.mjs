@@ -461,15 +461,15 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
-        if (waitCount >= 2 || left() < 20_000) {
+        if (waitCount >= 3 || left() < 20_000) {
           try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
         }
-        // Zero-VLM ChangeGate wait loop: poll every 3s up to 30s until splash/loading screen actually transitions!
+        // Zero-VLM ChangeGate wait loop: poll every 3s up to 24s until splash/loading screen actually transitions!
         const waitStart = performance.now();
         let transitioned = false;
-        while (active() && performance.now() - waitStart < 30_000 && left() > 18_000) {
+        while (active() && performance.now() - waitStart < 24_000 && left() > 18_000) {
           await sleep(3000);
           try {
             const poll = await phone.capture(game);

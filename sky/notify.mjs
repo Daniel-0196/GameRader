@@ -215,7 +215,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
     const todayCore = today.coreConfirmed ?? today.mergesConfirmed ?? 0;
     subtitleParts.push(`今日 ${today.turns} 轮 · ${today.actionsConfirmed} 步实机确认（核心 ${todayCore}） · 消耗 ${fmtRmb(today.costMicros, true)}`);
   } else {
-    subtitleParts.push('6 款游戏每 30 分钟自动轮转');
+    subtitleParts.push('6 款游戏每 10 分钟集中轮转');
   }
 
   // 1. 4-Column KPI Dashboard
@@ -370,7 +370,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
       ? `Idle **${latestRun.idleRssMiB} MiB** / Peak **${latestRun.peakRssMiB} MiB** · 空闲 ${latestRun.sysFreeMiB} MiB`
       : '主机运行正常',
     latestRun ? `单轮 CPU **${latestRun.cpuMs} ms** · Tier-0(${totals.tier0Hits || 0}) + Tier-1(${totals.tier1Hits || 0})` : '',
-    timerInfo ? `守护：${cleanText(timerInfo, 64)}` : '守护：每 30 分钟自动轮转 1 款游戏',
+    timerInfo ? `守护：${cleanText(timerInfo, 64)}` : '守护：每 10 分钟集中推进 1 款游戏',
   ].filter(Boolean).join('\n');
 
   const healthColumns = {
@@ -494,7 +494,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
   }
   elements.push({
     tag: 'markdown',
-    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 30 分钟轮转 1 款游戏，每 30 分钟推送看板</font>`,
+    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏，每 30 分钟推送看板与云盘录屏</font>`,
   });
 
   return {
