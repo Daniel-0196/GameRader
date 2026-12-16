@@ -208,7 +208,7 @@ export async function runV6HybridTurn({
     at: nowIso,
     pilotVersion: HYBRID_PILOT_VERSION,
     mode: 'v6-hybrid',
-    phoneModel: s.model || 'gpt-5.4',
+    phoneModel: s.model || 'gpt-6.1-terra',
     managerModel: qwenAudit?.model || null,
     qwenSummary: qwenAudit?.summaryZh || null,
     qwenNextHint: qwenAudit?.nextHint || null,

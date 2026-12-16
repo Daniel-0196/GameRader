@@ -39,17 +39,19 @@ public final class MainActivity extends Activity {
     }
 
     private static final String[] PROVIDER_LABELS = new String[]{
-            "OpenAI 官方（推荐 · 个人 GPT-5.4 / GPT-4.1）",
+            "OpenAI 官方 · SkyDive 同款 gpt-6.1-terra (Responses API)",
+            "OpenAI 官方 · Chat Completions (gpt-6.1-terra / gpt-5.4)",
             "Google AI Studio（个人 Gemini · 香港直连）",
-            "OpenRouter（一个个人 Key 切 Gemini/GPT/豆包）",
+            "OpenRouter（一个个人 Key 切 Terra/Gemini/豆包）",
             "火山引擎方舟（个人豆包视觉 · 支付宝充值）",
             "阿里云百炼 DashScope（个人千问）",
             "自定义 OpenAI 兼容接口"
     };
     private static final String[][] PROVIDER_PRESETS = new String[][]{
-            {"https://api.openai.com/v1/chat/completions", "gpt-5.4", "gpt-5.4"},
+            {"https://api.openai.com/v1/responses", "gpt-6.1-terra", "gpt-6.1-terra"},
+            {"https://api.openai.com/v1/chat/completions", "gpt-6.1-terra", "gpt-6.1-sol"},
             {"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash", "gemini-2.5-pro"},
-            {"https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.5-flash", "google/gemini-2.5-pro"},
+            {"https://openrouter.ai/api/v1/chat/completions", "openai/gpt-6.1-terra", "google/gemini-2.5-pro"},
             {"https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1-6-vision-250815", "doubao-seed-2-0-pro"},
             {"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-vl-max-latest", "qwen-vl-max-latest"},
             {null, null, null}
@@ -167,7 +169,7 @@ public final class MainActivity extends Activity {
         providerSpinner.setPadding(dp(8), dp(6), dp(8), dp(6));
         cfgCard.addView(providerSpinner);
 
-        cfgCard.addView(fieldLabel("API 接口地址 (OpenAI 兼容)"));
+        cfgCard.addView(fieldLabel("API 接口地址（原生支持 OpenAI /v1/responses 与 /v1/chat/completions）"));
         endpointEt = makeEditText(sp.getString(PilotAgentService.KEY_ENDPOINT, PilotAgentService.DEFAULT_ENDPOINT), false);
         cfgCard.addView(endpointEt);
 
@@ -177,11 +179,11 @@ public final class MainActivity extends Activity {
         apiKeyEt.setHintTextColor(Color.parseColor("#64748B"));
         cfgCard.addView(apiKeyEt);
 
-        cfgCard.addView(fieldLabel("主视觉模型（推荐 gpt-5.4 或 gpt-4.1）"));
+        cfgCard.addView(fieldLabel("主视觉模型（默认 SkyDive 同款 gpt-6.1-terra · 推理 low · $1/$5 per 1M）"));
         fastModelEt = makeEditText(sp.getString(PilotAgentService.KEY_FAST_MODEL, PilotAgentService.DEFAULT_FAST_MODEL), false);
         cfgCard.addView(fastModelEt);
 
-        cfgCard.addView(fieldLabel("纠错升级模型（失败自动切换中等推理复盘 · 推荐 gpt-5.4）"));
+        cfgCard.addView(fieldLabel("纠错升级模型（失败自动切 medium 推理复盘 · gpt-6.1-terra 或 gpt-6.1-sol）"));
         strongModelEt = makeEditText(sp.getString(PilotAgentService.KEY_STRONG_MODEL, PilotAgentService.DEFAULT_STRONG_MODEL), false);
         cfgCard.addView(strongModelEt);
 

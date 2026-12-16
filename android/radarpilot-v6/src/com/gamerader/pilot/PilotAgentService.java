@@ -69,9 +69,9 @@ public final class PilotAgentService extends Service {
     public static final String KEY_STRONG_MODEL = "strong_model";
     public static final String KEY_GENRE = "default_genre";
 
-    public static final String DEFAULT_ENDPOINT = "https://api.openai.com/v1/chat/completions";
-    public static final String DEFAULT_FAST_MODEL = "gpt-5.4";
-    public static final String DEFAULT_STRONG_MODEL = "gpt-5.4";
+    public static final String DEFAULT_ENDPOINT = "https://api.openai.com/v1/responses";
+    public static final String DEFAULT_FAST_MODEL = "gpt-6.1-terra";
+    public static final String DEFAULT_STRONG_MODEL = "gpt-6.1-terra";
     public static final String DEFAULT_GENRE = "merge2";
 
     public static final String ACTION_START = "com.gamerader.pilot.START";

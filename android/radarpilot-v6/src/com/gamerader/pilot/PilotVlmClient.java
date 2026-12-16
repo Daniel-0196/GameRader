@@ -109,16 +109,8 @@ public final class PilotVlmClient {
             String managerHint
     ) throws Exception {
         long t0 = System.currentTimeMillis();
+        boolean isResponsesApi = endpoint != null && endpoint.toLowerCase().contains("/responses");
         boolean isOpenAi = endpoint != null && endpoint.toLowerCase().contains("openai.com");
-        JSONArray userContent = new JSONArray();
-        if (prevMarkedJpegB64 != null) {
-            JSONObject iu1 = new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64);
-            if (isOpenAi) iu1.put("detail", "high");
-            userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu1));
-        }
-        JSONObject iu2 = new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64);
-        if (isOpenAi) iu2.put("detail", "high");
-        userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu2));
 
         StringBuilder sb = new StringBuilder();
         sb.append("Game: ").append(gameName).append(" | Genre: ").append(genre).append("\n");
@@ -137,45 +129,84 @@ public final class PilotVlmClient {
             sb.append("CORRECTION REQUIRED: ").append(feedback).append("\n");
         }
         sb.append("Output ONE compact JSON object.");
-        userContent.put(new JSONObject().put("type", "text").put("text", sb.toString()));
+
+        int maxTok = isStrong ? 1400 : 750;
+        String lowerModel = model.toLowerCase();
+        boolean isReasoningGen = lowerModel.startsWith("gpt-6") || lowerModel.startsWith("gpt-5")
+                || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
 
         JSONObject payload = new JSONObject();
         payload.put("model", model);
-        int maxTok = isStrong ? 1200 : 700;
-        String lowerModel = model.toLowerCase();
-        boolean isGpt5Family = lowerModel.startsWith("gpt-5") || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
-        if (isGpt5Family) {
-            payload.put("max_completion_tokens", maxTok);
-            payload.put("reasoning_effort", isStrong ? "medium" : "low");
-        } else {
-            payload.put("temperature", 0);
-            payload.put("max_tokens", maxTok);
-            if (lowerModel.startsWith("gemini-")) {
-                payload.put("reasoning_effort", "low");
-            } else if (lowerModel.startsWith("doubao-seed")) {
-                payload.put("thinking", new JSONObject().put("type", "disabled"));
+
+        if (isResponsesApi) {
+            // Native OpenAI Responses API (SkyDive's gpt-6.1-terra / gpt-6.1-sol fast path!)
+            payload.put("instructions", systemPrompt(genre));
+            payload.put("max_output_tokens", maxTok);
+            if (isReasoningGen) {
+                payload.put("reasoning", new JSONObject().put("effort", isStrong ? "medium" : "low"));
             }
+            JSONArray content = new JSONArray();
+            if (prevMarkedJpegB64 != null) {
+                content.put(new JSONObject()
+                        .put("type", "input_image")
+                        .put("image_url", "data:image/jpeg;base64," + prevMarkedJpegB64)
+                        .put("detail", "high"));
+            }
+            content.put(new JSONObject()
+                    .put("type", "input_image")
+                    .put("image_url", "data:image/jpeg;base64," + curJpegB64)
+                    .put("detail", "high"));
+            content.put(new JSONObject().put("type", "input_text").put("text", sb.toString()));
+            JSONArray inputArr = new JSONArray();
+            inputArr.put(new JSONObject().put("role", "user").put("content", content));
+            payload.put("input", inputArr);
+        } else {
+            // Universal OpenAI Chat Completions API
+            JSONArray userContent = new JSONArray();
+            if (prevMarkedJpegB64 != null) {
+                JSONObject iu1 = new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64);
+                if (isOpenAi) iu1.put("detail", "high");
+                userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu1));
+            }
+            JSONObject iu2 = new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64);
+            if (isOpenAi) iu2.put("detail", "high");
+            userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu2));
+            userContent.put(new JSONObject().put("type", "text").put("text", sb.toString()));
+
+            if (isReasoningGen) {
+                payload.put("max_completion_tokens", maxTok);
+                payload.put("reasoning_effort", isStrong ? "medium" : "low");
+            } else {
+                payload.put("temperature", 0);
+                payload.put("max_tokens", maxTok);
+                if (lowerModel.startsWith("gemini-")) {
+                    payload.put("reasoning_effort", "low");
+                } else if (lowerModel.startsWith("doubao-seed")) {
+                    payload.put("thinking", new JSONObject().put("type", "disabled"));
+                }
+            }
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre)));
+            msgs.put(new JSONObject().put("role", "user").put("content", userContent));
+            payload.put("messages", msgs);
         }
-        JSONArray msgs = new JSONArray();
-        msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre)));
-        msgs.put(new JSONObject().put("role", "user").put("content", userContent));
-        payload.put("messages", msgs);
 
         HttpResp hr = postJson(endpoint, apiKey, payload, 10_000, 25_000);
-        // Universal OpenAI-compatible fallback on HTTP 400 (strip optional thinking/temperature/max_tokens quirks)
+        // Universal fallback on HTTP 400 (strip optional reasoning/temperature/max_tokens quirks)
         if (hr.code == 400) {
             boolean changed = false;
+            if (payload.has("reasoning")) { payload.remove("reasoning"); changed = true; }
             if (payload.has("reasoning_effort")) { payload.remove("reasoning_effort"); changed = true; }
             if (payload.has("thinking")) { payload.remove("thinking"); changed = true; }
             if (hr.body != null && hr.body.contains("temperature") && payload.has("temperature")) {
                 payload.remove("temperature");
                 changed = true;
             }
-            if (hr.body != null && hr.body.contains("max_completion_tokens") && payload.has("max_tokens")) {
+            if (!isResponsesApi && hr.body != null && hr.body.contains("max_completion_tokens") && payload.has("max_tokens")) {
                 payload.remove("max_tokens");
                 payload.put("max_completion_tokens", maxTok);
                 changed = true;
-            } else if (hr.body != null && hr.body.contains("max_tokens") && payload.has("max_completion_tokens")) {
+            } else if (!isResponsesApi && hr.body != null && hr.body.contains("max_tokens") && payload.has("max_completion_tokens")) {
                 payload.remove("max_completion_tokens");
                 payload.put("max_tokens", maxTok);
                 changed = true;
@@ -191,7 +222,7 @@ public final class PilotVlmClient {
 
         long vlmMs = System.currentTimeMillis() - t0;
         JSONObject root = new JSONObject(resp);
-        String raw = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "").trim();
+        String raw = extractModelText(root, isResponsesApi).trim();
         if (raw.startsWith("```")) {
             raw = raw.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
         }
@@ -312,25 +343,71 @@ public final class PilotVlmClient {
         return "HTTP " + code + (hint.isEmpty() ? "" : ": " + hint);
     }
 
+    private static String extractModelText(JSONObject root, boolean isResponsesApi) {
+        if (isResponsesApi || root.has("output") || root.has("output_text")) {
+            String direct = root.optString("output_text", "");
+            if (!direct.isEmpty()) return direct;
+            JSONArray outArr = root.optJSONArray("output");
+            if (outArr != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < outArr.length(); i++) {
+                    JSONObject item = outArr.optJSONObject(i);
+                    if (item == null) continue;
+                    JSONArray content = item.optJSONArray("content");
+                    if (content == null) continue;
+                    for (int j = 0; j < content.length(); j++) {
+                        JSONObject c = content.optJSONObject(j);
+                        if (c == null) continue;
+                        String t = c.optString("text", "");
+                        if (!t.isEmpty()) sb.append(t);
+                    }
+                }
+                if (sb.length() > 0) return sb.toString();
+            }
+        }
+        JSONArray choices = root.optJSONArray("choices");
+        if (choices != null && choices.length() > 0) {
+            JSONObject msg = choices.optJSONObject(0).optJSONObject("message");
+            if (msg != null) return msg.optString("content", "");
+        }
+        return "";
+    }
+
     public static long ping(String endpoint, String apiKey, String model) throws Exception {
         long t0 = System.currentTimeMillis();
+        boolean isResponsesApi = endpoint != null && endpoint.toLowerCase().contains("/responses");
         JSONObject payload = new JSONObject();
         payload.put("model", model);
         String lm = model == null ? "" : model.toLowerCase();
-        if (lm.startsWith("gpt-5") || lm.startsWith("o1") || lm.startsWith("o3") || lm.startsWith("o4")) {
-            payload.put("max_completion_tokens", 16);
+        boolean isReasoningGen = lm.startsWith("gpt-6") || lm.startsWith("gpt-5")
+                || lm.startsWith("o1") || lm.startsWith("o3") || lm.startsWith("o4");
+        if (isResponsesApi) {
+            payload.put("max_output_tokens", 32);
+            if (isReasoningGen) {
+                payload.put("reasoning", new JSONObject().put("effort", "none"));
+            }
+            payload.put("input", "Reply OK");
         } else {
-            payload.put("max_tokens", 16);
+            if (isReasoningGen) {
+                payload.put("max_completion_tokens", 32);
+            } else {
+                payload.put("max_tokens", 16);
+            }
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
+            payload.put("messages", msgs);
         }
-        JSONArray msgs = new JSONArray();
-        msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
-        payload.put("messages", msgs);
 
         HttpResp hr = postJson(endpoint, apiKey, payload, 8_000, 14_000);
-        if (hr.code == 400 && hr.body != null && hr.body.contains("max_completion_tokens")) {
-            payload.remove("max_tokens");
-            payload.put("max_completion_tokens", 16);
-            hr = postJson(endpoint, apiKey, payload, 8_000, 14_000);
+        if (hr.code == 400) {
+            boolean changed = false;
+            if (payload.has("reasoning")) { payload.remove("reasoning"); changed = true; }
+            if (!isResponsesApi && hr.body != null && hr.body.contains("max_completion_tokens") && payload.has("max_tokens")) {
+                payload.remove("max_tokens");
+                payload.put("max_completion_tokens", 32);
+                changed = true;
+            }
+            if (changed) hr = postJson(endpoint, apiKey, payload, 8_000, 14_000);
         }
         if (hr.code != 200) {
             throw new RuntimeException(formatHttpError(hr.code, hr.body));
