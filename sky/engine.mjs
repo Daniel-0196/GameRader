@@ -665,15 +665,15 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
-        if (waitCount >= 5 || left() < 18_000) {
+        if (waitCount >= 4 || left() < 18_000) {
           try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
         }
-        // Zero-VLM ChangeGate wait loop: poll every 3s up to 24s until splash/loading screen actually transitions!
+        // Zero-VLM ChangeGate wait loop: poll every 3s up to 18s until splash/loading screen actually transitions!
         const waitStart = performance.now();
         let transitioned = false;
-        while (active() && performance.now() - waitStart < 24_000 && left() > 16_000) {
+        while (active() && performance.now() - waitStart < 18_000 && left() > 16_000) {
           await sleep(3000);
           try {
             const poll = await phone.capture(game);
@@ -687,6 +687,19 @@ export async function runSkyTurn({
           } catch { /* transient capture during load */ }
         }
         if (!transitioned) {
+          // If title/splash stayed static for 18s and waitCount === 1, give VLM one nudge to tap Play/Start/center
+          // instead of immediately giving up on tap-to-start title screens!
+          if (waitCount === 1 && left() > 22_000 && (plan.scene === 'title' || plan.scene === 'unknown')) {
+            stall.record({
+              dhash: (ring.newest() || primary).dhash,
+              action: { action: 'wait' },
+              verified: false,
+              stage: 'static_title_nudge',
+              feedback: 'Screen stayed completely static for 18s — DO NOT choose action="wait" again! Tap the visible Play/Start/Accept/Guest button or center-lower screen [500, 720] to enter the game.',
+            });
+            lastStepVerified = false;
+            continue;
+          }
           try { telemetry.saveShot(ring.newest() || primary, { game: game.id, tag: 'live-wait', step }); } catch { /* best effort */ }
           stopReason = 'waiting_scene';
           break;
@@ -1023,7 +1036,7 @@ export async function runSkyTurn({
       vlmCalls,
       costMicros: totalCostMicros,
     });
-    if (['app_blank_or_not_ready', 'model_hold'].includes(stopReason) || stopReason.startsWith('safety_')) {
+    if (['app_blank_or_not_ready', 'model_hold'].includes(stopReason) || (stopReason === 'waiting_scene' && confirmed === 0) || stopReason.startsWith('safety_')) {
       memory.clearFocus();
     }
   }

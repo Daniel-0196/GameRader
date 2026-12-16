@@ -266,6 +266,8 @@ export class SkyMemory {
   recordTip(gameId, tipText, now = new Date().toISOString()) {
     const clean = typeof tipText === 'string' ? tipText.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
     if (!clean || clean.length < 8) return;
+    // Never store passive "wait..." tips — they self-poison future VLM decisions into infinite wait loops!
+    if (/^(?:wait|do not tap|avoid tapping|title screens? usually|hold)\b/i.test(clean)) return;
     const g = this.game(gameId);
     if (!Array.isArray(g.tips)) g.tips = [];
     const norm = clean.toLowerCase();

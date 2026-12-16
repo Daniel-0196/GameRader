@@ -338,7 +338,10 @@ export async function planWithVlm({
     userLines.push(`Known progress: ${[lastProgress.level, lastProgress.metaGoal, lastProgress.resources].filter(Boolean).join(' | ')}`);
   }
   if (Array.isArray(tips) && tips.length) {
-    const tipTexts = tips.slice(-4).map(t => (typeof t === 'string' ? t : t.text)).filter(Boolean);
+    const tipTexts = tips
+      .map(t => (typeof t === 'string' ? t : t.text))
+      .filter(s => s && !/^(?:wait|do not tap|avoid tapping|title screens? usually|hold)\b/i.test(s.trim()))
+      .slice(-4);
     if (tipTexts.length) userLines.push(`Self-evolved tips for ${gameName}: ${tipTexts.join(' ; ')}`);
   }
   if (zoomMarks.length) {

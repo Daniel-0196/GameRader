@@ -88,6 +88,7 @@ export function createSkyPhone({
   const isRealExec = execFile === execute;
   let useTcpAdb = false;
   let persistentShell = null;
+  let peakTransportMode = 'cli-adb';
   let sessionVerified = false;
   let lastOwnActivityTs = null;
   let preferredCapture = captureMode === 'auto' ? null : captureMode;
@@ -322,8 +323,10 @@ export function createSkyPhone({
       if (isRealExec) {
         useTcpAdb = await probeAdbTcp(250);
         if (useTcpAdb) {
+          peakTransportMode = 'tcp-adb';
           try {
             persistentShell = await createAdbShell(SERIAL, { connectTimeoutMs: 1800 });
+            peakTransportMode = 'persistent-shell';
           } catch {
             persistentShell = null;
           }
@@ -613,8 +616,7 @@ export function createSkyPhone({
 
     getTransportMode() {
       if (persistentShell?.alive) return 'persistent-shell';
-      if (useTcpAdb) return 'tcp-adb';
-      return 'cli-adb';
+      return peakTransportMode;
     },
 
     closeSession() {
