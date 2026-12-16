@@ -198,7 +198,7 @@ export async function runSkyTurn({
       let stepCostMicros = 0;
       let tokens = null;
 
-      if (step > 1 && !pendingReverseDrag && gMem.grid && gMem.lastScene === 'board' && ring.newest()) {
+      if (!pendingReverseDrag && gMem.grid?.verified && gMem.lastScene === 'board' && ring.newest()) {
         const cur = ring.newest();
         const fb = stall.recentFeedback(cur.dhash);
         if (!fb) {

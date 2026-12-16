@@ -38,6 +38,7 @@ Coordinates:
   - When action="drag", provide BOTH "from":[x1,y1] and "to":[x2,y2] (or "from_badge"+"to_badge") at the EXACT centers of two DISTINCT tiles.
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
+- For celebration/unlock overlays showing "Tap to continue" (e.g. "New Generator", "Level Up"): tap directly on the "Tap to continue" text near the bottom (e.g. [500, 920]), NOT on the decorative icon in the middle!
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
 - For loading screens or animations in progress: choose action="wait".
 

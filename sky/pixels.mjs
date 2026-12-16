@@ -484,7 +484,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       const rx = cellW * 0.30;
       const ry = cellH * 0.30;
       const vec = new Float32Array(S * S * 3);
-      let lumSum = 0, lumSum2 = 0, satSum = 0, idx = 0;
+      let lumSum = 0, lumSum2 = 0, satSum = 0, hiSat = 0, idx = 0;
       for (let sy = 0; sy < S; sy++) {
         const py = Math.min(height - 1, Math.max(0, Math.round(cy - ry + ((sy + 0.5) / S) * 2 * ry)));
         const rowOff = py * width * 3;
@@ -496,15 +496,18 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
           const l = 0.299 * R + 0.587 * G + 0.114 * B;
           lumSum += l; lumSum2 += l * l;
           const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-          satSum += mx > 0 ? (mx - mn) / mx : 0;
+          const sat = mx > 0 ? (mx - mn) / mx : 0;
+          satSum += sat;
+          if (sat >= 0.42 && (mx - mn) >= 55) hiSat++;
         }
       }
       const n = S * S;
       const meanL = lumSum / n;
       const stdL = Math.sqrt(Math.max(0, lumSum2 / n - meanL * meanL));
       const meanSat = satSum / n;
-      // Occupied mergeable item: bright enough (not dimmed/locked) with real texture & color
-      const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.12;
+      const hiSatRatio = hiSat / n;
+      // Vivid occupied mergeable item: rejects muted pastel fog plates, cardboard crates, and empty tiles!
+      const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.26 && hiSatRatio >= 0.16;
       if (occupied) {
         // Normalize vector for fast cosine/NCC
         let vMean = 0;
@@ -522,7 +525,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
           r, c,
           nx: Math.round((cx / width) * 1000),
           ny: Math.round((cy / height) * 1000),
-          vec, centered, norm, meanL, stdL, meanSat,
+          vec, centered, norm, meanL, stdL, meanSat, hiSatRatio,
         });
       }
     }
@@ -542,9 +545,11 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       }
       const ncc = dot / (a.norm * b.norm);
       const mad = madSum / a.vec.length;
-      if (ncc >= 0.92 && mad <= 22) {
+      if (ncc >= 0.90 && mad <= 22) {
         const manhattan = Math.abs(a.r - b.r) + Math.abs(a.c - b.c);
-        const score = ncc - mad * 0.0035 - (manhattan === 1 ? 0 : 0.015);
+        // Favor vivid high-contrast unlocked pairs over dimmed/cloth-covered clones
+        const vividBonus = Math.min(a.hiSatRatio, b.hiSatRatio) * 0.15 + Math.min(a.stdL, b.stdL) * 0.0012;
+        const score = ncc - mad * 0.003 + vividBonus - (manhattan === 1 ? 0 : 0.01);
         // Always drag FROM the brighter/more saturated (unlocked) tile TO the dimmer tile
         const aBright = a.meanL + a.meanSat * 45;
         const bBright = b.meanL + b.meanSat * 45;
