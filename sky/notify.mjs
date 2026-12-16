@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { skyGenreMeta } from './catalog.mjs';
+import { RADARPILOT_VERSION } from './engine.mjs';
 import { decodePng, frameStats } from './pixels.mjs';
 
 const WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}$/;
@@ -178,6 +179,12 @@ export function extractSnapshot(status) {
  * Format a Feishu Card JSON 2.0 executive dashboard with KPI columns, VChart stacked bar chart,
  * and native structured tables for all 6 games, Meta-play progress, budget, and recent actions.
  */
+function fmtPilotTag(sky, run) {
+  const ver = run?.pilotVersion || sky?.pilotVersion || RADARPILOT_VERSION;
+  const accel = run?.rustCore === false ? 'Pure-JS' : 'Rust SIMD128';
+  return `RadarPilot ${ver} (${accel})`;
+}
+
 export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey = '', imgCaption = '', mediaLinks = null, now = new Date() } = {}) {
   const sky = status?.sky;
   if (!sky || sky.engine !== 'sky-engine/v1') throw new Error('SKY_STATUS_UNAVAILABLE');
@@ -495,9 +502,10 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
       },
     );
   }
+  const pilotTag = fmtPilotTag(sky, latestRun);
   elements.push({
     tag: 'markdown',
-    content: `<font color='grey'>GameRader RadarPilot · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次汇总推进 ${deltaTurns} 轮` : ''} · 每 10 分钟集中推进 1 款游戏并附带图小报，每完成 1 整轮（6 款）推送本总看板</font>`,
+    content: `<font color='grey'>${pilotTag} · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次汇总推进 ${deltaTurns} 轮` : ''} · 单游戏带图小报 + 整轮 6 款汇总看板</font>`,
   });
 
   return {
@@ -506,7 +514,7 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
     header: {
       template,
       title: { tag: 'plain_text', content: `📊 GameRader 整轮汇总看板 · ${nowCst}` },
-      subtitle: { tag: 'plain_text', content: subtitleParts.join(' · ') },
+      subtitle: { tag: 'plain_text', content: [pilotTag, ...subtitleParts].join(' · ') },
     },
     body: {
       elements,
@@ -548,9 +556,10 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
   if (g.progress?.resources) progParts.push(cleanText(g.progress.resources, 28));
   if (g.grid?.verified) progParts.push(`已学 ${g.grid.cols}×${g.grid.rows} 棋盘`);
 
+  const pilotTag = fmtPilotTag(sky, run);
   const lines = [
-    `### 🎮 ${name} [${gm.label}] 10 分钟专注推进小报 · ${nowCst}`,
-    `- **本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
+    `### 🎮 ${name} [${gm.label}] 推进小报 · ${nowCst}`,
+    `- **引擎版本**：\`${pilotTag}\`　·　**本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
     `- **累计进度**：${gm.coreLabel} **${coreCnt}** · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${progParts.length ? ` · ${progParts.join(' / ')}` : ''}`,
   ];
   if (budget) {

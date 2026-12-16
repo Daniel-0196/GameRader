@@ -18,6 +18,7 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
+export const RADARPILOT_VERSION = 'v5.5.1';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -1015,6 +1016,7 @@ export async function runSkyTurn({
     sysFreeMiB: endMetrics.sysFreeMiB,
     captureMode: phone.getCaptureMode(),
     transportMode: typeof phone.getTransportMode === 'function' ? phone.getTransportMode() : 'mock',
+    pilotVersion: RADARPILOT_VERSION,
     rustCore: isRustCoreActive(),
     atlasSprites: atlas.count(game.id),
     captureBenchmark,

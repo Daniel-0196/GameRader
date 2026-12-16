@@ -769,7 +769,8 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
         },
       },
     }, { imgKey: 'img_v3_0123456789abcdef', mediaLinks: { clipUrl: 'https://kbcineyoxn.feishu.cn/file/abc' }, roundProgress: '4/6 款' });
-    assert.match(mini, /Royal Match \[三消\] 10 分钟专注推进小报/);
+    assert.match(mini, /Royal Match \[三消\] 推进小报/);
+    assert.match(mini, /RadarPilot v5\.5\.1 \(Rust SIMD128\)/);
     assert.match(mini, /!\[Royal Match 实机画面\]\(img_v3_0123456789abcdef\)/);
     assert.match(mini, /消除 \*\*1\*\*/);
     assert.match(mini, /4\/6 款/);

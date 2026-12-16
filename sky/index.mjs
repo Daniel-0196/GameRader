@@ -3,7 +3,7 @@ import { closeSync, constants, lstatSync, openSync, readFileSync, renameSync, un
 import { randomUUID } from 'node:crypto';
 import { budgetStatus } from '../budget.mjs';
 import { cleaned as cleanDeviceRows } from '../ops/device-history.mjs';
-import { runSkyTurn } from './engine.mjs';
+import { RADARPILOT_VERSION, runSkyTurn } from './engine.mjs';
 import { SkyMemory } from './memory.mjs';
 import { SkyTelemetry } from './telemetry.mjs';
 import { DEFAULT_VAULT } from './vlm.mjs';
@@ -39,6 +39,7 @@ export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryP
   const tel = new SkyTelemetry({ telemetryPath, shotsDir });
   return {
     engine: 'sky-engine/v1',
+    pilotVersion: RADARPILOT_VERSION,
     budget: readLiveBudget(vault),
     installed: mem.getInstalled(),
     games: mem.summary(),
