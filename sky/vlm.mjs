@@ -24,7 +24,11 @@ Your job: analyze the screenshot(s) (portrait 9:16 mobile game; if 2 frames are 
 
 Coordinates:
 - Normalized [x, y] integers in [0, 999] relative to the FULL image (0,0 = top-left; 999,999 = bottom-right).
-- For merge tutorials with a moving finger/hand: find the EXACT center of the two identical glowing/highlighted items (do NOT click the palm of the hand — recover the item centers across both frames). Drag from the source item center to the matching target item center.
+- For merge tutorials or merge boards:
+  - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers across both frames).
+  - You CAN drag an unlocked/selected/bright item onto a matching covered/cobwebbed/dusty/semi-locked item (adjacent OR diagonal drags are both valid when matching!).
+  - When action="drag", you MUST provide BOTH "from":[x1,y1] and "to":[x2,y2] with distinct centers (>= 40 units apart).
+  - When a tutorial/arrow points to a SINGLE button, generator, order serve button, gift box, dialogue bubble, or Play/Continue button (NOT two matching items), use action="tap" with "point":[x,y] (do NOT use action="drag").
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
 - For safe non-purchase popups: tap the X / Close / Free Claim button.
 - For loading screens or animations in progress: choose action="wait".
@@ -54,9 +58,16 @@ Output ONLY valid JSON (no markdown, no explanation):
 }`;
 
 function clampCoord(pt) {
-  if (!Array.isArray(pt) || pt.length !== 2) return null;
-  const x = Math.round(Number(pt[0]));
-  const y = Math.round(Number(pt[1]));
+  let rx, ry;
+  if (Array.isArray(pt) && pt.length === 2) {
+    rx = pt[0]; ry = pt[1];
+  } else if (pt && typeof pt === 'object' && 'x' in pt && 'y' in pt) {
+    rx = pt.x; ry = pt.y;
+  } else {
+    return null;
+  }
+  const x = Math.round(Number(rx));
+  const y = Math.round(Number(ry));
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 999 || y < 0 || y > 999) return null;
   return [x, y];
 }
@@ -96,7 +107,9 @@ export function parseVlmDecision(rawText) {
   const action = ACTIONS.has(obj.action) ? obj.action : 'hold';
   const from = action === 'drag' ? clampCoord(obj.from) : null;
   const to = action === 'drag' ? clampCoord(obj.to) : null;
-  const point = action === 'tap' ? clampCoord(obj.point) : null;
+  let point = action === 'tap' ? clampCoord(obj.point) : null;
+  // Auto-recover if VLM output action="tap" with coords inside "from" instead of "point"
+  if (action === 'tap' && !point) point = clampCoord(obj.from);
   const durationMs = Number.isFinite(Number(obj.duration_ms))
     ? Math.max(240, Math.min(1000, Math.round(Number(obj.duration_ms))))
     : 480;
@@ -105,11 +118,15 @@ export function parseVlmDecision(rawText) {
     : 0.5;
   const reason = typeof obj.reason === 'string' ? obj.reason.replace(/\s+/g, ' ').trim().slice(0, 96) : '';
 
-  if (action === 'drag' && (!from || !to || Math.hypot(to[0] - from[0], to[1] - from[1]) < 35)) {
-    return { scene, risk, action: 'hold', from: null, to: null, point: null, durationMs, confidence: 0, reason: 'invalid_drag_coords', grid: cleanGrid(obj.grid), event: cleanEvent(obj.event) };
+  if (action === 'drag') {
+    const dist = from && to ? Math.round(Math.hypot(to[0] - from[0], to[1] - from[1])) : 0;
+    if (!from || !to || dist < 35) {
+      const detail = !from ? 'missing_from' : !to ? 'missing_to' : `dist_${dist}`;
+      return { scene, risk, action: 'hold', from: null, to: null, point: null, durationMs, confidence: 0, reason: `invalid_drag_coords:${detail}`, retryableParse: true, grid: cleanGrid(obj.grid), event: cleanEvent(obj.event) };
+    }
   }
   if (action === 'tap' && !point) {
-    return { scene, risk, action: 'hold', from: null, to: null, point: null, durationMs, confidence: 0, reason: 'invalid_tap_coords', grid: cleanGrid(obj.grid), event: cleanEvent(obj.event) };
+    return { scene, risk, action: 'hold', from: null, to: null, point: null, durationMs, confidence: 0, reason: 'invalid_tap_coords:missing_point', retryableParse: true, grid: cleanGrid(obj.grid), event: cleanEvent(obj.event) };
   }
 
   return {

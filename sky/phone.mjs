@@ -78,7 +78,7 @@ export function createSkyPhone({
   active = () => true,
   remaining = () => 95_000,
   sleep = wait,
-  captureMode = 'auto', // 'auto' | 'raw' | 'png'
+  captureMode = 'png', // 'png' (fastest & lowest RAM over WireGuard) | 'raw' | 'auto'
   sessionFile = 'observer/sky-session.json',
 } = {}) {
   const packages = new Map(selectedGames.map(g => [g.id, g.pkg]));

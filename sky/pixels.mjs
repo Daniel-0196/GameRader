@@ -97,26 +97,24 @@ export function decodePng(png) {
       raw[j] = (raw[j] + delta) & 255;
     }
   }
-  const rgb = Buffer.allocUnsafe(width * height * 3);
-  try {
-    let dst = 0;
-    for (let y = 0; y < height; y++) {
-      const rowStart = y * stride + 1;
-      if (ch === 3) {
-        raw.copy(rgb, dst, rowStart, rowStart + width * 3);
-        dst += width * 3;
-      } else {
-        for (let x = 0, src = rowStart; x < width; x++, src += 4, dst += 3) {
-          rgb[dst] = raw[src];
-          rgb[dst + 1] = raw[src + 1];
-          rgb[dst + 2] = raw[src + 2];
-        }
+  // Compact RGB directly in-place inside `raw` to avoid allocating a second 2.76 MiB buffer!
+  let dst = 0;
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * stride + 1;
+    if (ch === 3) {
+      raw.copyWithin(dst, rowStart, rowStart + width * 3);
+      dst += width * 3;
+    } else {
+      for (let x = 0, src = rowStart; x < width; x++, src += 4, dst += 3) {
+        raw[dst] = raw[src];
+        raw[dst + 1] = raw[src + 1];
+        raw[dst + 2] = raw[src + 2];
       }
     }
-  } finally {
-    raw.fill(0);
   }
-  return { width, height, rgb };
+  // Zero trailing unused bytes in-place and return a zero-copy view
+  raw.fill(0, dst);
+  return { width, height, rgb: raw.subarray(0, dst) };
 }
 
 /**

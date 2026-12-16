@@ -27,10 +27,10 @@ export function selectNextGame(installedIds, memory, now = Date.now()) {
   const candidates = PLAYABLE_IDS.filter(id => installedIds.includes(id));
   if (!candidates.length) return null;
 
-  // Milestone #1 priority: complete Tasty Travels' first verified merge first!
+  // Milestone #1 + tutorial completion priority: advance Tasty Travels first until active_play!
   if (candidates.includes('tasty')) {
     const tasty = memory.game('tasty');
-    if (tasty.mergesConfirmed === 0 && tasty.consecutiveBlocks < 4) {
+    if (tasty.mergesConfirmed < 4 && tasty.stage !== 'active_play' && tasty.consecutiveBlocks < 4) {
       return selectedGames.find(g => g.id === 'tasty');
     }
   }
@@ -101,7 +101,7 @@ export async function runSkyTurn({
   const memory = new SkyMemory(memoryPath);
   const telemetry = new SkyTelemetry({ telemetryPath, shotsDir });
   const gate = new ChangeGate({ threshold: 1.5, settleThreshold: 0.85, heartbeatMs: 2500 });
-  const ring = new FrameRing(5);
+  const ring = new FrameRing(3);
   const stall = new StallGuard();
 
   const installedIds = (device?.apps || [])
@@ -146,6 +146,7 @@ export async function runSkyTurn({
     }
 
     const excludedLocalPairs = new Set();
+    let parseRetries = 0;
 
     for (let step = 1; firstFrame && step <= maxSteps; step++) {
       if (!active() || left() < 16_000) {
@@ -155,16 +156,10 @@ export async function runSkyTurn({
       const stepT0 = performance.now();
       const clocks = { captureMs: 0, gateMs: 0, vlmMs: 0, actMs: 0, verifyMs: 0, totalMs: 0 };
 
-      // 1. Capture a fresh comparison pair (~450ms apart) so ChangeGate detects both
-      //    settle transitions AND localized tutorial hand animations!
-      if (step > 1) {
-        const fA = await phone.capture(game);
-        clocks.captureMs += fA.captureMs || 0;
-        const gStart = performance.now();
-        ring.push(fA, gate.check(fA));
-        clocks.gateMs += Math.round(performance.now() - gStart);
-      }
-      await sleep(450);
+      // 1. Reuse previous settled frame in FrameRing as Frame A; capture Frame B ~420ms later
+      //    so ChangeGate detects both settle transitions AND localized tutorial hand animations
+      //    with only 1 ADB capture per step!
+      await sleep(420);
       if (!active() || left() < 14_000) { stopReason = 'time_budget'; break; }
 
       const fB = await phone.capture(game);
@@ -176,7 +171,7 @@ export async function runSkyTurn({
 
       // If whole screen is mid-transition (heavy diff > 18), wait briefly once to settle
       if (gateB.score > 18 && left() > 16_000) {
-        await sleep(900);
+        await sleep(850);
         const fC = await phone.capture(game);
         clocks.captureMs += fC.captureMs || 0;
         ring.push(fC, gate.check(fC));
@@ -324,7 +319,6 @@ export async function runSkyTurn({
       }
 
       if (plan.action === 'hold') {
-        memory.recordBlocker(game.id, 'model_hold', plan.reason);
         clocks.totalMs = Math.round(performance.now() - stepT0);
         const rec = {
           at: new Date().toISOString(),
@@ -341,6 +335,19 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
+        // Self-correction retry once when VLM produced malformed/incomplete coordinates
+        if (plan.retryableParse && parseRetries < 1 && vlmCalls < maxVlmCalls && left() > 16_000) {
+          parseRetries++;
+          stall.record({
+            dhash: primary.dhash,
+            action: { action: 'hold' },
+            verified: false,
+            stage: 'parse_retry',
+            feedback: `${plan.reason} — if dragging provide BOTH from:[x1,y1] and to:[x2,y2] (>=40 apart); if tapping a single item/button use action="tap" with point:[x,y].`,
+          });
+          continue;
+        }
+        memory.recordBlocker(game.id, 'model_hold', plan.reason);
         stopReason = 'model_hold';
         break;
       }

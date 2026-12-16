@@ -158,19 +158,15 @@ export class SkyTelemetry {
     }
 
     if (stepRecord.verify?.verified && stepRecord.shots?.before && stepRecord.shots?.after) {
-      // Keep the most recent verified merge pair (or any verified pair if no merge yet)
-      const prev = this.data.latestMilestoneShotPair;
-      if (stepRecord.action === 'drag' || !prev || prev.action !== 'drag') {
-        this.data.latestMilestoneShotPair = {
-          game: stepRecord.game,
-          action: stepRecord.action,
-          at: stepRecord.at,
-          stage: stepRecord.verify.stage,
-          coords: stepRecord.receipt?.coords || null,
-          before: stepRecord.shots.before,
-          after: stepRecord.shots.after,
-        };
-      }
+      this.data.latestMilestoneShotPair = {
+        game: stepRecord.game,
+        action: stepRecord.action,
+        at: stepRecord.at,
+        stage: stepRecord.verify.stage,
+        coords: stepRecord.receipt?.coords || null,
+        before: stepRecord.shots.before,
+        after: stepRecord.shots.after,
+      };
     }
   }
 
