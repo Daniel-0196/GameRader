@@ -558,3 +558,88 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
   }
   return best;
 }
+
+// Crisp 3x5 bitmap font for digits 1..9 used in universal non-occluding VLM coordinate rulers.
+const DIGIT_3X5 = {
+  1: ['010', '110', '010', '010', '111'],
+  2: ['111', '001', '111', '100', '111'],
+  3: ['111', '001', '111', '001', '111'],
+  4: ['101', '101', '111', '001', '001'],
+  5: ['111', '100', '111', '001', '111'],
+  6: ['111', '100', '111', '101', '111'],
+  7: ['111', '001', '010', '010', '010'],
+  8: ['111', '101', '111', '101', '111'],
+  9: ['111', '101', '111', '001', '111'],
+};
+
+/**
+ * Draw a universal, non-occluding 1..9 (100..900) coordinate ruler on all 4 edges
+ * plus subtle semi-transparent intersection crosshairs inside the frame.
+ * Mutates a cloned VLM buffer only — never touches raw game frames or saved screenshots.
+ */
+export function drawRulerOverlay(frame) {
+  const { width, height, rgb } = frame;
+  const setPx = (x, y, r, g, b, alpha = 1) => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return;
+    const p = (y * width + x) * 3;
+    if (alpha >= 1) {
+      rgb[p] = r; rgb[p + 1] = g; rgb[p + 2] = b;
+    } else {
+      const inv = 1 - alpha;
+      rgb[p] = Math.round(rgb[p] * inv + r * alpha);
+      rgb[p + 1] = Math.round(rgb[p + 1] * inv + g * alpha);
+      rgb[p + 2] = Math.round(rgb[p + 2] * inv + b * alpha);
+    }
+  };
+  const drawDigitBadge = (cx, cy, digit) => {
+    const glyph = DIGIT_3X5[digit];
+    if (!glyph) return;
+    const x0 = Math.max(0, Math.min(width - 9, Math.round(cx - 4)));
+    const y0 = Math.max(0, Math.min(height - 11, Math.round(cy - 5)));
+    // Dark high-contrast pill behind digit
+    for (let dy = 0; dy < 11; dy++) {
+      for (let dx = 0; dx < 9; dx++) {
+        setPx(x0 + dx, y0 + dy, 10, 14, 22, 0.78);
+      }
+    }
+    // Bright yellow-white 2x-ish sharp digit (or 1px crisp scaled 2x? 3x5 -> 5x7 or 1x with bold)
+    for (let gy = 0; gy < 5; gy++) {
+      for (let gx = 0; gx < 3; gx++) {
+        if (glyph[gy][gx] === '1') {
+          setPx(x0 + 2 + gx * 2, y0 + 2 + gy * 1, 255, 240, 90, 1);
+          setPx(x0 + 1 + gx * 2, y0 + 2 + gy * 1, 255, 240, 90, 1);
+        }
+      }
+    }
+  };
+
+  // Faint dotted grid lines every 100 units (1..9) + tiny bright crosshairs at intersections
+  for (let i = 1; i <= 9; i++) {
+    const gx = Math.round((i * 100 / 1000) * width);
+    const gy = Math.round((i * 100 / 1000) * height);
+    for (let y = 12; y < height - 12; y += 6) setPx(gx, y, 255, 245, 130, 0.28);
+    for (let x = 12; x < width - 12; x += 6) setPx(x, gy, 255, 245, 130, 0.28);
+  }
+  for (let ix = 1; ix <= 9; ix++) {
+    const gx = Math.round((ix * 100 / 1000) * width);
+    for (let iy = 1; iy <= 9; iy++) {
+      const gy = Math.round((iy * 100 / 1000) * height);
+      for (let d = -2; d <= 2; d++) {
+        setPx(gx + d, gy, 255, 240, 90, 0.55);
+        setPx(gx, gy + d, 255, 240, 90, 0.55);
+      }
+    }
+  }
+
+  // Edge coordinate badges: 1=100, 2=200, ..., 9=900
+  for (let i = 1; i <= 9; i++) {
+    const gx = Math.round((i * 100 / 1000) * width);
+    const gy = Math.round((i * 100 / 1000) * height);
+    drawDigitBadge(gx, 6, i);
+    drawDigitBadge(gx, height - 6, i);
+    drawDigitBadge(5, gy, i);
+    drawDigitBadge(width - 5, gy, i);
+  }
+  return frame;
+}
+

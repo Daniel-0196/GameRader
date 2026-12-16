@@ -5,7 +5,7 @@ import { constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { budgetStatus, reserveBudget, settleBudget } from '../budget.mjs';
 import { validKey } from '../ops/hk-screen.mjs';
-import { downscaleRgb, encodePngRgb } from './pixels.mjs';
+import { downscaleRgb, drawRulerOverlay, encodePngRgb } from './pixels.mjs';
 
 export const HK_ENDPOINT = 'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
 export const HK_MODEL = 'qwen3-vl-plus';
@@ -24,6 +24,7 @@ Your job: analyze the screenshot(s) (portrait 9:16 mobile game; if 2 frames are 
 
 Coordinates:
 - Normalized [x, y] integers in [0, 999] relative to the FULL image (0,0 = top-left; 999,999 = bottom-right).
+- RULER AID: The screenshot has yellow coordinate rulers along all 4 borders labeled 1..9 (where 1=100, 2=200, 3=300, 4=400, 5=500, 6=600, 7=700, 8=800, 9=900) and faint dotted gridlines at every 100 units. USE THESE RULERS to read exact X and Y coordinates accurately!
 - For merge tutorials or merge boards:
   - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers across both frames).
   - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item is covered/draped in cloth, cobwebbed, dusty, greyed, or semi-locked, it CANNOT be picked up — it MUST be "to", NEVER "from"!
@@ -188,9 +189,10 @@ export function canUseVlm(vault = DEFAULT_VAULT) {
   }
 }
 
-export function prepareVlmImage(frame, targetW = 360, targetH = 640) {
+export function prepareVlmImage(frame, targetW = 360, targetH = 640, { ruler = true } = {}) {
   const scaled = downscaleRgb(frame, targetW, targetH);
   try {
+    if (ruler) drawRulerOverlay(scaled);
     return encodePngRgb(scaled, 3);
   } finally {
     scaled.rgb.fill(0);
