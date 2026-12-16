@@ -1,0 +1,310 @@
+package com.gamerader.pilot;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Direct Frontier VLM Client for RadarPilot v6 (Gemini 3.6 Flash primary + Gemini 3.1 Pro escalation).
+ * Supports multi-turn visual failure memory (shows previous frame with blue attempt marker),
+ * multi-action followups (up to 3 safe bonus moves per call), and code-enforced safety guardrails.
+ */
+public final class PilotVlmClient {
+    private static final Pattern FORBIDDEN_RE = Pattern.compile(
+            "(?i)\\b(buy|purchase|paywall|payment|checkout|subscribe|shop|store|"
+                    + "(?:spend|pay|use|cost|buy)\\s+(?:\\d+\\s*)?(?:gem|gems|diamond|diamonds|coin|coins|cash|money)|"
+                    + "watch\\s*ad|video\\s*ad|sign\\s*in|log\\s*in|password|credit\\s*card|delete\\s*account)\\b"
+                    + "|购买|充值|支付|付款|订阅|花钻|看广告|登录账号|密码");
+
+    public static final class ActionItem {
+        public final String action; // tap | drag | wait | hold
+        public final int fx, fy, tx, ty, px, py;
+        public final int durMs;
+        public final String reason;
+
+        ActionItem(String action, int fx, int fy, int tx, int ty, int px, int py, int durMs, String reason) {
+            this.action = action;
+            this.fx = fx; this.fy = fy; this.tx = tx; this.ty = ty;
+            this.px = px; this.py = py;
+            this.durMs = durMs;
+            this.reason = reason;
+        }
+    }
+
+    public static final class Decision {
+        public final String modelUsed;
+        public final long vlmMs;
+        public final String scene;
+        public final String risk;
+        public final ActionItem primary;
+        public final List<ActionItem> followups;
+        public final PilotVisionCore.Grid grid;
+        public final String thoughtZh; // Short Chinese danmaku thought!
+        public final boolean safe;
+        public final String safetyReason;
+
+        Decision(String modelUsed, long vlmMs, String scene, String risk, ActionItem primary,
+                 List<ActionItem> followups, PilotVisionCore.Grid grid, String thoughtZh,
+                 boolean safe, String safetyReason) {
+            this.modelUsed = modelUsed;
+            this.vlmMs = vlmMs;
+            this.scene = scene;
+            this.risk = risk;
+            this.primary = primary;
+            this.followups = followups;
+            this.grid = grid;
+            this.thoughtZh = thoughtZh;
+            this.safe = safe;
+            this.safetyReason = safetyReason;
+        }
+    }
+
+    private static String systemPrompt(String genre) {
+        String rules;
+        if ("match3".equals(genre)) {
+            rules = "MATCH-3 RULES (e.g. Royal Match): Swap TWO adjacent gems 1 cell apart (duration_ms=260) prioritizing booster combos > 5-in-a-row > T/L > 2x2 > 4-in-a-row > obstacle-adjacent 3-match. On Castle/Hub meta screens tap Tasks/Hammer/Renovate/Play/Level N. Never pay coins/money for extra moves.";
+        } else if ("board_dice".equals(genre)) {
+            rules = "BOARD-DICE RULES (e.g. Monopoly GO!): Tap bottom-center GO/Roll button (never drag). In Shutdown tap glowing red/yellow landmark target; in Bank Heist tap vault doors; in Meta tap Build/Landmark/free Quick Wins. Tap Play as Guest/Accept; never login or buy packs.";
+        } else {
+            rules = "MERGE-2 RULES (Tasty/Foodstars/Flambé/Yumtopia):\n"
+                    + "1. Check EVERY tile carefully. NEVER hallucinate a pair when items look different!\n"
+                    + "2. GENERATORS (发射器): Any bag/pouch/seed packet/basket/stall with lightning bolt ⚡ or sparkle glow (or tutorial hand pointing at 1 tile) -> action='tap' its exact center to spawn items! NEVER drag a generator!\n"
+                    + "3. Priority: (a) Tutorial hand pointing at 1 tile -> tap that tile; (b) Green checkmark / Serve customer order -> tap; (c) Two genuinely IDENTICAL items -> action='drag' FROM bright unlocked item TO matching twin; (d) No identical pair -> tap glowing generator/coins; (e) Meta/Town -> tap glowing Day/Tasks/Hammer/Play/Renovate button.";
+        }
+        return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. Portrait 9:16 screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).\n"
+                + rules + "\n"
+                + "STRICT SAFETY: NEVER tap real-money prices ($/¥/€/£), shop offers, spend-gems, watch-ad, or account login. If only paid/ad/login exists, set risk='payment'|'ad'|'account' and action='hold' (or tap free X/Guest with risk='safe').\n"
+                + "MULTI-ACTION: When 1..3 additional obvious safe moves exist right now (e.g. extra identical merge pairs or 2-3 rapid generator/dice/Continue taps), include them in 'followups'.\n"
+                + "Output ONLY raw valid JSON (no markdown, 'thought_zh' must be <=20 Chinese chars describing what you see & will do):\n"
+                + "{\"scene\":\"tutorial|board|meta|minigame|story|popup|title|terms|loading\",\"risk\":\"safe|payment|account|ad\","
+                + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":340,"
+                + "\"grid\":null,\"followups\":[],\"thought_zh\":\"点黄色种子袋产出食材\",\"reason\":\"short\"}";
+    }
+
+    public static Decision plan(
+            String endpoint,
+            String apiKey,
+            String model,
+            boolean isStrong,
+            String gameName,
+            String genre,
+            String curJpegB64,
+            String prevMarkedJpegB64,
+            List<String> recentHistory,
+            String feedback
+    ) throws Exception {
+        long t0 = System.currentTimeMillis();
+        JSONArray userContent = new JSONArray();
+        if (prevMarkedJpegB64 != null) {
+            userContent.put(new JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64)));
+        }
+        userContent.put(new JSONObject()
+                .put("type", "image_url")
+                .put("image_url", new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64)));
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Game: ").append(gameName).append(" | Genre: ").append(genre).append("\n");
+        if (prevMarkedJpegB64 != null) {
+            sb.append("Image 1 = previous screen with a BLUE circle/line showing our last attempt; Image 2 = CURRENT screen right now.\n");
+        } else {
+            sb.append("Image 1 = CURRENT screen right now. If a merge-2 grid is clearly visible, estimate grid:[x0,y0,x1,y1,cols,rows] in 0..999.\n");
+        }
+        if (recentHistory != null && !recentHistory.isEmpty()) {
+            sb.append("Recent steps: ").append(String.join(" | ", recentHistory)).append("\n");
+        }
+        if (feedback != null && !feedback.isEmpty()) {
+            sb.append("CORRECTION REQUIRED: ").append(feedback).append("\n");
+        }
+        sb.append("Output ONE compact JSON object.");
+        userContent.put(new JSONObject().put("type", "text").put("text", sb.toString()));
+
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        payload.put("temperature", 0);
+        payload.put("max_tokens", isStrong ? 1024 : 600);
+        if (model.toLowerCase().startsWith("gemini-")) {
+            payload.put("reasoning_effort", isStrong ? "low" : "minimal");
+        } else if (model.toLowerCase().startsWith("doubao-seed")) {
+            payload.put("thinking", new JSONObject().put("type", "disabled"));
+        }
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre)));
+        msgs.put(new JSONObject().put("role", "user").put("content", userContent));
+        payload.put("messages", msgs);
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout(20_000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+
+        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(bodyBytes);
+        }
+
+        int code = conn.getResponseCode();
+        InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+        String resp = readAll(is);
+        conn.disconnect();
+        if (code != 200) {
+            String hint = resp == null ? "" : resp.replaceAll("\\s+", " ").replaceAll("sk-[A-Za-z0-9_-]+", "***");
+            if (hint.length() > 72) hint = hint.substring(0, 72) + "…";
+            throw new RuntimeException("HTTP " + code + (hint.isEmpty() ? "" : ": " + hint));
+        }
+
+        long vlmMs = System.currentTimeMillis() - t0;
+        JSONObject root = new JSONObject(resp);
+        String raw = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "").trim();
+        if (raw.startsWith("```")) {
+            raw = raw.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+        }
+        int brace = raw.indexOf('{');
+        int endBrace = raw.lastIndexOf('}');
+        if (brace >= 0 && endBrace > brace) {
+            raw = raw.substring(brace, endBrace + 1);
+        }
+        JSONObject obj = new JSONObject(raw);
+
+        String scene = obj.optString("scene", "board");
+        String risk = obj.optString("risk", "safe");
+        String action = obj.optString("action", "wait");
+        String reason = obj.optString("reason", action);
+        String thoughtZh = obj.optString("thought_zh", reason);
+        int dur = Math.max(180, Math.min(800, obj.optInt("duration_ms", "match3".equals(genre) ? 240 : 340)));
+
+        int[] pt = parsePt(obj.optJSONArray("point"));
+        int[] fr = parsePt(obj.optJSONArray("from"));
+        int[] to = parsePt(obj.optJSONArray("to"));
+        if ("tap".equals(action) && pt == null && fr != null) pt = fr;
+
+        ActionItem primary;
+        if ("drag".equals(action) && fr != null && to != null && Math.hypot(to[0] - fr[0], to[1] - fr[1]) >= 35) {
+            primary = new ActionItem("drag", fr[0], fr[1], to[0], to[1], -1, -1, dur, reason);
+        } else if ("tap".equals(action) && pt != null) {
+            primary = new ActionItem("tap", -1, -1, -1, -1, pt[0], pt[1], 60, reason);
+        } else if ("wait".equals(action)) {
+            primary = new ActionItem("wait", -1, -1, -1, -1, -1, -1, 0, reason);
+        } else {
+            primary = new ActionItem("hold", -1, -1, -1, -1, -1, -1, 0, reason);
+        }
+
+        // Safety gate
+        boolean safe = true;
+        String safetyReason = "ok";
+        if (!"wait".equals(primary.action) && !"hold".equals(primary.action)) {
+            if (!"safe".equals(risk)) {
+                safe = false;
+                safetyReason = "risk_" + risk;
+            } else if (FORBIDDEN_RE.matcher(reason + " " + thoughtZh).find()) {
+                safe = false;
+                safetyReason = "forbidden_intent";
+            }
+        }
+
+        // Followups (up to 3 safe bonus moves)
+        List<ActionItem> followups = new ArrayList<>();
+        JSONArray fArr = obj.optJSONArray("followups");
+        if (safe && fArr != null) {
+            for (int i = 0; i < Math.min(3, fArr.length()); i++) {
+                JSONObject fo = fArr.optJSONObject(i);
+                if (fo == null) continue;
+                String fa = fo.optString("action", "");
+                String frsn = fo.optString("reason", "连击动作");
+                if (FORBIDDEN_RE.matcher(frsn).find()) continue;
+                if ("drag".equals(fa)) {
+                    int[] ff = parsePt(fo.optJSONArray("from"));
+                    int[] ft = parsePt(fo.optJSONArray("to"));
+                    if (ff != null && ft != null && Math.hypot(ft[0] - ff[0], ft[1] - ff[1]) >= 35) {
+                        followups.add(new ActionItem("drag", ff[0], ff[1], ft[0], ft[1], -1, -1, dur, frsn));
+                    }
+                } else if ("tap".equals(fa)) {
+                    int[] fp = parsePt(fo.optJSONArray("point"));
+                    if (fp != null) {
+                        followups.add(new ActionItem("tap", -1, -1, -1, -1, fp[0], fp[1], 60, frsn));
+                    }
+                }
+            }
+        }
+
+        PilotVisionCore.Grid grid = null;
+        JSONArray ga = obj.optJSONArray("grid");
+        if (ga != null && ga.length() == 6) {
+            int gx0 = ga.optInt(0, -1), gy0 = ga.optInt(1, -1), gx1 = ga.optInt(2, -1), gy1 = ga.optInt(3, -1);
+            int cols = ga.optInt(4, 0), rows = ga.optInt(5, 0);
+            if (gx0 >= 0 && gy0 >= 50 && gx1 > gx0 + 200 && gx1 <= 999 && gy1 > gy0 + 200 && gy1 <= 999
+                    && cols >= 4 && cols <= 10 && rows >= 4 && rows <= 12) {
+                grid = new PilotVisionCore.Grid(gx0, gy0, gx1, gy1, cols, rows);
+            }
+        }
+
+        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, safe, safetyReason);
+    }
+
+    public static long ping(String endpoint, String apiKey, String model) throws Exception {
+        long t0 = System.currentTimeMillis();
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        payload.put("max_tokens", 16);
+        if (model.toLowerCase().startsWith("gemini-")) {
+            payload.put("reasoning_effort", "minimal");
+        }
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
+        payload.put("messages", msgs);
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(8_000);
+        conn.setReadTimeout(12_000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = conn.getResponseCode();
+        InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+        String resp = readAll(is);
+        conn.disconnect();
+        if (code != 200) {
+            String hint = resp == null ? "" : resp.replaceAll("\\s+", " ").replaceAll("sk-[A-Za-z0-9_-]+", "***");
+            if (hint.length() > 72) hint = hint.substring(0, 72) + "…";
+            throw new RuntimeException("HTTP " + code + (hint.isEmpty() ? "" : ": " + hint));
+        }
+        return System.currentTimeMillis() - t0;
+    }
+
+    private static int[] parsePt(JSONArray a) {
+        if (a == null || a.length() != 2) return null;
+        double dx = a.optDouble(0, -1), dy = a.optDouble(1, -1);
+        if (Double.isNaN(dx) || Double.isNaN(dy)) return null;
+        int x = (int) Math.round(dx), y = (int) Math.round(dy);
+        if (x < 0 || x > 999 || y < 0 || y > 999) return null;
+        return new int[]{x, y};
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+        }
+        return sb.toString();
+    }
+}
