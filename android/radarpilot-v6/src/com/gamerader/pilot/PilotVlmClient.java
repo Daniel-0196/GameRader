@@ -50,12 +50,14 @@ public final class PilotVlmClient {
         public final List<ActionItem> followups;
         public final PilotVisionCore.Grid grid;
         public final String thoughtZh; // Short Chinese danmaku thought!
+        public final String progress;  // Visible level/energy/coins/objective
+        public final String activity;  // Newly spotted live-ops event / pass / tournament banner or null
         public final boolean safe;
         public final String safetyReason;
 
         Decision(String modelUsed, long vlmMs, String scene, String risk, ActionItem primary,
                  List<ActionItem> followups, PilotVisionCore.Grid grid, String thoughtZh,
-                 boolean safe, String safetyReason) {
+                 String progress, String activity, boolean safe, String safetyReason) {
             this.modelUsed = modelUsed;
             this.vlmMs = vlmMs;
             this.scene = scene;
@@ -64,6 +66,8 @@ public final class PilotVlmClient {
             this.followups = followups;
             this.grid = grid;
             this.thoughtZh = thoughtZh;
+            this.progress = progress;
+            this.activity = activity;
             this.safe = safe;
             this.safetyReason = safetyReason;
         }
@@ -85,10 +89,10 @@ public final class PilotVlmClient {
                 + rules + "\n"
                 + "STRICT SAFETY: NEVER tap real-money prices ($/¥/€/£), shop offers, spend-gems, watch-ad, or account login. If only paid/ad/login exists, set risk='payment'|'ad'|'account' and action='hold' (or tap free X/Guest with risk='safe').\n"
                 + "MULTI-ACTION: When 1..3 additional obvious safe moves exist right now (e.g. extra identical merge pairs or 2-3 rapid generator/dice/Continue taps), include them in 'followups'.\n"
-                + "Output ONLY raw valid JSON (no markdown, 'thought_zh' must be <=20 Chinese chars describing what you see & will do):\n"
-                + "{\"scene\":\"tutorial|board|meta|minigame|story|popup|title|terms|loading\",\"risk\":\"safe|payment|account|ad\","
+                + "Output ONLY raw valid JSON (no markdown, 'thought_zh' <=20 Chinese chars, 'progress' = visible level/energy/coins or null, 'activity' = live-ops event/pass/tournament title if visible else null):\n"
+                + "{\"scene\":\"tutorial|board|meta|minigame|event|story|popup|title|terms|loading\",\"risk\":\"safe|payment|account|ad\","
                 + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":340,"
-                + "\"grid\":null,\"followups\":[],\"thought_zh\":\"点黄色种子袋产出食材\",\"reason\":\"short\"}";
+                + "\"grid\":null,\"followups\":[],\"progress\":\"Lv.1 · 体力100\",\"activity\":null,\"thought_zh\":\"点黄色种子袋产出食材\",\"reason\":\"short\"}";
     }
 
     public static Decision plan(
@@ -101,21 +105,26 @@ public final class PilotVlmClient {
             String curJpegB64,
             String prevMarkedJpegB64,
             List<String> recentHistory,
-            String feedback
+            String feedback,
+            String managerHint
     ) throws Exception {
         long t0 = System.currentTimeMillis();
+        boolean isOpenAi = endpoint != null && endpoint.toLowerCase().contains("openai.com");
         JSONArray userContent = new JSONArray();
         if (prevMarkedJpegB64 != null) {
-            userContent.put(new JSONObject()
-                    .put("type", "image_url")
-                    .put("image_url", new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64)));
+            JSONObject iu1 = new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64);
+            if (isOpenAi) iu1.put("detail", "high");
+            userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu1));
         }
-        userContent.put(new JSONObject()
-                .put("type", "image_url")
-                .put("image_url", new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64)));
+        JSONObject iu2 = new JSONObject().put("url", "data:image/jpeg;base64," + curJpegB64);
+        if (isOpenAi) iu2.put("detail", "high");
+        userContent.put(new JSONObject().put("type", "image_url").put("image_url", iu2));
 
         StringBuilder sb = new StringBuilder();
         sb.append("Game: ").append(gameName).append(" | Genre: ").append(genre).append("\n");
+        if (managerHint != null && !managerHint.isEmpty()) {
+            sb.append("Server Manager Hint: ").append(managerHint).append("\n");
+        }
         if (prevMarkedJpegB64 != null) {
             sb.append("Image 1 = previous screen with a BLUE circle/line showing our last attempt; Image 2 = CURRENT screen right now.\n");
         } else {
@@ -132,33 +141,47 @@ public final class PilotVlmClient {
 
         JSONObject payload = new JSONObject();
         payload.put("model", model);
-        payload.put("temperature", 0);
-        int maxTok = isStrong ? 1024 : 600;
-        payload.put("max_tokens", maxTok);
+        int maxTok = isStrong ? 1200 : 700;
         String lowerModel = model.toLowerCase();
-        if (lowerModel.startsWith("gemini-")) {
-            payload.put("reasoning_effort", isStrong ? "low" : "low");
-        } else if (lowerModel.startsWith("doubao-seed")) {
-            payload.put("thinking", new JSONObject().put("type", "disabled"));
+        boolean isGpt5Family = lowerModel.startsWith("gpt-5") || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
+        if (isGpt5Family) {
+            payload.put("max_completion_tokens", maxTok);
+            payload.put("reasoning_effort", isStrong ? "medium" : "low");
+        } else {
+            payload.put("temperature", 0);
+            payload.put("max_tokens", maxTok);
+            if (lowerModel.startsWith("gemini-")) {
+                payload.put("reasoning_effort", "low");
+            } else if (lowerModel.startsWith("doubao-seed")) {
+                payload.put("thinking", new JSONObject().put("type", "disabled"));
+            }
         }
         JSONArray msgs = new JSONArray();
         msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre)));
         msgs.put(new JSONObject().put("role", "user").put("content", userContent));
         payload.put("messages", msgs);
 
-        HttpResp hr = postJson(endpoint, apiKey, payload, 10_000, 22_000);
-        // Universal OpenAI-compatible fallback on HTTP 400 (strip optional thinking/max_tokens quirks)
+        HttpResp hr = postJson(endpoint, apiKey, payload, 10_000, 25_000);
+        // Universal OpenAI-compatible fallback on HTTP 400 (strip optional thinking/temperature/max_tokens quirks)
         if (hr.code == 400) {
             boolean changed = false;
             if (payload.has("reasoning_effort")) { payload.remove("reasoning_effort"); changed = true; }
             if (payload.has("thinking")) { payload.remove("thinking"); changed = true; }
+            if (hr.body != null && hr.body.contains("temperature") && payload.has("temperature")) {
+                payload.remove("temperature");
+                changed = true;
+            }
             if (hr.body != null && hr.body.contains("max_completion_tokens") && payload.has("max_tokens")) {
                 payload.remove("max_tokens");
                 payload.put("max_completion_tokens", maxTok);
                 changed = true;
+            } else if (hr.body != null && hr.body.contains("max_tokens") && payload.has("max_completion_tokens")) {
+                payload.remove("max_completion_tokens");
+                payload.put("max_tokens", maxTok);
+                changed = true;
             }
             if (changed) {
-                hr = postJson(endpoint, apiKey, payload, 10_000, 22_000);
+                hr = postJson(endpoint, apiKey, payload, 10_000, 25_000);
             }
         }
         if (hr.code != 200) {
@@ -184,6 +207,10 @@ public final class PilotVlmClient {
         String action = obj.optString("action", "wait");
         String reason = obj.optString("reason", action);
         String thoughtZh = obj.optString("thought_zh", reason);
+        String progress = obj.isNull("progress") ? null : obj.optString("progress", "").trim();
+        if (progress != null && (progress.isEmpty() || "null".equalsIgnoreCase(progress))) progress = null;
+        String activity = obj.isNull("activity") ? null : obj.optString("activity", "").trim();
+        if (activity != null && (activity.isEmpty() || "null".equalsIgnoreCase(activity) || "none".equalsIgnoreCase(activity))) activity = null;
         int dur = Math.max(180, Math.min(800, obj.optInt("duration_ms", "match3".equals(genre) ? 240 : 340)));
 
         int[] pt = parsePt(obj.optJSONArray("point"));
@@ -251,7 +278,7 @@ public final class PilotVlmClient {
             }
         }
 
-        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, safe, safetyReason);
+        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, progress, activity, safe, safetyReason);
     }
 
     private static final class HttpResp {
@@ -289,7 +316,12 @@ public final class PilotVlmClient {
         long t0 = System.currentTimeMillis();
         JSONObject payload = new JSONObject();
         payload.put("model", model);
-        payload.put("max_tokens", 16);
+        String lm = model == null ? "" : model.toLowerCase();
+        if (lm.startsWith("gpt-5") || lm.startsWith("o1") || lm.startsWith("o3") || lm.startsWith("o4")) {
+            payload.put("max_completion_tokens", 16);
+        } else {
+            payload.put("max_tokens", 16);
+        }
         JSONArray msgs = new JSONArray();
         msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
         payload.put("messages", msgs);

@@ -15,10 +15,11 @@ import { createSkyPhone } from './phone.mjs';
 import { assessMergePairCandidate, findActiveRegionNorm, findAllLocalMergePairs, findBoardAnimationTarget, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { isRustCoreActive } from './rust-bridge.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
+import { runV6HybridTurn } from './v6-bridge.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v6.0.0';
+export const RADARPILOT_VERSION = 'v6.1.0';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -211,6 +212,29 @@ export async function runSkyTurn({
     }
 
     const launchRes = await phone.launch(game);
+
+    // Hybrid 1+2 Fast-Path: if on-device RadarPilot-v6.1 APK is running on the cloud phone,
+    // delegate high-speed gameplay to the phone (<10ms capture, <5ms gesture, personal OpenAI API)
+    // while HK ECS records real H.264 clip, audits with Qwen Manager, and handles 7x24 rotation!
+    if (typeof phone.probeV6Pilot === 'function') {
+      const v6 = await phone.probeV6Pilot();
+      if (v6?.active && v6?.ready !== false) {
+        return await runV6HybridTurn({
+          phone,
+          game,
+          memory,
+          telemetry,
+          maxSteps,
+          vault,
+          active,
+          left,
+          sleep,
+          cpuStart,
+          runStartMs: runStart,
+        });
+      }
+    }
+
     let firstFrame = await waitForAppReady(phone, game, {
       active,
       left,

@@ -223,7 +223,7 @@ export function evaluateSafety(decision, gameMemory = null) {
   return { allowed: true, passive: false, code: 'ok' };
 }
 
-function readVaultKey(vault) {
+export function readVaultKey(vault) {
   const keyPath = join(vault, 'pilot-hk.key');
   const st = lstatSync(keyPath, { throwIfNoEntry: false });
   if (!st || !st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size > 150) {

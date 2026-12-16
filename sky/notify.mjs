@@ -182,6 +182,10 @@ export function extractSnapshot(status) {
  */
 function fmtPilotTag(sky, run) {
   const ver = run?.pilotVersion || sky?.pilotVersion || RADARPILOT_VERSION;
+  if (run?.mode === 'v6-hybrid' || String(ver).includes('hybrid')) {
+    const pm = run?.phoneModel ? String(run.phoneModel).replace(/^.*\//, '').slice(0, 16) : 'OpenAI';
+    return `RadarPilot ${ver} (端侧${pm} + 云端Qwen管家)`;
+  }
   const accel = run?.rustCore === false ? 'Pure-JS' : 'Rust SIMD128';
   return `RadarPilot ${ver} (${accel})`;
 }
@@ -565,8 +569,15 @@ export function formatGameMiniReport(status, { imgKey = '', mediaLinks = null, r
     `- **本轮实机**：确认 **${sConfirmed} / ${sSent}** 步（耗时 ${durStr}${burstTag} · VLM ${sVlm} 次 · 花费 ${turnCost} · 结束：\`${endTag}\`）`,
     `- **累计进度**：${gm.coreLabel} **${coreCnt}** · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${progParts.length ? ` · ${progParts.join(' / ')}` : ''}`,
   ];
+  if (run.qwenEvent) {
+    lines.push(`- **🎯 发现活动**：**${cleanText(run.qwenEvent, 48)}**`);
+  }
+  if (run.qwenSummary) {
+    const hintStr = run.qwenNextHint ? `（下局提示：${cleanText(run.qwenNextHint, 52)}）` : '';
+    lines.push(`- **🧭 云端 Qwen 管家**：${cleanText(run.qwenSummary, 64)}${hintStr}`);
+  }
   if (budget) {
-    lines.push(`- **额度余额**：剩余 **${fmtRmb(budget.availableRmb)}** / ${fmtRmb(budget.limitRmb)}（已用 ${fmtRmb(budget.spentRmb)}）${roundProgress ? `　·　**本轮进度**：${roundProgress}` : ''}`);
+    lines.push(`- **云端 Qwen 额度**：剩余 **${fmtRmb(budget.availableRmb)}** / ${fmtRmb(budget.limitRmb)}（已用 ${fmtRmb(budget.spentRmb)}）${roundProgress ? `　·　**本轮进度**：${roundProgress}` : ''}`);
   }
   const gameSteps = (tel.recentSteps || []).filter(s => s.game === gameId).slice(-3).reverse();
   if (gameSteps.length) {

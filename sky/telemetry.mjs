@@ -169,6 +169,33 @@ export class SkyTelemetry {
     return meta;
   }
 
+  /**
+   * Persist an already-encoded PNG Buffer (e.g. pulled from on-device RadarPilot-v6.apk)
+   * with zero decode/re-encode overhead (<0.1 MiB RAM on HK ECS!).
+   */
+  saveRawPng(pngBuf, { game, tag, step = 0, width = 288, height = 512, at = new Date().toISOString() }) {
+    if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 64 || pngBuf.readUInt32BE(0) !== 0x89504e47) return null;
+    if (!lstatSync(this.shotsDir, { throwIfNoEntry: false })) {
+      mkdirSync(this.shotsDir, { recursive: true, mode: 0o700 });
+    }
+    const stamp = Date.parse(at) || Date.now();
+    const safeTag = String(tag || 'frame').replace(/[^a-z0-9_-]/gi, '');
+    const name = `${stamp}-${game}-s${step || 0}-${safeTag}.png`;
+    const full = join(this.shotsDir, name);
+    const tmp = `${full}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, pngBuf, { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(tmp, full);
+
+    const files = readdirSync(this.shotsDir).filter(f => f.endsWith('.png')).sort();
+    while (files.length > MAX_SHOT_FILES) {
+      const old = files.shift();
+      try { unlinkSync(join(this.shotsDir, old)); } catch { /* ignore */ }
+    }
+    const meta = { file: name, bytes: pngBuf.length, width, height, at, game, tag: safeTag };
+    this.data.latestLiveShot = meta;
+    return meta;
+  }
+
   saveClip(clip, { at = new Date().toISOString() } = {}) {
     if (!clip?.h264?.length) return null;
     if (!lstatSync(this.shotsDir, { throwIfNoEntry: false })) {

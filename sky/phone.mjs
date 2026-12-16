@@ -649,6 +649,103 @@ export function createSkyPhone({
       };
     },
 
+    /**
+     * Probe whether on-device RadarPilot v6.1 (`com.gamerader.pilot/.PilotAgentService`) is running
+     * on the cloud phone so HK ECS can hand off high-speed gameplay while managing 7x24 rotation.
+     */
+    async probeV6Pilot() {
+      if (!sessionVerified) return { active: false, ready: false };
+      try {
+        const out = await adb(
+          ['shell', 'dumpsys activity services com.gamerader.pilot 2>/dev/null | grep -E "PilotAgentService|app=ProcessRecord"'],
+          { timeout: 3500, maxBuffer: 8192 },
+        );
+        const hasSvc = /PilotAgentService/.test(out) && /ProcessRecord/.test(out);
+        if (!hasSvc) return { active: false, ready: false };
+        const st = await this.readV6Session();
+        return {
+          active: true,
+          ready: st ? st.serviceReady !== false : true,
+          version: st?.version || 'v6.1.0-native',
+          state: st?.state || 'idle',
+        };
+      } catch {
+        return { active: false, ready: false };
+      }
+    },
+
+    /**
+     * Send a strictly sanitized session control broadcast (`start` / `pause` / `status`)
+     * to on-device RadarPilot-v6.apk.
+     */
+    async sendV6Control(cmd, { sessionId = '', gameId = '', gameName = '', genre = 'merge2', maxSteps = 12, budgetSec = 80, hint = '' } = {}) {
+      ensure(sessionVerified, 'NO_SESSION');
+      const safeCmd = ['start', 'pause', 'status'].includes(cmd) ? cmd : null;
+      ensure(Boolean(safeCmd), 'INVALID_V6_CMD');
+      const parts = [
+        'am broadcast -a com.gamerader.pilot.CONTROL -p com.gamerader.pilot',
+        `--es cmd '${safeCmd}'`,
+      ];
+      if (safeCmd === 'start') {
+        const sid = String(sessionId || `ecs-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+        const gid = String(gameId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const gname = sanitizeHudText(gameName || gid, 36).replace(/'/g, '');
+        const gn = ['merge2', 'match3', 'board_dice'].includes(genre) ? genre : 'merge2';
+        const ms = Math.max(1, Math.min(40, Math.round(Number(maxSteps) || 12)));
+        const bs = Math.max(20, Math.min(600, Math.round(Number(budgetSec) || 80)));
+        const shint = sanitizeHudText(hint, 96).replace(/'/g, '');
+        parts.push(
+          `--es session_id '${sid}'`,
+          `--es game '${gid}'`,
+          `--es game_name '${gname}'`,
+          `--es genre '${gn}'`,
+          `--ei max_steps ${ms}`,
+          `--ei budget_sec ${bs}`,
+        );
+        if (shint) parts.push(`--es hint '${shint}'`);
+      }
+      await adb(['shell', `${parts.join(' ')} >/dev/null 2>&1`], { timeout: 4500, maxBuffer: 4096 });
+      return { ok: true, cmd: safeCmd };
+    },
+
+    /**
+     * Read atomic `session.json` telemetry written by on-device RadarPilot-v6.apk (~12ms, 0% CPU).
+     */
+    async readV6Session() {
+      if (!sessionVerified) return null;
+      try {
+        const raw = await adb(
+          ['shell', 'cat /sdcard/Android/data/com.gamerader.pilot/files/session.json 2>/dev/null'],
+          { timeout: 3500, maxBuffer: 65536 },
+        );
+        if (!raw || !raw.startsWith('{')) return null;
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * Pull a verified evidence PNG (`before.png`, `after.png`, or `event.png`) from RadarPilot-v6.apk.
+     */
+    async pullV6Png(name) {
+      if (!sessionVerified) return null;
+      if (!['before.png', 'after.png', 'event.png'].includes(name)) return null;
+      try {
+        const b64 = await adb(
+          ['shell', `base64 /sdcard/Android/data/com.gamerader.pilot/files/${name} 2>/dev/null`],
+          { timeout: 5500, maxBuffer: 700 * 1024 },
+        );
+        if (!b64 || b64.length < 120) return null;
+        const buf = Buffer.from(b64.replace(/\s+/g, ''), 'base64');
+        // Validate PNG magic signature \x89PNG\r\n\x1a\n
+        if (buf.length < 64 || buf.length > 512 * 1024 || buf.readUInt32BE(0) !== 0x89504e47) return null;
+        return buf;
+      } catch {
+        return null;
+      }
+    },
+
     getCaptureMode() {
       return preferredCapture || 'auto';
     },

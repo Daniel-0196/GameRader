@@ -39,18 +39,18 @@ public final class MainActivity extends Activity {
     }
 
     private static final String[] PROVIDER_LABELS = new String[]{
-            "Google AI Studio（个人 Gemini · 香港直连推荐）",
+            "OpenAI 官方（推荐 · 个人 GPT-5.4 / GPT-4.1）",
+            "Google AI Studio（个人 Gemini · 香港直连）",
             "OpenRouter（一个个人 Key 切 Gemini/GPT/豆包）",
             "火山引擎方舟（个人豆包视觉 · 支付宝充值）",
-            "OpenAI 官方（个人 GPT 视觉）",
             "阿里云百炼 DashScope（个人千问）",
             "自定义 OpenAI 兼容接口"
     };
     private static final String[][] PROVIDER_PRESETS = new String[][]{
+            {"https://api.openai.com/v1/chat/completions", "gpt-5.4", "gpt-5.4"},
             {"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash", "gemini-2.5-pro"},
             {"https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.5-flash", "google/gemini-2.5-pro"},
             {"https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1-6-vision-250815", "doubao-seed-2-0-pro"},
-            {"https://api.openai.com/v1/chat/completions", "gpt-4.1-mini", "gpt-4.1"},
             {"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-vl-max-latest", "qwen-vl-max-latest"},
             {null, null, null}
     };
@@ -93,14 +93,14 @@ public final class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("RadarPilot v6.0");
+        title.setText("RadarPilot v6.1");
         title.setTextColor(Color.parseColor("#F8FAFC"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         title.getPaint().setFakeBoldText(true);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("端侧原生自主玩游戏引擎 · <10ms看图 · <5ms触控 · 弹幕 + 蓝色拖尾");
+        subtitle.setText("端侧 OpenAI 极速操控 · 云端 Qwen 24h 管家 · 弹幕 + 蓝色拖尾");
         subtitle.setTextColor(Color.parseColor("#7DD3FC"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -171,17 +171,17 @@ public final class MainActivity extends Activity {
         endpointEt = makeEditText(sp.getString(PilotAgentService.KEY_ENDPOINT, PilotAgentService.DEFAULT_ENDPOINT), false);
         cfgCard.addView(endpointEt);
 
-        cfgCard.addView(fieldLabel("个人 API Key（本地隐藏存储，支持 Gemini / OpenRouter / 火山 / OpenAI 等）"));
+        cfgCard.addView(fieldLabel("个人 API Key（本地隐藏存储，粘贴你的 OpenAI sk-proj-... Key）"));
         apiKeyEt = makeEditText(sp.getString(PilotAgentService.KEY_API_KEY, ""), true);
-        apiKeyEt.setHint("AIza... 或 sk-... (粘贴你的个人 Key)");
+        apiKeyEt.setHint("sk-proj-... (粘贴你的个人 OpenAI Key)");
         apiKeyEt.setHintTextColor(Color.parseColor("#64748B"));
         cfgCard.addView(apiKeyEt);
 
-        cfgCard.addView(fieldLabel("主视觉模型（快/准，例如 gemini-2.5-flash / gemini-3-flash-preview）"));
+        cfgCard.addView(fieldLabel("主视觉模型（推荐 gpt-5.4 或 gpt-4.1）"));
         fastModelEt = makeEditText(sp.getString(PilotAgentService.KEY_FAST_MODEL, PilotAgentService.DEFAULT_FAST_MODEL), false);
         cfgCard.addView(fastModelEt);
 
-        cfgCard.addView(fieldLabel("纠错升级模型（失败自动升级，例如 gemini-2.5-pro / gemini-3.1-pro-preview）"));
+        cfgCard.addView(fieldLabel("纠错升级模型（失败自动切换中等推理复盘 · 推荐 gpt-5.4）"));
         strongModelEt = makeEditText(sp.getString(PilotAgentService.KEY_STRONG_MODEL, PilotAgentService.DEFAULT_STRONG_MODEL), false);
         cfgCard.addView(strongModelEt);
 
