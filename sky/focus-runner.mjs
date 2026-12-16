@@ -98,9 +98,23 @@ async function main() {
     if (!session.game) {
       session.game = sky.game;
     } else if (sky.game !== session.game) {
-      // Focus window expired cleanly and rotated on HK; let next 10-min slot own the new game
-      session.stopWhy = 'rotated_to_' + sky.game;
-      break;
+      // Previous game's focus slot ended and HK already ran Burst 1 of the new game!
+      // If we still have >= 4 min left in our wall-clock budget, adopt the new game so report & screenshot match 100%!
+      if (Date.now() < deadlineMs - 4 * 60_000) {
+        session.game = sky.game;
+        session.bursts = 0;
+        session.stepsExecuted = 0;
+        session.actionsSent = 0;
+        session.actionsConfirmed = 0;
+        session.vlmCalls = 0;
+        session.costMicros = 0;
+        zeroConfirmedStreak = 0;
+      } else {
+        session.stopWhy = 'rotated_to_' + sky.game;
+        // Do NOT send a mismatched report pairing old game's title with the newly rotated game's screenshot
+        opts.skipNotify = true;
+        break;
+      }
     }
 
     session.bursts++;
