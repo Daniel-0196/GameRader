@@ -38,13 +38,30 @@ const SCENE_LABEL = {
   loading: '加载中',
 };
 
-function stageLabel(gameId, stage) {
-  const gm = skyGenreMeta(gameId);
-  if (stage === 'active_play') return gm.stageActiveLabel;
-  if (stage === 'tutorial') return '新手引导中';
-  if (stage === 'onboarding') return '启动/初始化';
-  if (stage === 'blocked') return '暂停/冷却';
-  return stage || '—';
+const GAME_SHORT = {
+  tasty: 'Tasty',
+  foodstars: 'Foodstars',
+  flambe: 'Flambé',
+  yumtopia: 'Yumtopia',
+  royalmatch: 'Royal Match',
+  monopolygo: 'Monopoly GO',
+  gossip: 'Gossip',
+};
+
+const GENRE_COLOR = {
+  merge2: 'blue',
+  match3: 'purple',
+  board_dice: 'orange',
+};
+
+function stageBadge(gameId, g, inst) {
+  if (!g && inst && !inst.installed) return { text: '未安装', color: 'neutral' };
+  if (!g) return { text: '待探测', color: 'neutral' };
+  if (g.lastBlocker?.code === 'app_blank') return { text: '白屏冷却', color: 'red' };
+  if (g.stage === 'active_play') return { text: '推进中', color: 'green' };
+  if (g.stage === 'tutorial') return { text: '引导中', color: 'turquoise' };
+  if (g.stage === 'blocked') return { text: '暂停冷却', color: 'orange' };
+  return { text: '初始化', color: 'neutral' };
 }
 
 function cstTime(iso, withDate = false) {
@@ -144,7 +161,8 @@ export function extractSnapshot(status) {
 }
 
 /**
- * Format a clean, genre-aware Feishu Interactive Card for SkyEngine live progress + Meta play + budget consumption.
+ * Format a Feishu Card JSON 2.0 executive dashboard with KPI columns, VChart stacked bar chart,
+ * and native structured tables for all 6 games, Meta-play progress, budget, and recent actions.
  */
 export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey = '', imgCaption = '', now = new Date() } = {}) {
   const sky = status?.sky;
@@ -181,138 +199,260 @@ export function formatSkyCard(status, { prevState = null, timerInfo = '', imgKey
 
   const savePct = Number(((totals.vlmSaveRatio || 0) * 100).toFixed(1));
   const avgFen = totals.avgCostFenPerAction ?? 0;
-  const kpiLines = [
-    `**状态**：${statusBadge}　·　**累计轮次**：${totals.turns || 0}${fmtDelta(totals.turns, prevState?.turns, '+')}`,
-    `**实机验证推进**：**${totals.actionsConfirmed || 0}** / ${totals.actionsSent || 0} 步${fmtDelta(totals.actionsConfirmed, prevState?.actionsConfirmed, '+')}（核心玩法 **${coreTotal}**${fmtDelta(coreTotal, prevCoreTotal, '+')} · Meta/引导/活动 **${metaTotal}**）`,
-    `**零 VLM 节省**：**${savePct}%**（Tier-0 命中 ${totals.tier0Hits || 0} + Tier-1 本地求解 ${totals.tier1Hits || 0}）　·　**均摊单步**：${avgFen} 分/动作`,
-  ];
+  const subtitleParts = [statusBadge];
   if (today && today.turns > 0) {
     const todayCore = today.coreConfirmed ?? today.mergesConfirmed ?? 0;
-    kpiLines.push(`**今日 (${today.day})**：${today.turns} 轮 · ${today.actionsConfirmed} 步实机确认（核心 ${todayCore}） · 消耗 ${fmtRmb(today.costMicros, true)}`);
+    subtitleParts.push(`今日 ${today.turns} 轮 · ${today.actionsConfirmed} 步实机确认（核心 ${todayCore}） · 消耗 ${fmtRmb(today.costMicros, true)}`);
+  } else {
+    subtitleParts.push('6 款游戏每 30 分钟自动轮转');
   }
 
-  // Per-game genre-native progress breakdown across all 6 target games (NEVER hardcode "合成" for Match-3 / Monopoly!)
+  // 1. 4-Column KPI Dashboard
+  const budgetKpi = budget
+    ? `<font color='${budget.availableRmb < 5 ? 'red' : 'green'}'>**${fmtRmb(budget.availableRmb)}**</font>\n<font color='grey'>已用 ${fmtRmb(budget.spentRmb)} / ${fmtRmb(budget.limitRmb)}</font>`
+    : `**${fmtRmb(totals.costMicros, true)}**\n<font color='grey'>VLM ${totals.vlmCalls || 0} 次</font>`;
+
+  const kpiColumns = {
+    tag: 'column_set',
+    flex_mode: 'none',
+    background_style: 'grey',
+    horizontal_spacing: 'small',
+    columns: [
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: `**实机确认**\n<font color='green'>**${totals.actionsConfirmed || 0}**</font> / ${totals.actionsSent || 0}${fmtDelta(totals.actionsConfirmed, prevState?.actionsConfirmed, '+')}\n<font color='grey'>累计 ${totals.turns || 0} 轮${fmtDelta(totals.turns, prevState?.turns, '+')}</font>`,
+        }],
+      },
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: `**核心 / Meta**\n<font color='blue'>**${coreTotal}**</font>${fmtDelta(coreTotal, prevCoreTotal, '+')} / **${metaTotal}**\n<font color='grey'>分品类实机统计</font>`,
+        }],
+      },
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: `**零 VLM 节省**\n<font color='blue'>**${savePct}%**</font>\n<font color='grey'>均摊 ${avgFen} 分/步</font>`,
+        }],
+      },
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [{
+          tag: 'markdown',
+          content: `**剩余额度**\n${budgetKpi}`,
+        }],
+      },
+    ],
+  };
+
+  // 2. Per-game Structured Table + VChart Stacked Bar Data
   const installedMap = new Map((sky.installed?.apps || []).map(a => [a.id, a]));
-  const gameLines = [];
+  const gameRows = [];
+  const chartValues = [];
   for (const id of PRIMARY_ROSTER) {
     const g = games[id];
     const inst = installedMap.get(id);
     const gm = skyGenreMeta(id);
     const name = GAME_NAMES[id] || id;
-    if (!g && inst && !inst.installed) {
-      gameLines.push(`• **${name}** [${gm.label}]：⚪ 云手机尚未安装（安装后自动加入 30 分钟轮转）`);
-      continue;
-    }
-    if (!g) {
-      gameLines.push(`• **${name}** [${gm.label}]：⏳ 待下一轮探测/启动`);
-      continue;
-    }
+    const shortName = GAME_SHORT[id] || name;
     const prevG = prevState?.games?.[id];
-    const stageText = stageLabel(id, g.stage);
-    const coreCnt = g.coreConfirmed ?? (gm.id === 'merge2' ? (g.mergesConfirmed || 0) : 0);
+    const coreCnt = g ? (g.coreConfirmed ?? (gm.id === 'merge2' ? (g.mergesConfirmed || 0) : 0)) : 0;
     const prevCoreCnt = prevG ? (prevG.coreConfirmed ?? (gm.id === 'merge2' ? (prevG.mergesConfirmed || 0) : 0)) : null;
-    const metaCnt = g.metaConfirmed ?? Math.max(0, (g.actionsConfirmed || 0) - coreCnt);
-    const dC = fmtDelta(coreCnt, prevCoreCnt, '+');
-    const dA = fmtDelta(g.actionsConfirmed, prevG?.actionsConfirmed, '+');
-    const lastAt = cstTime(g.lastRunAt, false);
-    if (g.lastBlocker?.code === 'app_blank') {
-      gameLines.push(`• **${name}** [${gm.label}]：白屏冷却中（0 VLM 自动避让 · 上次 ${lastAt}）`);
-      continue;
+    const metaCnt = g ? (g.metaConfirmed ?? Math.max(0, (g.actionsConfirmed || 0) - coreCnt)) : 0;
+    const dC = g ? fmtDelta(coreCnt, prevCoreCnt, '+') : '';
+
+    chartValues.push(
+      { game: shortName, type: '核心玩法', count: coreCnt },
+      { game: shortName, type: 'Meta/引导/活动', count: metaCnt },
+    );
+
+    const detailParts = [];
+    if (g?.progress?.level) detailParts.push(cleanText(g.progress.level, 14));
+    if (g?.progress?.metaGoal) detailParts.push(cleanText(g.progress.metaGoal, 18));
+    if (g?.grid?.verified) detailParts.push(`${g.grid.cols}×${g.grid.rows} 棋盘`);
+    if (g?.events?.length) {
+      const ev = g.events[g.events.length - 1];
+      detailParts.push(`活动:${cleanText(ev.name, 14)}${ev.countdown ? '(' + cleanText(ev.countdown, 8) + ')' : ''}`);
     }
-    const progParts = [];
-    if (g.progress?.level) progParts.push(cleanText(g.progress.level, 18));
-    if (g.progress?.metaGoal) progParts.push(cleanText(g.progress.metaGoal, 24));
-    const progText = progParts.length ? ` · 进度：${progParts.join(' / ')}` : '';
-    const evList = (g.events || []).slice(-2).map(e =>
-      cleanText(e.name, 20) + (e.countdown ? `(${cleanText(e.countdown, 12)})` : ''),
-    );
-    const evText = evList.length ? ` · 活动：${evList.join('、')}` : '';
-    const gridTag = g.grid?.verified ? ` · 已学 ${g.grid.cols}×${g.grid.rows} 棋盘` : '';
-    const sceneTag = g.lastScene && SCENE_LABEL[g.lastScene] ? ` · ${SCENE_LABEL[g.lastScene]}` : '';
-    const metricSummary = `${gm.coreLabel} **${coreCnt}**${dC} · ${gm.metaLabel} **${metaCnt}** · 总确认 **${g.actionsConfirmed || 0}**${dA}`;
-    gameLines.push(
-      `• **${name}** [${gm.label}]（${stageText}${sceneTag}）：${metricSummary}${progText}${gridTag}${evText} · 活跃 ${lastAt}`,
-    );
+    if (!detailParts.length && g?.lastScene && SCENE_LABEL[g.lastScene]) {
+      detailParts.push(SCENE_LABEL[g.lastScene]);
+    }
+
+    gameRows.push({
+      game: name,
+      genre: [{ text: gm.label, color: GENRE_COLOR[gm.id] || 'blue' }],
+      status: [stageBadge(id, g, inst)],
+      core: `${gm.coreLabel} ${coreCnt}${dC}`,
+      meta: `${metaCnt}`,
+      progress: detailParts.join(' · ') || '待进入对局',
+      active: g?.lastRunAt ? cstTime(g.lastRunAt, false) : '—',
+    });
   }
 
-  // Quota & Host health section
-  const quotaLines = [];
-  if (budget) {
-    const usedPct = budget.limitRmb > 0 ? ((budget.spentRmb / budget.limitRmb) * 100).toFixed(1) : '0.0';
-    const remPct = budget.limitRmb > 0 ? ((budget.availableRmb / budget.limitRmb) * 100).toFixed(1) : '0.0';
-    const expDay = budget.expiresAt ? budget.expiresAt.slice(0, 10) : '—';
-    const deltaCostStr = deltaCostMicros > 0 ? `（本周期 +${fmtRmb(deltaCostMicros, true)}）` : '';
-    quotaLines.push(
-      `**香港 Qwen3-VL 账本**：已用 **${fmtRmb(budget.spentRmb)}** / ${fmtRmb(budget.limitRmb)}（${usedPct}%）${deltaCostStr} · **剩余 ${fmtRmb(budget.availableRmb)}**（${remPct}%）`,
-    );
-    quotaLines.push(
-      `**账本明细**：累计请求 ${budget.requests} 次 · 冻结 ${fmtRmb(budget.reservedRmb)} · SkyEngine 累计模型费 ${fmtRmb(totals.costMicros, true)} · 到期 ${expDay}`,
-    );
-  } else {
-    quotaLines.push(
-      `**SkyEngine 累计模型费**：**${fmtRmb(totals.costMicros, true)}**（共 ${totals.vlmCalls || 0} 次 VLM 调用${deltaCostMicros > 0 ? `，本周期 +${fmtRmb(deltaCostMicros, true)}` : ''}）`,
-    );
-  }
-  if (latestRun) {
-    const hostLine = `**香港低配主机（${latestRun.sysTotalMiB || 895} MiB）**：Idle ${latestRun.idleRssMiB} MiB / Peak ${latestRun.peakRssMiB} MiB · 剩余 ${latestRun.sysFreeMiB} MiB · CPU ${latestRun.cpuMs} ms/轮`;
-    quotaLines.push(hostLine);
-  }
-  if (timerInfo) {
-    quotaLines.push(`**无人值守守护**：${cleanText(timerInfo, 96)}`);
-  }
+  const gameTable = {
+    tag: 'table',
+    page_size: 6,
+    row_height: 'low',
+    freeze_first_column: true,
+    header_style: {
+      text_align: 'left',
+      text_size: 'normal',
+      background_style: 'grey',
+      bold: true,
+    },
+    columns: [
+      { name: 'game', display_name: '游戏', data_type: 'text', width: 'auto' },
+      { name: 'genre', display_name: '品类', data_type: 'options', width: 'auto' },
+      { name: 'status', display_name: '状态', data_type: 'options', width: 'auto' },
+      { name: 'core', display_name: '核心玩法', data_type: 'text', width: 'auto' },
+      { name: 'meta', display_name: 'Meta/引导', data_type: 'text', width: 'auto' },
+      { name: 'progress', display_name: '进度 / 棋盘 / 活动', data_type: 'text', width: 'auto' },
+      { name: 'active', display_name: '活跃', data_type: 'text', width: 'auto' },
+    ],
+    rows: gameRows,
+  };
 
-  // Recent actions (latest 5)
+  const progressChart = {
+    tag: 'chart',
+    aspect_ratio: '16:9',
+    color_theme: 'brand',
+    chart_spec: {
+      type: 'bar',
+      title: { visible: true, text: '6 款游戏实机推进对比（核心玩法 vs Meta/引导）' },
+      data: [{ id: 'progressData', values: chartValues }],
+      xField: 'game',
+      yField: 'count',
+      seriesField: 'type',
+      stack: true,
+      legends: { visible: true, position: 'top' },
+    },
+  };
+
+  // 3. Quota & Host Health 2-Column Section
+  const quotaMd = budget
+    ? [
+      '**💰 香港 Qwen3-VL 账本**',
+      `已用 **${fmtRmb(budget.spentRmb)}** / ${fmtRmb(budget.limitRmb)}（${budget.limitRmb > 0 ? ((budget.spentRmb / budget.limitRmb) * 100).toFixed(1) : '0.0'}%）${deltaCostMicros > 0 ? ` · 本周期 +${fmtRmb(deltaCostMicros, true)}` : ''}`,
+      `剩余 **${fmtRmb(budget.availableRmb)}** · 请求 ${budget.requests} 次 · 冻结 ${fmtRmb(budget.reservedRmb)}`,
+      `SkyEngine 累计模型费 ${fmtRmb(totals.costMicros, true)} · 到期 ${budget.expiresAt ? budget.expiresAt.slice(0, 10) : '—'}`,
+    ].join('\n')
+    : [
+      '**💰 模型费用**',
+      `SkyEngine 累计模型费 **${fmtRmb(totals.costMicros, true)}**（共 ${totals.vlmCalls || 0} 次 VLM 调用）`,
+    ].join('\n');
+
+  const hostMd = [
+    `**🖥️ 香港低配主机（${latestRun?.sysTotalMiB || 895} MiB）**`,
+    latestRun
+      ? `Idle **${latestRun.idleRssMiB} MiB** / Peak **${latestRun.peakRssMiB} MiB** · 空闲 ${latestRun.sysFreeMiB} MiB`
+      : '主机运行正常',
+    latestRun ? `单轮 CPU **${latestRun.cpuMs} ms** · Tier-0(${totals.tier0Hits || 0}) + Tier-1(${totals.tier1Hits || 0})` : '',
+    timerInfo ? `守护：${cleanText(timerInfo, 64)}` : '守护：每 30 分钟自动轮转 1 款游戏',
+  ].filter(Boolean).join('\n');
+
+  const healthColumns = {
+    tag: 'column_set',
+    flex_mode: 'none',
+    horizontal_spacing: 'default',
+    columns: [
+      { tag: 'column', width: 'weighted', weight: 1, elements: [{ tag: 'markdown', content: quotaMd }] },
+      { tag: 'column', width: 'weighted', weight: 1, elements: [{ tag: 'markdown', content: hostMd }] },
+    ],
+  };
+
+  // 4. Recent 5 Live Actions Table
   const recent = (tel.recentSteps || []).slice(-5).reverse();
-  const recentLines = recent.map(s => {
-    const t = cstTime(s.at, false);
-    const gName = GAME_NAMES[s.game] || s.game;
-    const tierTag = s.tier === 'tier1' ? 'Tier-1(0元)' : s.tier === 'tier0' ? 'Tier-0(0元)' : 'VLM';
-    const okIcon = s.verify?.verified ? '✅' : s.action === 'wait' ? '⏳' : '↩️';
-    const summary = cleanText(s.reason || s.verify?.stage || s.action, 44);
-    return `${okIcon} \`${t}\` ${gName} [${tierTag}] ${s.action} · ${summary}`;
+  const recentRows = recent.map(s => {
+    const tierBadge = s.tier === 'tier1'
+      ? { text: 'Tier-1 0元', color: 'green' }
+      : s.tier === 'tier0'
+        ? { text: 'Tier-0 0元', color: 'turquoise' }
+        : { text: 'VLM', color: 'blue' };
+    const resultBadge = s.verify?.verified
+      ? { text: `✓ ${s.action}`, color: 'green' }
+      : s.action === 'wait'
+        ? { text: '⏳ wait', color: 'neutral' }
+        : { text: `↩ ${s.action}`, color: 'orange' };
+    return {
+      time: cstTime(s.at, false),
+      game: GAME_SHORT[s.game] || GAME_NAMES[s.game] || s.game,
+      tier: [tierBadge],
+      result: [resultBadge],
+      summary: cleanText(s.reason || s.verify?.stage || s.action, 38),
+    };
   });
 
   const elements = [
-    { tag: 'markdown', content: kpiLines.join('\n') },
+    kpiColumns,
   ];
   if (imgKey && /^img_[A-Za-z0-9_-]{8,128}$/.test(imgKey)) {
+    elements.push({
+      tag: 'img',
+      img_key: imgKey,
+      mode: 'fit_horizontal',
+      alt: { tag: 'plain_text', content: cleanText(imgCaption || '最新云手机实机画面', 64) },
+    });
+  }
+  elements.push(
+    { tag: 'markdown', content: '**🎮 各游戏最新进度（按品类与 Meta 维度）**' },
+    gameTable,
+    progressChart,
+    { tag: 'hr' },
+    healthColumns,
+  );
+  if (recentRows.length) {
     elements.push(
       { tag: 'hr' },
+      { tag: 'markdown', content: '**🕹️ 最近 5 步实机记录**' },
       {
-        tag: 'img',
-        img_key: imgKey,
-        mode: 'fit_horizontal',
-        alt: { tag: 'plain_text', content: cleanText(imgCaption || '最新云手机实机画面', 64) },
+        tag: 'table',
+        page_size: 5,
+        row_height: 'low',
+        header_style: {
+          text_align: 'left',
+          text_size: 'normal',
+          background_style: 'grey',
+          bold: true,
+        },
+        columns: [
+          { name: 'time', display_name: '时间', data_type: 'text', width: 'auto' },
+          { name: 'game', display_name: '游戏', data_type: 'text', width: 'auto' },
+          { name: 'tier', display_name: '决策层', data_type: 'options', width: 'auto' },
+          { name: 'result', display_name: '结果', data_type: 'options', width: 'auto' },
+          { name: 'summary', display_name: '说明', data_type: 'text', width: 'auto' },
+        ],
+        rows: recentRows,
       },
     );
   }
-  elements.push(
-    { tag: 'hr' },
-    { tag: 'markdown', content: '**🎮 各游戏最新进度（按品类与 Meta 维度）**\n' + (gameLines.join('\n') || '暂无记录') },
-    { tag: 'hr' },
-    { tag: 'markdown', content: '**💰 额度消耗与主机健康**\n' + quotaLines.join('\n') },
-  );
-  if (recentLines.length) {
-    elements.push(
-      { tag: 'hr' },
-      { tag: 'markdown', content: '**🕹️ 最近 5 步实机记录**\n' + recentLines.join('\n') },
-    );
-  }
   elements.push({
-    tag: 'note',
-    elements: [{
-      tag: 'plain_text',
-      content: `GameRader SkyEngine · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 30 分钟自动轮转游玩 1 款游戏，每 30 分钟飞书播报进度与额度`,
-    }],
+    tag: 'markdown',
+    content: `<font color='grey'>GameRader SkyEngine v3.0 · 北京时间 ${nowCst}${deltaTurns ? ` · 较上次播报推进 ${deltaTurns} 轮` : ''} · 每 30 分钟轮转 1 款游戏，每 30 分钟推送看板</font>`,
   });
 
   return {
+    schema: '2.0',
     config: { wide_screen_mode: true },
     header: {
       template,
-      title: { tag: 'plain_text', content: `GameRader 自主游玩播报 · ${nowCst}` },
+      title: { tag: 'plain_text', content: `📊 GameRader 自主游玩看板 · ${nowCst}` },
+      subtitle: { tag: 'plain_text', content: subtitleParts.join(' · ') },
     },
-    elements,
+    body: {
+      elements,
+    },
   };
 }
 

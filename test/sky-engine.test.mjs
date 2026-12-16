@@ -724,14 +724,23 @@ test('v3.0 Tier-1 Match-3 swap solver, Meta-Play Tips/UIGraph, and genre-native 
       },
     }, { imgKey: 'img_v3_0123456789abcdef', imgCaption: 'Royal Match 实机对比' });
 
+    assert.equal(card.schema, '2.0');
+    const tableEl = card.body.elements.find(e => e.tag === 'table');
+    const chartEl = card.body.elements.find(e => e.tag === 'chart');
+    assert.ok(tableEl && tableEl.rows.length === 6, 'expected 6-game native Feishu table');
+    assert.ok(chartEl && chartEl.chart_spec.type === 'bar' && chartEl.chart_spec.stack === true, 'expected VChart stacked bar');
+    const rmRow = tableEl.rows.find(r => r.game === 'Royal Match');
+    const mgRow = tableEl.rows.find(r => r.game === 'Monopoly GO!');
+    assert.equal(rmRow.genre[0].text, '三消');
+    assert.equal(rmRow.core, '消除 1');
+    assert.equal(rmRow.meta, '1');
+    assert.equal(mgRow.genre[0].text, '大富翁');
+    assert.equal(mgRow.core, '掷骰 1');
+    assert.equal(mgRow.meta, '1');
     const md = JSON.stringify(card);
-    assert.match(md, /Royal Match\*\* \[三消\]/);
-    assert.match(md, /消除 \*\*1\*\* · 城堡\/活动Meta \*\*1\*\*/);
-    assert.match(md, /Monopoly GO!\*\* \[大富翁\]/);
-    assert.match(md, /掷骰 \*\*1\*\* · 地标\/拆家Meta \*\*1\*\*/);
     assert.match(md, /"tag":"img","img_key":"img_v3_0123456789abcdef"/);
-    assert.doesNotMatch(md, /Royal Match[^\n]*合成/);
-    assert.doesNotMatch(md, /Monopoly GO![^\n]*合成/);
+    assert.doesNotMatch(JSON.stringify(rmRow), /合成/);
+    assert.doesNotMatch(JSON.stringify(mgRow), /合成/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
