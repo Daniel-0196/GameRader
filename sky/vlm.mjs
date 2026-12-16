@@ -246,20 +246,30 @@ export async function planWithVlm({
   let zoomInfo = null;
   let zoomMarks = [];
   if (activeRegion) {
-    // When a VERIFIED grid is known, use full-screen ticks + ViT-bold corner badges (A..P) ONLY on occupied items.
-    // When NO verified grid is known (brand-new game!), use crop-native 1..9 rulers so Qwen3-VL outputs
-    // in its pretrained native [0..999] space ("coord_space":"zoom") and Node projects to exact full-screen px!
-    const useNativeZoom = !learnedGrid?.verified;
+    // Check if the active spotlight overlaps a VERIFIED board grid with >=2 bright occupied tiles.
+    // If YES -> draw full-screen ticks + ViT-bold corner badges (A..P) for exact board merging.
+    // If NO (brand-new game OR UI spotlight outside the board like a customer order / menu button!)
+    // -> draw crop-native 1..9 rulers so Qwen3-VL outputs native [0..999] ("coord_space":"zoom") and Node projects!
     const zoomSrc = secondary || primary;
-    const z = buildZoomCrop(zoomSrc, activeRegion.bbox, 440, { nativeRuler: useNativeZoom });
-    try {
-      if (learnedGrid?.verified) {
-        zoomMarks = annotateZoomGridCells(primary, z, learnedGrid, 12);
+    const probe = buildZoomCrop(zoomSrc, activeRegion.bbox, 440, { nativeRuler: false });
+    const candidateMarks = learnedGrid?.verified ? annotateZoomGridCells(primary, probe, learnedGrid, 12) : [];
+    if (candidateMarks.length >= 2) {
+      try {
+        zoomMarks = candidateMarks;
+        pngs.push(encodePngRgb(probe.frame, 3));
+        zoomInfo = { kind: activeRegion.kind, bboxNorm: probe.bboxNorm, native: false };
+      } finally {
+        probe.frame.rgb.fill(0);
       }
-      pngs.push(encodePngRgb(z.frame, 3));
-      zoomInfo = { kind: activeRegion.kind, bboxNorm: z.bboxNorm, native: useNativeZoom };
-    } finally {
-      z.frame.rgb.fill(0);
+    } else {
+      probe.frame.rgb.fill(0);
+      const z = buildZoomCrop(zoomSrc, activeRegion.bbox, 440, { nativeRuler: true });
+      try {
+        pngs.push(encodePngRgb(z.frame, 3));
+        zoomInfo = { kind: activeRegion.kind, bboxNorm: z.bboxNorm, native: true };
+      } finally {
+        z.frame.rgb.fill(0);
+      }
     }
   } else if (secondary) {
     pngs.push(prepareVlmImage(secondary, 360, 640, { ruler: true }));

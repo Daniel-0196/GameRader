@@ -66,7 +66,10 @@ export function verifyDrag(beforeInput, after1, after2, fromPx, toPx) {
     const sourceChanged = (fromM.mad >= 16 && fromM.changedRatio >= 0.26 && fromM.corr < 0.78) ||
       (fromM.mad >= 24 && fromM.changedRatio >= 0.36);
     const targetChanged = (toM.mad >= 14 && toM.changedRatio >= 0.22 && toM.corr < 0.84) ||
-      (toM.mad >= 22 && toM.changedRatio >= 0.32);
+      (toM.mad >= 22 && toM.changedRatio >= 0.32) ||
+      // Same-color-family Lv.1->Lv.2 upgrade (e.g. yellow basket -> larger yellow basket):
+      // source tile completely vanished (mad>=32, corr<0.35) + clear persistent global shift (gMad>=3.5)
+      (fromM.mad >= 32 && fromM.corr < 0.35 && toM.mad >= 10 && toM.changedRatio >= 0.25 && toM.corr < 0.80 && gMad >= 3.5);
     // Require either non-trivial global/structural board change OR strong simultaneous source+target change
     // so a transient white tutorial hand fading away cannot masquerade as a merge.
     const globalBacked = gMad >= 2.0 || hDist >= 2 || (fromM.mad >= 28 && toM.mad >= 26 && fromM.corr < 0.55);

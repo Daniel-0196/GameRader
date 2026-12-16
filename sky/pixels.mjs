@@ -853,8 +853,8 @@ export function findActiveRegionNorm(frame, motion = null) {
     }
     const thresh = isDarkSpot ? Math.max(100, p50 + 50) : Math.min(225, p50 + 55);
     const mask = new Uint8Array(W * H);
-    const yMin = isBrightHalo ? 14 : 8;
-    const yMax = isBrightHalo ? 68 : 72;
+    const yMin = isBrightHalo ? 14 : 4;
+    const yMax = isBrightHalo ? 68 : 76;
     for (let y = yMin; y < yMax; y++) {
       if (bannerRow[y]) continue;
       for (let x = 2; x < 46; x++) {
@@ -892,13 +892,13 @@ export function findActiveRegionNorm(frame, motion = null) {
         }
       }
     }
-    if (best && best.area >= 24 && best.area <= W * H * 0.42) {
+    if (best && best.area >= 20 && best.area <= W * H * 0.42) {
       const pad = isBrightHalo ? 4 : 2;
       const x0 = Math.max(0, Math.round(((best.minX - pad) / W) * 1000));
       const y0 = Math.max(0, Math.round(((best.minY - pad) / H) * 1000));
       const x1 = Math.min(999, Math.round(((best.maxX + pad + 1) / W) * 1000));
       const y1 = Math.min(999, Math.round(((best.maxY + pad + 1) / H) * 1000));
-      if (x1 - x0 >= 160 && y1 - y0 >= 120 && x1 - x0 <= 820 && y1 - y0 <= 620) {
+      if (x1 - x0 >= 140 && y1 - y0 >= 100 && x1 - x0 <= 820 && y1 - y0 <= 620) {
         return { kind: 'spotlight', bbox: [x0, y0, x1, y1], bgMedian: p50 };
       }
     }
