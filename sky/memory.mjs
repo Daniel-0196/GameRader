@@ -43,9 +43,9 @@ export class SkyMemory {
       if (!st || !st.isFile() || st.size > 512 * 1024) return { schema: 'sky-memory/v1', games: {} };
       const parsed = JSON.parse(readFileSync(this.filePath, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
       if (parsed?.schema === 'sky-memory/v1' && parsed.games && typeof parsed.games === 'object') {
-        // Auto-heal any previously stored narrowed board grid (width span < 780)
+        // Auto-heal any previously stored narrowed or unverified parroted board grid
         for (const g of Object.values(parsed.games)) {
-          if (g?.grid && (g.grid.x1 - g.grid.x0) < 780) {
+          if (g?.grid && ((g.grid.x1 - g.grid.x0) < 780 || (!g.grid.verified && (g.mergesConfirmed || 0) === 0))) {
             g.grid = null;
           }
         }
@@ -149,6 +149,10 @@ export class SkyMemory {
         }
       }
       g.skills = g.skills.filter(s => s.fails === 0);
+      // Drop unverified speculative board grid if a drag failed on it so VLM re-measures freshly
+      if (action === 'drag' && g.grid && !g.grid.verified) {
+        g.grid = null;
+      }
       g.failures.push({
         at: now,
         dhash,

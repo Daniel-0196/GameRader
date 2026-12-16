@@ -207,6 +207,10 @@ export class SkyTelemetry {
         aBuf = shrink(aBuf, 180, 320);
       }
       if (bBuf.length + aBuf.length > maxBytes) {
+        bBuf = shrink(bBuf, 144, 256);
+        aBuf = shrink(aBuf, 144, 256);
+      }
+      if (bBuf.length + aBuf.length > maxBytes) {
         return { ...pair, inline: false };
       }
       return {
@@ -229,7 +233,7 @@ export class SkyTelemetry {
    * Read latest verified before/after real cloud-phone PNGs (plus most recent executed step if different)
    * for piped SSH status inspection, strictly bounded under 450 KiB JSON pipe budget.
    */
-  exportLatestShots({ maxTotalBytes = 360 * 1024 } = {}) {
+  exportLatestShots({ maxTotalBytes = 700 * 1024 } = {}) {
     const milestone = this.data.latestMilestoneShotPair;
     const latestStep = this.data.latestStepShotPair;
     const hasDistinctLatest = Boolean(

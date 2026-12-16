@@ -888,36 +888,46 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
     }
   }
   const zoomed = { width: outW, height: outH, rgb: outRgb };
-  // Draw exact full-screen 100-unit (1..9) and 50-unit ticks along the crop borders (zero interior occlusion!)
+  // Draw exact full-screen 50-unit / 100-unit coordinate ticks along crop outer borders (zero interior occlusion!)
   const realNx0 = (sx0 / width) * 1000;
   const realNy0 = (sy0 / height) * 1000;
   const realNx1 = (sx1 / width) * 1000;
   const realNy1 = (sy1 / height) * 1000;
-  for (let v = 100; v <= 900; v += 100) {
+  const xSpan = realNx1 - realNx0;
+  const ySpan = realNy1 - realNy0;
+  const xStep = (outW / (xSpan / 50)) >= 36 ? 50 : 100;
+  const yStep = (outH / (ySpan / 50)) >= 22 ? 50 : 100;
+  for (let v = xStep; v <= 950; v += xStep) {
     if (v >= realNx0 && v <= realNx1) {
-      const px = Math.round(((v - realNx0) / (realNx1 - realNx0)) * outW);
+      const px = Math.round(((v - realNx0) / xSpan) * outW);
       if (px >= 28 && px <= outW - 28) {
-        for (let y = 12; y < outH - 12; y += 8) {
+        const major = v % 100 === 0;
+        const alpha = major ? 0.28 : 0.14;
+        for (let y = 12; y < outH - 12; y += (major ? 8 : 14)) {
           const p = (y * outW + px) * 3;
-          outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
-          outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
-          outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+          outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
+          outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
+          outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
         }
-        drawTinyNumber(zoomed, px - 10, 2, v, [10, 14, 22], [255, 240, 90]);
-        drawTinyNumber(zoomed, px - 10, outH - 11, v, [10, 14, 22], [255, 240, 90]);
+        drawTinyNumber(zoomed, px - 10, 2, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
+        drawTinyNumber(zoomed, px - 10, outH - 11, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
       }
     }
+  }
+  for (let v = yStep; v <= 950; v += yStep) {
     if (v >= realNy0 && v <= realNy1) {
-      const py = Math.round(((v - realNy0) / (realNy1 - realNy0)) * outH);
+      const py = Math.round(((v - realNy0) / ySpan) * outH);
       if (py >= 16 && py <= outH - 16) {
-        for (let x = 22; x < outW - 22; x += 8) {
+        const major = v % 100 === 0;
+        const alpha = major ? 0.28 : 0.14;
+        for (let x = 22; x < outW - 22; x += (major ? 8 : 14)) {
           const p = (py * outW + x) * 3;
-          outRgb[p] = Math.round(outRgb[p] * 0.72 + 255 * 0.28);
-          outRgb[p + 1] = Math.round(outRgb[p + 1] * 0.72 + 245 * 0.28);
-          outRgb[p + 2] = Math.round(outRgb[p + 2] * 0.72 + 110 * 0.28);
+          outRgb[p] = Math.round(outRgb[p] * (1 - alpha) + 255 * alpha);
+          outRgb[p + 1] = Math.round(outRgb[p + 1] * (1 - alpha) + 245 * alpha);
+          outRgb[p + 2] = Math.round(outRgb[p + 2] * (1 - alpha) + 110 * alpha);
         }
-        drawTinyNumber(zoomed, 2, py - 4, v, [10, 14, 22], [255, 240, 90]);
-        drawTinyNumber(zoomed, outW - 22, py - 4, v, [10, 14, 22], [255, 240, 90]);
+        drawTinyNumber(zoomed, 2, py - 4, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
+        drawTinyNumber(zoomed, outW - 22, py - 4, v, [10, 14, 22], major ? [255, 240, 90] : [200, 215, 160]);
       }
     }
   }
@@ -925,6 +935,34 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440) {
     frame: zoomed,
     bboxNorm: [Math.round(realNx0), Math.round(realNy0), Math.round(realNx1), Math.round(realNy1)],
   };
+}
+
+/**
+ * Filter bright occupied cells from a VERIFIED board grid strictly inside a 2x zoom crop
+ * and paint tiny (<1% tile area) corner tags #1..#N onto the magnified crop so VLM gets
+ * both crystal-clear 100px icons AND pixel-exact cell center coordinates.
+ */
+export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 14) {
+  if (!verifiedGrid?.verified || !zoomObj?.frame || !zoomObj?.bboxNorm) return [];
+  const all = detectBrightGridCells(fullFrame, verifiedGrid, 40);
+  const [zx0, zy0, zx1, zy1] = zoomObj.bboxNorm;
+  const cwNorm = (verifiedGrid.x1 - verifiedGrid.x0) / verifiedGrid.cols;
+  const chNorm = (verifiedGrid.y1 - verifiedGrid.y0) / verifiedGrid.rows;
+  const inside = all.filter(m =>
+    m.nx >= zx0 + cwNorm * 0.25 && m.nx <= zx1 - cwNorm * 0.25 &&
+    m.ny >= zy0 + chNorm * 0.25 && m.ny <= zy1 - chNorm * 0.25,
+  );
+  if (!inside.length || inside.length > maxMarks) return [];
+  const { width: zw, height: zh } = zoomObj.frame;
+  const marks = inside.map((m, idx) => {
+    const id = idx + 1;
+    // Extreme top-left corner of the magnified ~100x100 cell (<1.4% of cell area, never colliding with border ruler!)
+    const lx = Math.max(26, Math.min(zw - 36, ((m.nx - cwNorm * 0.44 - zx0) / (zx1 - zx0)) * zw));
+    const ly = Math.max(14, Math.min(zh - 22, ((m.ny - chNorm * 0.44 - zy0) / (zy1 - zy0)) * zh));
+    drawTinyNumber(zoomObj.frame, lx, ly, id, [0, 70, 110], [120, 255, 255]);
+    return { id, r: m.r, c: m.c, nx: m.nx, ny: m.ny };
+  });
+  return marks;
 }
 
 /**

@@ -5,7 +5,7 @@ import { constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { budgetStatus, reserveBudget, settleBudget } from '../budget.mjs';
 import { validKey } from '../ops/hk-screen.mjs';
-import { buildZoomCrop, downscaleRgb, drawRulerOverlay, encodePngRgb, findActiveRegionNorm } from './pixels.mjs';
+import { annotateZoomGridCells, buildZoomCrop, downscaleRgb, drawRulerOverlay, encodePngRgb, findActiveRegionNorm } from './pixels.mjs';
 
 export const HK_ENDPOINT = 'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
 export const HK_MODEL = 'qwen3-vl-plus';
@@ -42,7 +42,7 @@ STRICT SAFETY RULES (NEVER VIOLATE):
 - Standard first-launch Terms/Privacy with a single free Accept/Agree button (no payment, no account input) may use scene="terms", risk="safe", action="tap".
 
 Also report:
-- "grid": if a merge-2 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 (e.g. [64, 264, 936, 892, 7, 9]), otherwise null.
+- "grid": if a merge-2 tile grid is clearly visible on screen, estimate [x0, y0, x1, y1, cols, rows] in 0..999 measured from the ACTUAL board edges in this screenshot (never guess defaults), otherwise null.
 - "event": if any live in-game event, album, season pass, tournament, or countdown timer is clearly visible, set {"name":"short_name","kind":"event|album|season|offer|milestone","countdown":"raw_timer_or_null"}, otherwise null.
 
 Output ONLY compact valid JSON (no markdown, no explanation, keep "reason" under 12 words):
@@ -219,12 +219,16 @@ export async function planWithVlm({
 
   const pngs = [prepareVlmImage(primary, 360, 640, { ruler: true })];
   let zoomInfo = null;
+  let zoomMarks = [];
   if (activeRegion) {
-    // 2x clean magnified crop of the active spotlight/motion zone (zero interior icon clutter,
-    // exact full-screen [0..999] border coordinate ticks, fewer vision tokens than a 2nd full frame!).
+    // 2x clean magnified crop of the active spotlight/motion zone (fine 50-unit border ticks,
+    // plus tiny <1% corner tags ONLY when a VERIFIED grid is already known!).
     const zoomSrc = secondary || primary;
     const z = buildZoomCrop(zoomSrc, activeRegion.bbox, 440);
     try {
+      if (learnedGrid?.verified) {
+        zoomMarks = annotateZoomGridCells(primary, z, learnedGrid, 14);
+      }
       pngs.push(encodePngRgb(z.frame, 3));
       zoomInfo = { kind: activeRegion.kind, bboxNorm: z.bboxNorm };
     } finally {
@@ -241,19 +245,23 @@ export async function planWithVlm({
       ? `Images: Image 1 = full screen with 1..9 rulers; Image 2 = 2x ZOOMED CROP of the active ${zoomInfo.kind} region [${zoomInfo.bboxNorm.join(',')}] with exact full-screen [0..999] ticks on its borders.`
       : `Images: ${pngs.length} (${pngs.length === 2 ? 'Frame 1 then Frame 2 ~0.5s later' : 'single settled frame'})`,
   ];
-  if (learnedGrid && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
+  if (zoomMarks.length) {
+    const list = zoomMarks.map(m => `#${m.id}=[${m.nx},${m.ny}]`).join(', ');
+    userLines.push(`ZOOMED TILE TAGS in Image 2 (exact verified tile centers): ${list}. Visually match the EXACT SAME item icons in Image 2, then copy the matching tags' EXACT [x,y] coordinates for "from" (unlocked/bright) and "to" (matching/greyed target)!`);
+  } else if (learnedGrid?.verified && learnedGrid.cols >= 4 && learnedGrid.rows >= 4) {
     const cw = (learnedGrid.x1 - learnedGrid.x0) / learnedGrid.cols;
     const ch = (learnedGrid.y1 - learnedGrid.y0) / learnedGrid.rows;
     const xs = Array.from({ length: learnedGrid.cols }, (_, c) => Math.round(learnedGrid.x0 + (c + 0.5) * cw));
     const ys = Array.from({ length: learnedGrid.rows }, (_, r) => Math.round(learnedGrid.y0 + (r + 0.5) * ch));
-    userLines.push(`Learned board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}]. Snap tile centers to these grid coordinates when merging on the board.`);
+    userLines.push(`Verified board grid (${learnedGrid.cols}x${learnedGrid.rows}): col center X=[${xs.join(',')}], row center Y=[${ys.join(',')}].`);
   }
+  // Qualitative pointer motion hint ONLY (never feed raw hand-palm coordinates, which cause anchoring drift!).
   if (pointerHint?.kind === 'slide') {
-    userLines.push(`Animated tutorial pointer moved between ~[${pointerHint.start[0]},${pointerHint.start[1]}] and ~[${pointerHint.end[0]},${pointerHint.end[1]}] (dist=${pointerHint.dist}). Inspect the underlying icons near BOTH endpoints in the 2x zoomed view — drag FROM the unlocked/bright item TO its matching target!`);
+    userLines.push('Motion cue: an animated tutorial hand is sliding inside the zoomed area — IGNORE the hand palm/wrist position and drag between the EXACT centers of the two matching item icons in Image 2!');
   } else if (pointerHint?.kind === 'pulse') {
-    userLines.push(`Animated/pulsing pointer detected near ~[${pointerHint.center[0]},${pointerHint.center[1]}]. Inspect what clickable button/tile it points AT in the 2x zoomed view (tap the target element itself, NOT the floating arrow!).`);
+    userLines.push('Motion cue: an animated/pulsing arrow or pointer is active in Image 2 — tap the TARGET button/tile it POINTS AT (never the floating arrow shaft!).');
   } else if (motionHint?.localized && motionHint.bboxNorm) {
-    userLines.push(`Local animation/motion detected in normalized region [x0=${motionHint.bboxNorm[0]}, y0=${motionHint.bboxNorm[1]}, x1=${motionHint.bboxNorm[2]}, y1=${motionHint.bboxNorm[3]}].`);
+    userLines.push(`Local animation active inside region [${motionHint.bboxNorm.join(',')}].`);
   }
   if (stepHistory.length) {
     userLines.push(`Recent steps: ${stepHistory.slice(-4).join(' | ')}`);
