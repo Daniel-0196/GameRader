@@ -18,7 +18,7 @@ export class ChangeGate {
 
   check(frame, now = Date.now()) {
     this.inspected++;
-    const thumb = thumbnailGray(frame);
+    const thumb = frame?._preThumb || thumbnailGray(frame);
     const score = madDiff(this.lastThumb, thumb);
     const changed = this.lastThumb === null || score >= this.threshold;
     const settled = this.lastThumb !== null && score < this.settleThreshold;

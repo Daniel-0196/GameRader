@@ -7,7 +7,7 @@ import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSyn
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as wait } from 'node:timers/promises';
-import { adbTcpExec, probeAdbTcp } from './adb-fast.mjs';
+import { adbTcpExec, createAdbShell, probeAdbTcp } from './adb-fast.mjs';
 import { SKY_GAMES } from './catalog.mjs';
 import { decodePng, parseRawScreencap } from './pixels.mjs';
 
@@ -87,6 +87,7 @@ export function createSkyPhone({
 
   const isRealExec = execFile === execute;
   let useTcpAdb = false;
+  let persistentShell = null;
   let sessionVerified = false;
   let lastOwnActivityTs = null;
   let preferredCapture = captureMode === 'auto' ? null : captureMode;
@@ -166,7 +167,22 @@ export function createSkyPhone({
 
   async function adb(args, { binary = false, timeout = 5000, maxBuffer = 8192, isLaunch = false, forceRoute = false } = {}) {
     await checkRoute(forceRoute);
-    // Direct local TCP ADB protocol path (zero /usr/bin/adb fork/exec overhead!)
+    // 1. Persistent non-PTY Android /system/bin/sh stream over 127.0.0.1:5037 (0 fork, 0 handshake, 0 sh spawn!)
+    if (persistentShell?.alive && !binary && !isLaunch && args[0] === 'shell') {
+      const cmd = args.slice(1).join(' ');
+      try {
+        checkAllowed();
+        const bounded = Math.min(timeout, Math.floor(remaining()));
+        ensure(Number.isSafeInteger(bounded) && bounded > 200, 'DEADLINE');
+        const res = await persistentShell.exec(cmd, { timeoutMs: bounded, maxBuffer: Math.max(maxBuffer, 65536) });
+        checkAllowed();
+        return res.stdout.trim();
+      } catch {
+        try { persistentShell.close(); } catch { /* ignore */ }
+        persistentShell = null;
+      }
+    }
+    // 2. Direct one-shot local TCP ADB protocol path (zero /usr/bin/adb fork/exec overhead!)
     if (useTcpAdb && !isLaunch && (args[0] === 'shell' || args[0] === 'exec-out')) {
       const cmd = args.slice(1).join(' ');
       const service = args[0] === 'exec-out' ? `exec:${cmd}` : `shell:${cmd}`;
@@ -184,6 +200,35 @@ export function createSkyPhone({
     }
     const out = await runCmd('/usr/bin/adb', ['-s', SERIAL, ...args], maxBuffer, timeout, isLaunch);
     return binary ? out : out.toString('utf8').trim();
+  }
+
+  /**
+   * Execute an input command AND immediately sample post-action phone state inside ONE single
+   * shell round-trip (eliminates ~150-250ms extra ADB trip per tap/drag/volley!).
+   */
+  async function execActionAndRefresh(actionCmd, { timeout = 9000, forceRoute = false } = {}) {
+    const t0 = performance.now();
+    if (useTcpAdb || persistentShell?.alive) {
+      const fused = `(${actionCmd}) >/dev/null 2>&1\n__rp_rc=$?\nprintf '__RP_RC=%d__\\n' "$__rp_rc"\n${STATE_CMD}`;
+      const raw = await adb(['shell', fused], { timeout, forceRoute, maxBuffer: 32768 });
+      const actMs = Math.round(performance.now() - t0);
+      const sentAt = new Date().toISOString();
+      const m = /__RP_RC=(\d+)__/.exec(raw);
+      const ok = m ? m[1] === '0' : false;
+      const st = parsePhoneState(raw);
+      if (st.activityTs !== null) {
+        lastOwnActivityTs = st.activityTs;
+        saveOwnActivity(st.activityTs);
+      }
+      lastStateCache = st;
+      lastStateAt = performance.now();
+      return { ok, actMs, sentAt, after: st };
+    }
+    const out = await adb(['shell', actionCmd], { timeout, forceRoute });
+    const actMs = Math.round(performance.now() - t0);
+    const sentAt = new Date().toISOString();
+    const after = await refreshOwnActivityTs();
+    return { ok: out.length === 0, actMs, sentAt, after };
   }
 
   async function verifyIdentity() {
@@ -274,7 +319,16 @@ export function createSkyPhone({
       const conn = await runCmd('/usr/bin/adb', ['connect', SERIAL], 1024, 6000);
       const msg = conn.toString('utf8').trim();
       ensure(msg === 'connected to ' + SERIAL || msg === 'already connected to ' + SERIAL, 'ADB_CONNECT_FAIL');
-      if (isRealExec) useTcpAdb = await probeAdbTcp(250);
+      if (isRealExec) {
+        useTcpAdb = await probeAdbTcp(250);
+        if (useTcpAdb) {
+          try {
+            persistentShell = await createAdbShell(SERIAL, { connectTimeoutMs: 1800 });
+          } catch {
+            persistentShell = null;
+          }
+        }
+      }
       await verifyIdentity();
       const st = await readState({ requireInitialIdle: true });
       sessionVerified = true;
@@ -382,13 +436,9 @@ export function createSkyPhone({
       ensure(ix >= 10 && ix <= 710 && iy >= 32 && iy <= 1250, 'COORDS_OUT_OF_BOUNDS');
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
-      const t0 = performance.now();
-      const out = await adb(['shell', 'input', 'tap', String(ix), String(iy)], { timeout: 8000 });
-      const actMs = Math.round(performance.now() - t0);
-      const sentAt = new Date().toISOString();
-      const after = await refreshOwnActivityTs();
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh(`input tap ${ix} ${iy}`, { timeout: 8000 });
       return {
-        ok: out.length === 0,
+        ok,
         kind: 'tap',
         coords: [ix, iy],
         sentAt,
@@ -412,16 +462,12 @@ export function createSkyPhone({
       );
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
-      const t0 = performance.now();
-      const out = await adb(
-        ['shell', 'input', 'swipe', String(ix1), String(iy1), String(ix2), String(iy2), String(dur)],
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh(
+        `input swipe ${ix1} ${iy1} ${ix2} ${iy2} ${dur}`,
         { timeout: 9000 },
       );
-      const actMs = Math.round(performance.now() - t0);
-      const sentAt = new Date().toISOString();
-      const after = await refreshOwnActivityTs();
       return {
-        ok: out.length === 0,
+        ok,
         kind: 'drag',
         coords: [ix1, iy1, ix2, iy2],
         durationMs: dur,
@@ -463,14 +509,10 @@ export function createSkyPhone({
       }
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
-      const t0 = performance.now();
       const script = cmds.join(' && sleep 0.08 && ');
-      const out = await adb(['shell', script], { timeout: 9000 });
-      const actMs = Math.round(performance.now() - t0);
-      const sentAt = new Date().toISOString();
-      const after = await refreshOwnActivityTs();
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh(script, { timeout: 10000 });
       return {
-        ok: out.length === 0,
+        ok,
         kind: 'volley',
         count: actions.length,
         sentAt,
@@ -485,13 +527,9 @@ export function createSkyPhone({
       const pkg = targetPkg(game);
       const before = await readState({ checkTakeover: true });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
-      const t0 = performance.now();
-      const out = await adb(['shell', 'input', 'keyevent', '4'], { forceRoute: true, timeout: 5000 });
-      const actMs = Math.round(performance.now() - t0);
-      const sentAt = new Date().toISOString();
-      const after = await refreshOwnActivityTs();
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh('input keyevent 4', { forceRoute: true, timeout: 5000 });
       return {
-        ok: out.length === 0,
+        ok,
         kind: 'back',
         sentAt,
         actMs,
@@ -571,6 +609,19 @@ export function createSkyPhone({
 
     getCaptureMode() {
       return preferredCapture || 'auto';
+    },
+
+    getTransportMode() {
+      if (persistentShell?.alive) return 'persistent-shell';
+      if (useTcpAdb) return 'tcp-adb';
+      return 'cli-adb';
+    },
+
+    closeSession() {
+      if (persistentShell) {
+        try { persistentShell.close(); } catch { /* ignore */ }
+        persistentShell = null;
+      }
     },
   };
 }

@@ -446,6 +446,7 @@ export async function runSkyTurn({
             grid: null,
             event: null,
             _atlasSpriteId: lowHit.sprite.id,
+            _atlasBurstTaps: (lowHit.sprite.kind === 'generator' && (lowHit.sprite.hits || 0) >= 2 && lowHit.ncc >= 0.94) ? 2 : 1,
           };
           if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
             primary = cur;
@@ -559,35 +560,7 @@ export async function runSkyTurn({
         }
 
         // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding (Genre-Aware + Meta-Play + Self-Evolved Tips)
-        // 0c. RadarPilot Rust SIMD Online Sprite Atlas — Fallback Zero-VLM Meta / Dismiss / Generator Hits
-      //     (After Merge-2 / Match-3 check: tap learned meta buttons, Close/Continue, or spawn from generator!)
-      if (!plan && !pendingReverseDrag && ring.newest() && !findActiveRegionNorm(ring.newest(), null)) {
-        const cur = ring.newest();
-        const lowHit = atlas.match(game.id, cur, { allowedKinds: ['meta_btn', 'dismiss', 'generator'], excludeIds: excludedAtlasIds });
-        if (lowHit) {
-          const candidate = {
-            scene: lowHit.sprite.scene || 'board',
-            risk: 'safe',
-            action: 'tap',
-            from: null,
-            to: null,
-            point: lowHit.point,
-            durationMs: 260,
-            confidence: Math.min(0.95, lowHit.ncc),
-            reason: `tier1_atlas_${lowHit.sprite.kind}:${lowHit.sprite.reason}`,
-            grid: null,
-            event: null,
-            _atlasSpriteId: lowHit.sprite.id,
-          };
-          if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
-            primary = cur;
-            tier = 'tier1';
-            plan = candidate;
-          }
-        }
-      }
-
-      if (!plan) {
+        if (!plan) {
           if (vlmCalls >= maxVlmCalls) {
             stopReason = 'vlm_turn_cap';
             break;
@@ -800,7 +773,12 @@ export async function runSkyTurn({
       } else if (plan.action === 'tap') {
         pxPt = normToPx(plan.point, devW, devH);
         verPt = normToPx(plan.point, primary.width, primary.height);
-        receipt = await phone.tap(game, pxPt[0], pxPt[1]);
+        if (plan._atlasBurstTaps >= 2 && typeof phone.volley === 'function') {
+          const taps = Array.from({ length: plan._atlasBurstTaps }, () => ({ kind: 'tap', x: pxPt[0], y: pxPt[1] }));
+          receipt = await phone.volley(game, taps);
+        } else {
+          receipt = await phone.tap(game, pxPt[0], pxPt[1]);
+        }
       } else if (plan.action === 'back') {
         receipt = await phone.back(game);
       }
@@ -997,6 +975,7 @@ export async function runSkyTurn({
         }
       } catch { /* best effort clip capture */ }
     }
+    try { phone.closeSession?.(); } catch { /* ignore */ }
   }
 
   if (!game) {
@@ -1022,6 +1001,7 @@ export async function runSkyTurn({
     sysTotalMiB: endMetrics.sysTotalMiB,
     sysFreeMiB: endMetrics.sysFreeMiB,
     captureMode: phone.getCaptureMode(),
+    transportMode: typeof phone.getTransportMode === 'function' ? phone.getTransportMode() : 'mock',
     rustCore: isRustCoreActive(),
     atlasSprites: atlas.count(game.id),
     captureBenchmark,

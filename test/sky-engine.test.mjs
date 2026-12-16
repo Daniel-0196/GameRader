@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import net from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import {
   decodePng,
   dHash64,
   downscaleRgb,
+  encodeJpegRgb,
   encodePngRgb,
   findActiveRegionNorm,
   findAllLocalMergePairs,
@@ -33,6 +35,7 @@ import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
 import { SkyAtlas } from '../sky/atlas.mjs';
 import { evaluateMatch3Matrix, findLocalMatch3Swap } from '../sky/match3.mjs';
 import { formatGameMiniReport, formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
+import { createAdbShell } from '../sky/adb-fast.mjs';
 import { isRustCoreActive, rustFindMatch3Swap2Ply, rustFindMerge2Volley, rustMadDiff, rustPatchMetrics } from '../sky/rust-bridge.mjs';
 import { skyReview } from '../play.mjs';
 
@@ -858,5 +861,102 @@ test('v5.0 Rust SIMD128 radarpilot-core + Online Sprite Atlas + 2-Ply Match-3 he
     assert.ok(atlasMs < 15, `Rust spriteAtlasMatch too slow: ${atlasMs}ms`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v5.5 persistent ADB TCP shell, Rust JPEG VLM payload, and fused PNG decode', async () => {
+  // 1. Fused Rust PNG decode + JPEG encode check
+  const f = makeBoardFrame(720, 1280, { pairPresent: true });
+  const png = encodePngRgb(f, 1);
+  const dec = decodePng(png, { halfRes: true });
+  assert.equal(dec.width, 360);
+  assert.equal(dec.height, 640);
+  assert.ok(dec._preThumb instanceof Uint8Array && dec._preThumb.length === 96 * 60);
+  assert.equal(typeof dec._preDhash, 'string');
+  assert.equal(dec._preDhash.length, 16);
+  assert.equal(dec._preStats.isBlank, false);
+
+  const jpg = encodeJpegRgb(dec, 80);
+  assert.ok(Buffer.isBuffer(jpg) && jpg.length > 1000);
+  assert.equal(jpg[0], 0xff);
+  assert.equal(jpg[1], 0xd8);
+  assert.equal(jpg[jpg.length - 2], 0xff);
+  assert.equal(jpg[jpg.length - 1], 0xd9);
+
+  // 2. Verify planWithVlm uses compact Rust JPEG + genre-pruned prompt!
+  const vault = mkdtempSync(join(tmpdir(), 'rp-v55-'));
+  let capturedBody = null;
+  try {
+    initBudget(vault);
+    writeFileSync(join(vault, 'pilot-hk.key'), 'sk-testkey1234567890abcdefghij123456', { mode: 0o600 });
+    await planWithVlm({
+      gameName: 'Royal Match',
+      gameGenre: 'match3',
+      frames: [dec],
+      vault,
+      fetchImpl: async (_url, opts) => {
+        capturedBody = JSON.parse(opts.body);
+        return {
+          ok: true, status: 200, redirected: false,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify({ scene: 'board', risk: 'safe', action: 'tap', point: [500, 800], confidence: 0.95, reason: 'Tap Play' }) } }],
+            usage: { prompt_tokens: 420, completion_tokens: 40, total_tokens: 460 },
+          }),
+        };
+      },
+    });
+    const sysText = capturedBody.messages[0].content;
+    assert.match(sysText, /MATCH-3 RULES/);
+    assert.doesNotMatch(sysText, /BOARD-DICE RULES/);
+    const imgUrl = capturedBody.messages[1].content[0].image_url.url;
+    assert.ok(imgUrl.startsWith('data:image/jpeg;base64,'), 'expected Rust JPEG data URL for VLM upload');
+  } finally {
+    rmSync(vault, { recursive: true, force: true });
+  }
+
+  // 3. Persistent interactive ADB TCP shell (1 socket handles multiple commands cleanly!)
+  let connections = 0;
+  const srv = net.createServer(sock => {
+    connections++;
+    let stage = 0;
+    let buf = '';
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      if (stage === 0 && buf.includes('host:transport:')) {
+        buf = '';
+        stage = 1;
+        sock.write('OKAY');
+      } else if (stage === 1 && buf.includes('exec:sh')) {
+        buf = '';
+        stage = 2;
+        sock.write('OKAY');
+      } else if (stage === 2) {
+        const m = /'(__RPM_[a-f0-9-]+_)'/.exec(buf);
+        if (m) {
+          const marker = m[1];
+          const isPing = buf.includes('echo RP_OK');
+          const isSecond = buf.includes('cmd_two');
+          buf = '';
+          if (isPing) sock.write(`RP_OK\n${marker}0__\n`);
+          else if (isSecond) sock.write(`SECOND_OUT\n${marker}7__\n`);
+          else sock.write(`FIRST_OUT\n${marker}0__\n`);
+        }
+      }
+    });
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  try {
+    const sh = await createAdbShell('10.97.42.2:5555', { host: '127.0.0.1', port });
+    const r1 = await sh.exec('cmd_one');
+    const r2 = await sh.exec('cmd_two');
+    assert.equal(r1.stdout.trim(), 'FIRST_OUT');
+    assert.equal(r1.code, 0);
+    assert.equal(r2.stdout.trim(), 'SECOND_OUT');
+    assert.equal(r2.code, 7);
+    assert.equal(connections, 1, 'persistent shell must reuse ONE single TCP connection');
+    sh.close();
+  } finally {
+    srv.close();
   }
 });

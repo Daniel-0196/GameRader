@@ -1,7 +1,16 @@
 // Pure-Node zero-dependency image & lightweight CV engine for SkyEngine.
 // Supports arbitrary resolutions (portrait/landscape), raw Android screencap & PNG.
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
-import { rustFindMerge2Volley, rustMadDiff, rustPatchMetrics } from './rust-bridge.mjs';
+import {
+  rustEncodeJpegRgb,
+  rustFindMerge2Volley,
+  rustFrameStats,
+  rustMadDiff,
+  rustMotionBlocks,
+  rustPatchMetrics,
+  rustThumbAndDhash,
+  rustUnfilterPngAndPack,
+} from './rust-bridge.mjs';
 
 const PNG_SIG = Buffer.from('89504e470d0a1a0a', 'hex');
 
@@ -90,6 +99,19 @@ export function decodePng(png, { halfRes = false } = {}) {
   const compressed = idat.length === 1 ? idat[0] : Buffer.concat(idat);
   const raw = inflateSync(compressed, { maxOutputLength: stride * height });
   if (raw.length !== stride * height) throw new Error('PNG_RAW_SIZE');
+  // Fast fused Rust SIMD128 path: unfilter + optional halfRes + RGB pack + thumb + dHash + frameStats!
+  const rustDec = (() => {
+    try {
+      return rustUnfilterPngAndPack(raw, width, height, ch, halfRes);
+    } catch (err) {
+      raw.fill(0);
+      throw err;
+    }
+  })();
+  if (rustDec) {
+    raw.fill(0);
+    return rustDec;
+  }
   for (let i = 0; i < raw.length; i += stride) {
     const f = raw[i];
     if (f > 4) throw new Error('PNG_BAD_FILTER');
@@ -239,9 +261,18 @@ export function encodePngRgb({ width, height, rgb }, level = 3) {
 }
 
 /**
- * Compute 96x60 grayscale ChangeGate thumbnail directly from RGB frame (~0.3ms).
+ * Rust-accelerated Baseline 4:4:4 JPEG encoder (~12x smaller than PNG, ~1ms encode).
+ * Returns null if Rust core is unavailable (caller can fall back to encodePngRgb).
+ */
+export function encodeJpegRgb(frame, quality = 82) {
+  return rustEncodeJpegRgb(frame, quality);
+}
+
+/**
+ * Compute 96x60 grayscale ChangeGate thumbnail directly from RGB frame (~0.3ms, 0ms if precomputed).
  */
 export function thumbnailGray(frame, tw = 96, th = 60) {
+  if (tw === 96 && th === 60 && frame?._preThumb) return frame._preThumb;
   const { width, height, rgb } = frame;
   const out = new Uint8Array(tw * th);
   const sx = width / tw;
@@ -281,6 +312,9 @@ export function madDiff(a, b) {
  * 64-bit structural difference hash (9x8 grayscale grid -> 16-char hex).
  */
 export function dHash64(frame) {
+  if (frame?._preDhash) return frame._preDhash;
+  const r = rustThumbAndDhash(frame, 9, 8);
+  if (r?.dhash) return r.dhash;
   const g = thumbnailGray(frame, 9, 8);
   let hi = 0, lo = 0;
   for (let y = 0; y < 8; y++) {
@@ -315,6 +349,8 @@ export function motionBlocks(frameA, frameB, cols = 12, rows = 20, blockThreshol
   if (width !== frameB.width || height !== frameB.height) {
     return { activeCount: cols * rows, totalBlocks: cols * rows, meanMad: 255, bboxNorm: [0, 0, 999, 999], localized: false };
   }
+  const fast = rustMotionBlocks(frameA, frameB, cols, rows, blockThreshold);
+  if (fast) return fast;
   const bw = width / cols;
   const bh = height / rows;
   let activeCount = 0;
@@ -373,6 +409,9 @@ export function motionBlocks(frameA, frameB, cols = 12, rows = 20, blockThreshol
  * to detect blank/white/black/frozen Unity/Cocos splash screens.
  */
 export function frameStats(frame) {
+  if (frame?._preStats) return frame._preStats;
+  const fast = rustFrameStats(frame);
+  if (fast) return fast;
   const thumb = thumbnailGray(frame, 48, 30);
   let sum = 0, sum2 = 0, dark = 0, bright = 0, n = 0;
   for (let y = 3; y < 27; y++) {

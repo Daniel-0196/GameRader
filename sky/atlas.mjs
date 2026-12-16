@@ -6,7 +6,7 @@
 import { constants, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
-import { rustMatchSpriteRoi } from './rust-bridge.mjs';
+import { rustMatchAtlasBatch, rustMatchSpriteRoi } from './rust-bridge.mjs';
 
 const DEFAULT_ATLAS_PATH = 'observer/sky-atlas.json';
 const MAX_SPRITES_PER_GAME = 28;
@@ -150,21 +150,36 @@ export class SkyAtlas {
     if (!list.length) return null;
     for (const kind of allowedKinds) {
       const candidates = list.filter(e => e.kind === kind && e.fails === 0 && !excludeIds.has(e.id));
-      let best = null;
+      if (!candidates.length) continue;
+      const batch = [];
       for (const e of candidates) {
         const rgbBytes = this._bytesOf(e);
         if (!rgbBytes || rgbBytes.length !== 432) continue;
-        const hit = rustMatchSpriteRoi(
-          frame,
-          { ...e, rgbBytes },
-          {
-            minNcc: kind === 'generator' ? 0.93 : 0.92,
-            maxMad: kind === 'generator' ? 18 : 20,
-            searchRadiusRatio: kind === 'minigame' ? 0.22 : 0.08,
-          },
-        );
+        batch.push({
+          sprite: e,
+          rgbBytes,
+          minNcc: kind === 'generator' ? 0.93 : 0.92,
+          maxMad: kind === 'generator' ? 18 : 20,
+          searchRadiusRatio: kind === 'minigame' ? 0.22 : 0.08,
+        });
+      }
+      if (!batch.length) continue;
+      // Single batched Rust SIMD call against already-resident frame (0 repeated frame memcpy!)
+      const batchHit = rustMatchAtlasBatch(frame, batch);
+      if (batchHit !== undefined) {
+        if (batchHit) return batchHit;
+        continue;
+      }
+      // Fallback per-sprite if batch unavailable
+      let best = null;
+      for (const item of batch) {
+        const hit = rustMatchSpriteRoi(frame, { ...item.sprite, rgbBytes: item.rgbBytes }, {
+          minNcc: item.minNcc,
+          maxMad: item.maxMad,
+          searchRadiusRatio: item.searchRadiusRatio,
+        });
         if (hit && (!best || hit.ncc > best.ncc)) {
-          best = { ...hit, sprite: e };
+          best = { ...hit, sprite: item.sprite };
         }
       }
       if (best) return best;
