@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// RadarPilot Live Spectator Console — local-only (127.0.0.1) real-time web viewer.
-// Polls sanctioned `ssh gamerader-hk status` every 3s, renders live phone screenshots
-// with exact Tap/Drag SVG overlays, step-by-step VLM/Rust decisions, H.264->MP4 replay,
-// and lets the user trigger live bursts & submit timestamped feedback.
+// RadarPilot Live Spectator Console — local-only (127.0.0.1) minimalist real-time viewer.
+// Features GameLab-style 60fps Canvas blue touch circle + tapered comet trail animation
+// seamlessly transitioning Before -> Gesture -> After on every live step, plus 25fps MP4 replay.
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +54,6 @@ async function pollHkStatus() {
     const shots = parsed.skyShots || {};
     const clip = parsed.skyClip || null;
 
-    // Extract inline PNG frames cleanly for instant serving over /api/frame/:kind
     const pair = shots.latestStep?.inline ? shots.latestStep : (shots.inline ? shots : null);
     if (pair?.before?.pngBase64) cachedShots.before = Buffer.from(pair.before.pngBase64, 'base64');
     if (pair?.after?.pngBase64) cachedShots.after = Buffer.from(pair.after.pngBase64, 'base64');
@@ -69,7 +67,6 @@ async function pollHkStatus() {
       liveTag: shots.latestLive?.tag || null,
     };
 
-    // Remux latest H.264 clip to MP4 when new clip arrives
     if (clip?.inline && clip.h264Base64 && clip.at && clip.at !== lastClipAt) {
       try {
         const hPath = join(MEDIA_DIR, 'viewer-live.h264');
@@ -81,12 +78,12 @@ async function pollHkStatus() {
         ], { timeout: 10_000 });
         lastClipAt = clip.at;
         lastClipReady = true;
-      } catch { /* keep previous mp4 if ffmpeg fails */ }
+      } catch { /* keep previous mp4 */ }
     } else if (!lastClipReady && existsSync(join(MEDIA_DIR, 'latest-live.mp4'))) {
       lastClipReady = true;
     }
 
-    const recentSteps = (sky.telemetry?.recentSteps || []).slice(-25).reverse();
+    const recentSteps = (sky.telemetry?.recentSteps || []).slice(-20).reverse();
     const games = PRIMARY_ROSTER.map(id => {
       const g = sky.games?.[id] || {};
       const gm = skyGenreMeta(id);
@@ -97,7 +94,6 @@ async function pollHkStatus() {
         name: GAME_NAMES[id] || id,
         genre: gm.label,
         coreLabel: gm.coreLabel,
-        metaLabel: gm.metaLabel,
         core,
         meta,
         confirmed: g.actionsConfirmed || 0,
@@ -119,7 +115,6 @@ async function pollHkStatus() {
       budget: sky.budget || null,
       latestRun: sky.telemetry?.latestRun || null,
       totals: sky.telemetry?.totals || null,
-      today: sky.telemetry?.today || null,
       games,
       recentSteps,
       shotsMeta: cachedShots.meta,
@@ -166,109 +161,167 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>RadarPilot Live 实机观战台</title>
+<title>RadarPilot Live</title>
 <style>
-  :root { --bg:#0b1020; --panel:#121a2f; --card:#192340; --border:#273558; --text:#e8eefc; --muted:#8fa2c9; --accent:#4ea1ff; --green:#2dd4bf; --orange:#fbbf24; --red:#f87171; }
+  :root {
+    --bg:#090d16; --surface:#111827; --surface2:#162033; --line:#1f2d45;
+    --text:#eef2ff; --muted:#7f92b5; --blue:#38bdf8; --blue2:#2563eb;
+    --ok:#34d399; --warn:#fbbf24; --err:#fb7185;
+  }
   * { box-sizing:border-box; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif; background:var(--bg); color:var(--text); }
-  header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--border); gap:12px; flex-wrap:wrap; }
-  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:16px; }
-  .pill { font-size:12px; padding:3px 9px; border-radius:999px; background:#1e3a5f; color:#93c5fd; font-weight:600; }
-  .pill.live { background:#113e38; color:var(--green); }
-  .pill.busy { background:#4a2b10; color:var(--orange); animation:pulse 1.2s infinite; }
-  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.55} }
-  .controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 13px; font-size:13px; cursor:pointer; font-weight:600; }
-  button:hover { border-color:var(--accent); }
-  button.primary { background:#2563eb; border-color:#3b82f6; color:#fff; }
-  button.primary:disabled { opacity:.5; cursor:not-allowed; }
-  main { display:grid; grid-template-columns: 390px 1fr; gap:16px; padding:16px 20px; max-width:1480px; margin:0 auto; }
-  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
-  .panel { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; }
-  .phone-wrap { position:relative; width:360px; max-width:100%; margin:0 auto; border-radius:14px; overflow:hidden; background:#050814; border:2px solid #2b3c66; aspect-ratio:9/16; }
-  .phone-wrap img { width:100%; height:100%; object-fit:contain; display:block; }
-  .phone-wrap svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
-  .tabs { display:flex; gap:6px; margin-bottom:10px; justify-content:center; }
-  .tabs button.active { background:#1e3a5f; border-color:var(--accent); color:#fff; }
-  .kpis { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:14px; }
-  .kpi { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
-  .kpi .label { font-size:11px; color:var(--muted); margin-bottom:4px; }
-  .kpi .val { font-size:18px; font-weight:700; }
-  .kpi .sub { font-size:11px; color:var(--muted); margin-top:2px; }
-  h3 { margin:0 0 10px 0; font-size:14px; color:#cbd8f7; display:flex; align-items:center; justify-content:space-between; }
+
+  header {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:10px 22px; background:rgba(17,24,39,.92); border-bottom:1px solid var(--line);
+    backdrop-filter:blur(10px); position:sticky; top:0; z-index:10;
+  }
+  .h-left { display:flex; align-items:center; gap:14px; font-size:14px; }
+  .h-title { font-weight:700; letter-spacing:.2px; }
+  .h-sub { color:var(--muted); font-size:12.5px; }
+  .status-dot { width:8px; height:8px; border-radius:50%; display:inline-block; background:var(--ok); margin-right:5px; }
+  .status-dot.busy { background:var(--blue); box-shadow:0 0 10px var(--blue); animation:blink 1s infinite; }
+  @keyframes blink { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.45;transform:scale(.82)} }
+
+  .h-right { display:flex; align-items:center; gap:10px; }
+  button {
+    background:var(--surface2); color:var(--text); border:1px solid var(--line);
+    border-radius:8px; padding:6px 13px; font-size:12.5px; cursor:pointer; font-weight:600;
+    transition:border-color .15s, background .15s;
+  }
+  button:hover { border-color:var(--blue); }
+  button.primary { background:var(--blue2); border-color:#3b82f6; color:#fff; }
+  button.primary:hover { background:#1d4ed8; }
+  button.primary:disabled { opacity:.55; cursor:not-allowed; }
+
+  main {
+    display:grid; grid-template-columns:390px 1fr; gap:18px;
+    padding:16px 22px; max-width:1360px; margin:0 auto; align-items:start;
+  }
+  @media (max-width: 920px) { main { grid-template-columns:1fr; } }
+
+  .stage-card {
+    background:var(--surface); border:1px solid var(--line); border-radius:16px;
+    padding:12px; display:flex; flex-direction:column; align-items:center;
+  }
+  .phone-frame {
+    position:relative; width:360px; max-width:100%; aspect-ratio:9/16;
+    border-radius:14px; overflow:hidden; background:#04070f; border:1px solid #243554;
+    box-shadow:0 16px 40px rgba(0,0,0,.45);
+  }
+  .phone-frame canvas, .phone-frame video {
+    position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:contain;
+  }
+  .phone-frame video { display:none; background:#000; }
+  .phone-frame.video-mode video { display:block; }
+  .phone-frame.video-mode canvas { display:none; }
+
+  .corner-switch {
+    position:absolute; top:10px; right:10px; z-index:4;
+    background:rgba(9,13,22,.72); backdrop-filter:blur(6px);
+    border:1px solid rgba(148,163,184,.25); border-radius:999px;
+    padding:4px 10px; font-size:11.5px; color:#e2e8f0; cursor:pointer;
+  }
+  .corner-switch:hover { border-color:var(--blue); color:#fff; }
+
+  .live-bar {
+    position:absolute; left:0; right:0; bottom:0; z-index:4;
+    padding:8px 12px; background:linear-gradient(transparent, rgba(5,8,18,.88));
+    display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:#cbd5e1;
+  }
+  .progress-line {
+    position:absolute; left:0; bottom:0; height:2.5px; background:linear-gradient(90deg, #2563eb, #38bdf8);
+    width:0%; transition:width .1s linear;
+  }
+
+  .right-col { display:flex; flex-direction:column; gap:14px; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .card-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .card-title { font-size:13.5px; font-weight:600; color:#dbeafe; }
+  .card-meta { font-size:12px; color:var(--muted); }
+
+  .steps { max-height:390px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; }
+  .step {
+    padding:9px 11px; border-radius:10px; background:var(--surface2);
+    border:1px solid transparent; cursor:pointer; transition:border-color .15s, background .15s;
+  }
+  .step:hover { border-color:#2c4268; }
+  .step.selected { border-color:var(--blue); background:#172742; }
+  .step-row { display:flex; align-items:center; gap:8px; font-size:13px; }
+  .dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; }
+  .dot.ok { background:var(--ok); }
+  .dot.fail { background:var(--err); }
+  .dot.wait { background:var(--warn); }
+  .step-game { font-weight:600; }
+  .step-act { color:var(--blue); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
+  .step-time { margin-left:auto; color:var(--muted); font-size:11.5px; font-variant-numeric:tabular-nums; }
+  .step-reason { font-size:12px; color:#b7c5df; margin-top:4px; line-height:1.4; }
+  .step-foot { font-size:11px; color:var(--muted); margin-top:3px; }
+
+  .fb-row { display:flex; gap:8px; margin-top:11px; }
+  input[type=text] {
+    flex:1; background:#0b1220; color:var(--text); border:1px solid var(--line);
+    border-radius:8px; padding:8px 11px; font-size:13px; outline:none;
+  }
+  input[type=text]:focus { border-color:var(--blue); }
+  .fb-msg { font-size:11.5px; color:var(--ok); margin-top:5px; min-height:16px; }
+
   table { width:100%; border-collapse:collapse; font-size:12.5px; }
-  th, td { padding:7px 8px; text-align:left; border-bottom:1px solid #1e2a47; }
-  th { color:var(--muted); font-weight:600; font-size:11.5px; }
-  .tag { display:inline-block; padding:2px 6px; border-radius:5px; font-size:11px; font-weight:600; }
-  .tag.ok { background:#113e38; color:var(--green); }
-  .tag.fail { background:#451a22; color:var(--red); }
-  .tag.wait { background:#3f3213; color:var(--orange); }
-  .tag.vlm { background:#2a2559; color:#c4b5fd; }
-  .tag.free { background:#113e38; color:#5eead4; }
-  .steps { max-height:360px; overflow-y:auto; display:flex; flex-direction:column; gap:7px; }
-  .step { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:8px 10px; cursor:pointer; font-size:12.5px; }
-  .step:hover, .step.selected { border-color:var(--accent); background:#1d2b4e; }
-  .step-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px; }
-  .step-reason { color:#cbd8f7; line-height:1.4; }
-  .step-meta { font-size:11px; color:var(--muted); margin-top:4px; }
-  .feedback-row { display:flex; gap:8px; margin-top:10px; }
-  input[type=text] { flex:1; background:#0d1426; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; }
-  video { width:100%; border-radius:10px; background:#000; margin-top:10px; max-height:260px; }
-  .caption { font-size:12px; color:var(--muted); text-align:center; margin-top:8px; }
+  th, td { padding:7px 6px; text-align:left; border-bottom:1px solid #19243a; }
+  th { color:var(--muted); font-weight:500; font-size:11.5px; }
+  tr:last-child td { border-bottom:none; }
+  .st-ok { color:var(--ok); }
+  .st-wait { color:var(--warn); }
+  .st-err { color:var(--err); }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">
-    <span>🎮 RadarPilot 实机观战台</span>
-    <span id="verPill" class="pill">loading...</span>
-    <span id="livePill" class="pill live">● 3s 实时同步</span>
+  <div class="h-left">
+    <span class="h-title">RadarPilot Live</span>
+    <span id="metaLine" class="h-sub">正在连接香港云手机...</span>
   </div>
-  <div class="controls">
+  <div class="h-right">
+    <span id="liveState" class="h-sub"><span id="liveDot" class="status-dot"></span><span id="liveTxt">同步中</span></span>
     <button id="runBtn" class="primary" onclick="triggerBurst()">▶ 立刻实机打一轮</button>
-    <button id="pauseBtn" onclick="toggleAuto()">⏸ 暂停刷新</button>
-    <button onclick="refreshNow()">🔄 立即刷新</button>
   </div>
 </header>
 
 <main>
-  <section class="panel">
-    <div class="tabs">
-      <button id="tab-after" class="active" onclick="setFrameMode('after')">动作后 (After)</button>
-      <button id="tab-before" onclick="setFrameMode('before')">动作前+坐标</button>
-      <button id="tab-live" onclick="setFrameMode('live')">最新实时帧</button>
+  <section class="stage-card">
+    <div id="phoneFrame" class="phone-frame">
+      <canvas id="stageCanvas" width="360" height="640"></canvas>
+      <video id="clipVideo" controls autoplay loop muted playsinline></video>
+      <button id="modeToggle" class="corner-switch" onclick="toggleVideoMode()">🎬 25fps 真机录屏</button>
+      <div class="live-bar">
+        <span id="stageCaption">等待画面...</span>
+        <span id="phaseLabel"></span>
+      </div>
+      <div id="progressLine" class="progress-line"></div>
     </div>
-    <div class="phone-wrap">
-      <img id="phoneImg" alt="云手机实机画面" />
-      <svg id="overlaySvg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
-    </div>
-    <div id="shotCaption" class="caption">正在拉取香港云手机实机画面...</div>
-    <h3 style="margin-top:14px;">🎬 最新真机录屏 <span id="clipMeta" style="font-size:11px;color:var(--muted)"></span></h3>
-    <video id="clipVideo" controls loop muted playsinline></video>
   </section>
 
-  <section style="display:flex;flex-direction:column;gap:14px;">
-    <div class="kpis">
-      <div class="kpi"><div class="label">当前游戏 / 传输</div><div id="kpiGame" class="val">—</div><div id="kpiTransport" class="sub">—</div></div>
-      <div class="kpi"><div class="label">累计实机确认</div><div id="kpiConf" class="val">—</div><div id="kpiTurns" class="sub">—</div></div>
-      <div class="kpi"><div class="label">Qwen 额度余额</div><div id="kpiBudget" class="val">—</div><div id="kpiSpent" class="sub">—</div></div>
-      <div class="kpi"><div class="label">香港低配主机</div><div id="kpiHost" class="val">—</div><div id="kpiAtlas" class="sub">—</div></div>
-    </div>
-
-    <div class="panel">
-      <h3>🕹️ 实时动作流（点击任意步骤在左侧叠画坐标） <span id="syncTime" style="font-size:11px;color:var(--muted)"></span></h3>
+  <section class="right-col">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">实时动作流（点击任意步重播蓝色触控轨迹）</span>
+        <span id="syncLabel" class="card-meta"></span>
+      </div>
       <div id="stepsList" class="steps"></div>
-      <div class="feedback-row">
-        <input id="fbInput" type="text" placeholder="边看边记实时反馈（如：Yumtopia 手指指向种子袋要点击而不是拖）..." onkeydown="if(event.key==='Enter')sendFeedback()" />
+      <div class="fb-row">
+        <input id="fbInput" type="text" placeholder="边看边写实时反馈（回车记录）..." onkeydown="if(event.key==='Enter')sendFeedback()" />
         <button onclick="sendFeedback()">记录反馈</button>
       </div>
-      <div id="fbStatus" style="font-size:11.5px;color:var(--green);margin-top:5px;"></div>
+      <div id="fbStatus" class="fb-msg"></div>
     </div>
 
-    <div class="panel">
-      <h3>📊 6 款游戏破冰与推进进度</h3>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">6 款游戏进度</span>
+        <span id="budgetLine" class="card-meta"></span>
+      </div>
       <table>
-        <thead><tr><th>游戏</th><th>品类</th><th>破冰状态</th><th>核心</th><th>Meta</th><th>网格 / 进度</th><th>活跃</th></tr></thead>
+        <thead><tr><th>游戏</th><th>状态</th><th>核心</th><th>Meta</th><th>进度</th><th>活跃</th></tr></thead>
         <tbody id="gamesBody"></tbody>
       </table>
     </div>
@@ -276,133 +329,270 @@ const HTML = `<!doctype html>
 </main>
 
 <script>
-let frameMode = 'after';
-let autoRefresh = true;
-let selectedStepIdx = 0;
+const canvas = document.getElementById('stageCanvas');
+const ctx = canvas.getContext('2d');
+let videoMode = false;
 let lastState = null;
+let selectedIdx = 0;
+let lastStepKey = '';
 let lastClipAt = '';
+
+const imgBefore = new Image();
+const imgAfter = new Image();
+let beforeReady = false;
+let afterReady = false;
+imgBefore.onload = () => { beforeReady = true; };
+imgAfter.onload = () => { afterReady = true; };
+
+// 60fps GameLab-style blue touch circle + tapered comet trail animation cycle
+// Cycle (2.4s): 0..0.35s hold Before | 0.35..1.15s blue touch/drag trail | 1.15..1.45s fade -> After | 1.45..2.4s hold After
+let animStart = performance.now();
+const CYCLE_MS = 2500;
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function drawCoverImage(img, alpha = 1) {
+  if (!img || !img.naturalWidth) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const cw = canvas.width, ch = canvas.height;
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const scale = Math.min(cw / iw, ch / ih);
+  const dw = iw * scale, dh = ih * scale;
+  ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+  ctx.restore();
+}
+
+function drawBlueTouchCircle(x, y, radius, alpha = 1, rippleT = -1) {
+  ctx.save();
+  // Soft expanding outer ripple on touch-down / tap
+  if (rippleT >= 0 && rippleT <= 1) {
+    const rr = radius + rippleT * 30;
+    ctx.beginPath();
+    ctx.arc(x, y, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(56, 189, 248, ' + ((1 - rippleT) * 0.65 * alpha).toFixed(3) + ')';
+    ctx.lineWidth = 2.5 * (1 - rippleT * 0.5);
+    ctx.stroke();
+  }
+  // Luminous blue touch circle (GameLab-style translucent fill + crisp sky-blue rim + soft glow)
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.85)';
+  ctx.shadowBlur = 16;
+  const grad = ctx.createRadialGradient(x, y, 2, x, y, radius);
+  grad.addColorStop(0, 'rgba(186, 230, 253, ' + (0.72 * alpha).toFixed(3) + ')');
+  grad.addColorStop(0.55, 'rgba(56, 189, 248, ' + (0.42 * alpha).toFixed(3) + ')');
+  grad.addColorStop(1, 'rgba(37, 99, 235, ' + (0.18 * alpha).toFixed(3) + ')');
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = 'rgba(125, 211, 252, ' + (0.95 * alpha).toFixed(3) + ')';
+  ctx.stroke();
+
+  // Crisp inner center dot
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(240, 249, 255, ' + (0.95 * alpha).toFixed(3) + ')';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBlueCometTrail(x1, y1, x2, y2, progress) {
+  const curX = x1 + (x2 - x1) * progress;
+  const curY = y1 + (y2 - y1) * progress;
+  const tailFrac = Math.max(0, progress - 0.58);
+  const tailX = x1 + (x2 - x1) * tailFrac;
+  const tailY = y1 + (y2 - y1) * tailFrac;
+
+  const dx = curX - tailX, dy = curY - tailY;
+  const len = Math.hypot(dx, dy);
+  if (len > 2) {
+    // Draw smooth tapered glowing blue ribbon (narrow transparent tail -> plump glowing head)
+    const nx = -dy / len, ny = dx / len;
+    const headR = 11.5;
+    const tailR = 1.4;
+    ctx.save();
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.7)';
+    ctx.shadowBlur = 12;
+    const grad = ctx.createLinearGradient(tailX, tailY, curX, curY);
+    grad.addColorStop(0, 'rgba(37, 99, 235, 0)');
+    grad.addColorStop(0.35, 'rgba(37, 99, 235, 0.28)');
+    grad.addColorStop(0.75, 'rgba(56, 189, 248, 0.58)');
+    grad.addColorStop(1, 'rgba(125, 211, 252, 0.82)');
+
+    ctx.beginPath();
+    ctx.moveTo(tailX + nx * tailR, tailY + ny * tailR);
+    ctx.lineTo(curX + nx * headR, curY + ny * headR);
+    ctx.arc(curX, curY, headR, Math.atan2(ny, nx), Math.atan2(-ny, -nx), false);
+    ctx.lineTo(tailX - nx * tailR, tailY - ny * tailR);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Subtle faint anchor ring at drag start
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(x1, y1, 7, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+  drawBlueTouchCircle(curX, curY, 16, 1, progress < 0.25 ? progress / 0.25 : -1);
+}
+
+function renderFrame(now) {
+  requestAnimationFrame(renderFrame);
+  if (videoMode) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const step = lastState?.recentSteps?.[selectedIdx] || null;
+  const elapsed = (now - animStart) % CYCLE_MS;
+  const p = elapsed / CYCLE_MS;
+  document.getElementById('progressLine').style.width = Math.round(p * 100) + '%';
+
+  const hasPair = beforeReady && afterReady && step?.normCoords;
+  if (!hasPair) {
+    if (afterReady) drawCoverImage(imgAfter, 1);
+    else if (beforeReady) drawCoverImage(imgBefore, 1);
+    document.getElementById('phaseLabel').textContent = lastState?.burstRunning ? '实机推进中...' : '实时画面';
+    return;
+  }
+
+  const W = canvas.width, H = canvas.height;
+  const c = step.normCoords;
+
+  if (elapsed < 320) {
+    drawCoverImage(imgBefore, 1);
+    document.getElementById('phaseLabel').textContent = '动作前';
+  } else if (elapsed < 1220) {
+    drawCoverImage(imgBefore, 1);
+    const t = (elapsed - 320) / 900;
+    if (step.action === 'drag' && c.from && c.to) {
+      const x1 = (c.from[0] / 1000) * W, y1 = (c.from[1] / 1000) * H;
+      const x2 = (c.to[0] / 1000) * W, y2 = (c.to[1] / 1000) * H;
+      drawBlueCometTrail(x1, y1, x2, y2, easeInOutCubic(t));
+      document.getElementById('phaseLabel').textContent = '拖动中';
+    } else if (c.point) {
+      const px = (c.point[0] / 1000) * W, py = (c.point[1] / 1000) * H;
+      const r = 17 - Math.sin(Math.min(1, t * 1.4) * Math.PI) * 3.5;
+      drawBlueTouchCircle(px, py, r, 1 - Math.max(0, (t - 0.72) / 0.28), Math.min(1, t * 1.25));
+      document.getElementById('phaseLabel').textContent = '点击中';
+    }
+  } else if (elapsed < 1540) {
+    const fade = (elapsed - 1220) / 320;
+    drawCoverImage(imgBefore, 1);
+    drawCoverImage(imgAfter, fade);
+    if (step.action === 'drag' && c.to) {
+      const x2 = (c.to[0] / 1000) * W, y2 = (c.to[1] / 1000) * H;
+      drawBlueTouchCircle(x2, y2, 16, 1 - fade, fade);
+    }
+    document.getElementById('phaseLabel').textContent = '生效中';
+  } else {
+    drawCoverImage(imgAfter, 1);
+    document.getElementById('phaseLabel').textContent = step.verify?.verified ? '动作后 · 已确认' : '动作后';
+  }
+}
+requestAnimationFrame(renderFrame);
 
 function cst(iso) {
   if (!iso) return '—';
-  const d = new Date(Date.parse(iso) + 8 * 3600000);
-  return d.toISOString().slice(11, 19);
+  return new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(11, 19);
 }
 
-function setFrameMode(m) {
-  frameMode = m;
-  ['after','before','live'].forEach(k => document.getElementById('tab-'+k).classList.toggle('active', k===m));
-  updateImage();
-  renderOverlay();
-}
-
-function toggleAuto() {
-  autoRefresh = !autoRefresh;
-  document.getElementById('pauseBtn').textContent = autoRefresh ? '⏸ 暂停刷新' : '▶ 恢复刷新';
-}
-
-function updateImage() {
-  if (!lastState) return;
-  const img = document.getElementById('phoneImg');
-  const m = frameMode === 'before' && lastState.hasBefore ? 'before'
-          : frameMode === 'after' && lastState.hasAfter ? 'after'
-          : lastState.hasLive ? 'live' : 'after';
-  img.src = '/api/frame/' + m + '?t=' + encodeURIComponent(lastState.shotsMeta?.stepAt || lastState.fetchedAt);
-  const meta = lastState.shotsMeta || {};
-  document.getElementById('shotCaption').textContent =
-    (m === 'live' ? (meta.liveGame || '') + ' · 实时帧 ' + cst(meta.liveAt)
-                  : (meta.stepGame || '') + ' · ' + (meta.stepAction || 'step') + ' · ' + cst(meta.stepAt));
-}
-
-function renderOverlay() {
-  const svg = document.getElementById('overlaySvg');
-  svg.innerHTML = '';
-  const step = lastState?.recentSteps?.[selectedStepIdx];
-  if (!step || !step.normCoords) return;
-  const c = step.normCoords;
-  if (step.action === 'drag' && c.from && c.to) {
-    svg.innerHTML =
-      '<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#2dd4bf"/></marker></defs>' +
-      '<line x1="'+c.from[0]+'" y1="'+c.from[1]+'" x2="'+c.to[0]+'" y2="'+c.to[1]+'" stroke="#2dd4bf" stroke-width="10" stroke-dasharray="16 10" marker-end="url(#arr)" />' +
-      '<circle cx="'+c.from[0]+'" cy="'+c.from[1]+'" r="22" fill="rgba(248,113,113,0.35)" stroke="#f87171" stroke-width="7"/>' +
-      '<circle cx="'+c.to[0]+'" cy="'+c.to[1]+'" r="22" fill="rgba(45,212,191,0.35)" stroke="#2dd4bf" stroke-width="7"/>';
-  } else if (c.point) {
-    svg.innerHTML =
-      '<circle cx="'+c.point[0]+'" cy="'+c.point[1]+'" r="32" fill="rgba(251,191,36,0.28)" stroke="#fbbf24" stroke-width="8"/>' +
-      '<circle cx="'+c.point[0]+'" cy="'+c.point[1]+'" r="8" fill="#fbbf24"/>';
+function toggleVideoMode() {
+  videoMode = !videoMode;
+  document.getElementById('phoneFrame').classList.toggle('video-mode', videoMode);
+  document.getElementById('modeToggle').textContent = videoMode ? '👆 触控动效回放' : '🎬 25fps 真机录屏';
+  if (videoMode) {
+    const v = document.getElementById('clipVideo');
+    if (v.src) v.play().catch(() => {});
   }
 }
 
 function render(st) {
   lastState = st;
-  document.getElementById('verPill').textContent = 'RadarPilot ' + st.pilotVersion + (st.rustCore ? ' · Rust SIMD128' : '');
-  const lp = document.getElementById('livePill');
-  lp.className = 'pill ' + (st.burstRunning ? 'busy' : 'live');
-  lp.textContent = st.burstRunning ? '🔥 实机运行中 (每3s刷新)' : '● 3s 实时同步';
-  document.getElementById('runBtn').disabled = Boolean(st.burstRunning);
-
   const run = st.latestRun || {};
-  document.getElementById('kpiGame').textContent = run.game || '—';
-  document.getElementById('kpiTransport').textContent = (st.transportMode || 'adb') + ' · CPU ' + (run.cpuMs ?? '—') + 'ms';
-  document.getElementById('kpiConf').textContent = (st.totals?.actionsConfirmed ?? 0) + ' 步';
-  document.getElementById('kpiTurns').textContent = '累计 ' + (st.totals?.turns ?? 0) + ' 轮 · 零VLM ' + ((st.totals?.tier0Hits||0)+(st.totals?.tier1Hits||0)) + ' 次';
-  if (st.budget) {
-    document.getElementById('kpiBudget').textContent = '¥' + st.budget.availableRmb.toFixed(2);
-    document.getElementById('kpiSpent').textContent = '已用 ¥' + st.budget.spentRmb.toFixed(2) + ' / ¥' + st.budget.limitRmb.toFixed(2);
-  }
-  document.getElementById('kpiHost').textContent = (run.peakRssMiB ?? '—') + ' / ' + (run.sysTotalMiB ?? 895) + ' MiB';
-  document.getElementById('kpiAtlas').textContent = 'Atlas 模板 ' + (st.atlasSprites ?? 0) + ' · 剩余内存 ' + (run.sysFreeMiB ?? '—') + ' MiB';
-  document.getElementById('syncTime').textContent = '同步于 ' + cst(st.fetchedAt) + (st.error ? ' · ' + st.error : '');
+  document.getElementById('metaLine').textContent =
+    'RadarPilot ' + st.pilotVersion + (st.rustCore ? ' · Rust SIMD128' : '') +
+    (run.game ? ' · 当前 ' + run.game : '');
 
-  updateImage();
-  renderOverlay();
+  const dot = document.getElementById('liveDot');
+  dot.className = 'status-dot' + (st.burstRunning ? ' busy' : '');
+  document.getElementById('liveTxt').textContent = st.burstRunning ? '实机游玩中' : '待机监听';
+  document.getElementById('runBtn').disabled = Boolean(st.burstRunning);
+  document.getElementById('syncLabel').textContent = '同步 ' + cst(st.fetchedAt);
+
+  if (st.budget) {
+    document.getElementById('budgetLine').textContent =
+      '余额 ¥' + st.budget.availableRmb.toFixed(2) + ' / ¥' + st.budget.limitRmb.toFixed(2) +
+      ' · 累计确认 ' + (st.totals?.actionsConfirmed ?? 0) + ' 步';
+  }
+
+  const key = (st.shotsMeta?.stepAt || '') + '|' + (st.shotsMeta?.liveAt || '');
+  if (key !== lastStepKey) {
+    lastStepKey = key;
+    const qs = '?t=' + encodeURIComponent(key || st.fetchedAt);
+    if (st.hasBefore) imgBefore.src = '/api/frame/before' + qs;
+    if (st.hasAfter) imgAfter.src = '/api/frame/after' + qs;
+    else if (st.hasLive) imgAfter.src = '/api/frame/live' + qs;
+    animStart = performance.now();
+  }
+  const meta = st.shotsMeta || {};
+  document.getElementById('stageCaption').textContent =
+    (meta.stepGame || meta.liveGame || '—') + ' · ' + cst(meta.stepAt || meta.liveAt);
 
   if (st.hasClip && st.clipAt !== lastClipAt) {
     lastClipAt = st.clipAt || 'init';
     const v = document.getElementById('clipVideo');
     v.src = '/api/clip.mp4?t=' + encodeURIComponent(lastClipAt);
-    document.getElementById('clipMeta').textContent = (st.clipGame || '') + ' ' + cst(st.clipAt);
   }
 
   const list = document.getElementById('stepsList');
   list.innerHTML = (st.recentSteps || []).map((s, idx) => {
     const ok = s.verify?.verified;
-    const cls = ok ? 'ok' : s.action === 'wait' ? 'wait' : 'fail';
-    const label = ok ? '✅ 成功' : s.action === 'wait' ? '⏳ 等待' : '❌ ' + (s.verify?.stage || '未变');
-    const tierCls = s.tier === 'vlm' ? 'vlm' : 'free';
-    const tierTxt = s.tier === 'tier1' ? 'T1-Rust 0元' : s.tier === 'tier0' ? 'T0 0元' : 'VLM';
-    const coords = s.normCoords?.from ? '['+s.normCoords.from+']→['+s.normCoords.to+']' : s.normCoords?.point ? '['+s.normCoords.point+']' : '';
-    const clk = s.clocks ? '抓图 ' + (s.clocks.captureMs||0) + 'ms · VLM ' + (s.clocks.vlmMs||0) + 'ms · 触控 ' + (s.clocks.actMs||0) + 'ms · 校验 ' + (s.clocks.verifyMs||0) + 'ms' : '';
-    return '<div class="step'+(idx===selectedStepIdx?' selected':'')+'" onclick="selectStep('+idx+')">' +
-      '<div class="step-top"><span class="tag '+cls+'">'+label+'</span><span class="tag '+tierCls+'">'+tierTxt+'</span><strong>'+s.game+'</strong> <code>'+s.action+' '+coords+'</code> <span style="margin-left:auto;color:var(--muted)">'+cst(s.at)+'</span></div>' +
+    const dCls = ok ? 'ok' : s.action === 'wait' ? 'wait' : 'fail';
+    const coords = s.normCoords?.from ? '['+s.normCoords.from+'] → ['+s.normCoords.to+']' : s.normCoords?.point ? '['+s.normCoords.point+']' : '';
+    const tier = s.tier === 'vlm' ? 'VLM' : '0元本地';
+    const clk = s.clocks ? (s.clocks.vlmMs ? 'VLM '+s.clocks.vlmMs+'ms · ' : '') + '触控 '+(s.clocks.actMs||0)+'ms' : '';
+    return '<div class="step'+(idx===selectedIdx?' selected':'')+'" onclick="selectStep('+idx+')">' +
+      '<div class="step-row"><span class="dot '+dCls+'"></span><span class="step-game">'+s.game+'</span><span class="step-act">'+s.action+' '+coords+'</span><span class="step-time">'+cst(s.at)+'</span></div>' +
       '<div class="step-reason">'+(s.reason || '—')+'</div>' +
-      '<div class="step-meta">'+clk+(s.tokens ? ' · tokens '+s.tokens.in+'/'+s.tokens.out : '')+'</div></div>';
+      '<div class="step-foot">'+tier+(clk ? ' · '+clk : '')+(ok ? ' · 已确认' : s.verify?.stage ? ' · '+s.verify.stage : '')+'</div></div>';
   }).join('');
 
-  const tbody = document.getElementById('gamesBody');
-  tbody.innerHTML = (st.games || []).map(g => {
-    const badge = g.icebroken ? '<span class="tag ok">已破冰</span>' : g.lastBlocker?.code==='app_blank' ? '<span class="tag fail">白屏冷却</span>' : '<span class="tag wait">破冰中</span>';
-    const prog = [g.grid, g.progress?.level, g.progress?.metaGoal].filter(Boolean).join(' · ') || g.stage;
-    return '<tr><td><strong>'+g.name+'</strong></td><td>'+g.genre+'</td><td>'+badge+'</td><td>'+g.coreLabel+' '+g.core+'</td><td>'+g.meta+'</td><td>'+prog+'</td><td>'+cst(g.lastRunAt)+'</td></tr>';
+  document.getElementById('gamesBody').innerHTML = (st.games || []).map(g => {
+    const stHtml = g.icebroken ? '<span class="st-ok">已破冰</span>'
+      : g.lastBlocker?.code==='app_blank' ? '<span class="st-err">白屏冷却</span>'
+      : '<span class="st-wait">破冰中</span>';
+    const prog = [g.grid, g.progress?.level, g.progress?.metaGoal].filter(Boolean).join(' · ') || '—';
+    return '<tr><td><strong>'+g.name+'</strong></td><td>'+stHtml+'</td><td>'+g.coreLabel+' '+g.core+'</td><td>'+g.meta+'</td><td>'+prog+'</td><td>'+cst(g.lastRunAt)+'</td></tr>';
   }).join('');
 }
 
 function selectStep(i) {
-  selectedStepIdx = i;
+  selectedIdx = i;
+  animStart = performance.now();
   render(lastState);
 }
 
-async function refreshNow() {
+async function poll() {
   try {
     const r = await fetch('/api/state');
     if (r.ok) render(await r.json());
   } catch {}
+  setTimeout(poll, lastState?.burstRunning ? 1500 : 3000);
 }
 
 async function triggerBurst() {
-  const btn = document.getElementById('runBtn');
-  btn.disabled = true;
+  document.getElementById('runBtn').disabled = true;
   await fetch('/api/run-burst', { method: 'POST' });
-  await refreshNow();
+  const r = await fetch('/api/state');
+  if (r.ok) render(await r.json());
 }
 
 async function sendFeedback() {
@@ -412,16 +602,15 @@ async function sendFeedback() {
   const r = await fetch('/api/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, game: lastState?.latestRun?.game || null, stepAt: lastState?.recentSteps?.[selectedStepIdx]?.at || null }),
+    body: JSON.stringify({ text, game: lastState?.latestRun?.game || null, stepAt: lastState?.recentSteps?.[selectedIdx]?.at || null }),
   });
   if (r.ok) {
     inp.value = '';
-    document.getElementById('fbStatus').textContent = '已记录反馈（' + new Date().toLocaleTimeString() + '），可直接发给我或让我读取 live-feedback.jsonl！';
+    document.getElementById('fbStatus').textContent = '已记录反馈（' + new Date().toLocaleTimeString() + '）';
   }
 }
 
-refreshNow();
-setInterval(() => { if (autoRefresh) refreshNow(); }, 3000);
+poll();
 </script>
 </body>
 </html>`;
@@ -434,7 +623,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/state') {
-    if (!latestState || Date.now() - lastFetchAt > 2500) {
+    if (!latestState || Date.now() - lastFetchAt > 1300) {
       await pollHkStatus();
     }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -444,11 +633,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname.startsWith('/api/frame/')) {
     const kind = url.pathname.slice('/api/frame/'.length);
     const buf = kind === 'before' ? cachedShots.before : kind === 'live' ? cachedShots.live : cachedShots.after;
-    if (!buf) {
-      res.writeHead(404);
-      res.end('no frame');
-      return;
-    }
+    if (!buf) { res.writeHead(404); res.end('no frame'); return; }
     res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
     res.end(buf);
     return;
@@ -457,20 +642,15 @@ const server = http.createServer(async (req, res) => {
     const p = existsSync(join(MEDIA_DIR, 'viewer-live.mp4'))
       ? join(MEDIA_DIR, 'viewer-live.mp4')
       : join(MEDIA_DIR, 'latest-live.mp4');
-    if (!existsSync(p)) {
-      res.writeHead(404);
-      res.end('no clip');
-      return;
-    }
+    if (!existsSync(p)) { res.writeHead(404); res.end('no clip'); return; }
     const buf = readFileSync(p);
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
     res.end(buf);
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/run-burst') {
-    const out = triggerLiveBurst();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(out));
+    res.end(JSON.stringify(triggerLiveBurst()));
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/feedback') {
@@ -484,8 +664,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
       } catch {
-        res.writeHead(400);
-        res.end('bad json');
+        res.writeHead(400); res.end('bad json');
       }
     });
     return;

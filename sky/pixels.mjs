@@ -974,14 +974,18 @@ export function findActiveRegionNorm(frame, motion = null) {
     }
   }
   // 2. Fallback to localized motion region expanded generously for context
+  //    Ignore ambient sky/HUD animations in the top 26% (e.g. falling snow, banner sparkles)
+  //    so they never hijack Image 2 zoom crops away from the playable board!
   if (motion?.localized && Array.isArray(motion.bboxNorm)) {
     const [mx0, my0, mx1, my1] = motion.bboxNorm;
-    const x0 = Math.max(0, mx0 - 180);
-    const y0 = Math.max(0, my0 - 140);
-    const x1 = Math.min(999, mx1 + 180);
-    const y1 = Math.min(999, my1 + 140);
-    if (x1 - x0 <= 850 && y1 - y0 <= 680) {
-      return { kind: 'motion', bbox: [x0, y0, x1, y1] };
+    if ((my0 + my1) / 2 >= 260) {
+      const x0 = Math.max(0, mx0 - 180);
+      const y0 = Math.max(0, my0 - 140);
+      const x1 = Math.min(999, mx1 + 180);
+      const y1 = Math.min(999, my1 + 140);
+      if (x1 - x0 <= 850 && y1 - y0 <= 680) {
+        return { kind: 'motion', bbox: [x0, y0, x1, y1] };
+      }
     }
   }
   return null;

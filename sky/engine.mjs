@@ -18,7 +18,7 @@ import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.6.2';
+export const RADARPILOT_VERSION = 'v5.6.3';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -587,6 +587,30 @@ export async function runSkyTurn({
 
         // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding (Genre-Aware + Meta-Play + Self-Evolved Tips)
         if (!plan) {
+          // Zero-VLM in-loop black/blank screen guard (prevents burning VLM on Unity/GPU black screens after splash!)
+          if (frameStats(primary).isBlank) {
+            let recovered = null;
+            for (let bTry = 0; bTry < 2 && active() && left() > 16_000; bTry++) {
+              await sleep(4500);
+              try {
+                const probe = await phone.capture(game);
+                const gProbe = gate.check(probe);
+                ring.push(probe, gProbe);
+                if (!frameStats(probe).isBlank) {
+                  recovered = ring.newest();
+                  break;
+                }
+              } catch { /* transient capture */ }
+            }
+            if (recovered) {
+              primary = recovered;
+              view = { primary: recovered, secondary: null, motion: null };
+            } else {
+              stopReason = 'app_blank_or_not_ready';
+              memory.recordBlocker(game.id, 'app_blank', 'Black/blank screen persisted mid-turn (GPU/loading stall)');
+              break;
+            }
+          }
           if (vlmCalls >= maxVlmCalls) {
             stopReason = 'vlm_turn_cap';
             break;

@@ -650,25 +650,39 @@ export function exportStatusMedia(status, mediaDir, expectedGame = null) {
     : (shots?.inline && (!targetGame || shots.game === targetGame) ? shots : null);
 
   if (pair?.inline && pair.before?.pngBase64 && pair.after?.pngBase64) {
-    const bPath = join(mediaDir, 'latest-before.png');
-    const aPath = join(mediaDir, 'latest-after.png');
-    const pPath = join(mediaDir, 'latest-preview.png');
-    writeFileSync(bPath, Buffer.from(pair.before.pngBase64, 'base64'));
-    writeFileSync(aPath, Buffer.from(pair.after.pngBase64, 'base64'));
-    const gName = GAME_NAMES[pair.game] || pair.game || 'Game';
-    out.shotGame = pair.game;
-    out.shotAt = pair.at;
-    out.caption = `${gName} 实机对比 (${pair.action || 'step'} · ${cstTime(pair.at, false)})`;
-    try {
-      execFileSync('ffmpeg', [
-        '-y', '-loglevel', 'error',
-        '-i', bPath, '-i', aPath,
-        '-filter_complex', '[0:v]scale=320:568,pad=328:568:0:0:color=0x111827[l];[1:v]scale=320:568[r];[l][r]hstack=inputs=2',
-        pPath,
-      ], { timeout: 10_000 });
-      out.previewPng = pPath;
-    } catch {
-      out.previewPng = aPath;
+    const bBuf = Buffer.from(pair.before.pngBase64, 'base64');
+    const aBuf = Buffer.from(pair.after.pngBase64, 'base64');
+    let pairBlank = bBuf.length < 4000 && aBuf.length < 4000;
+    if (!pairBlank) {
+      try {
+        const db = decodePng(bBuf);
+        const da = decodePng(aBuf);
+        pairBlank = frameStats(db).isBlank && frameStats(da).isBlank;
+        db.rgb.fill(0);
+        da.rgb.fill(0);
+      } catch { /* keep */ }
+    }
+    if (!pairBlank) {
+      const bPath = join(mediaDir, 'latest-before.png');
+      const aPath = join(mediaDir, 'latest-after.png');
+      const pPath = join(mediaDir, 'latest-preview.png');
+      writeFileSync(bPath, bBuf);
+      writeFileSync(aPath, aBuf);
+      const gName = GAME_NAMES[pair.game] || pair.game || 'Game';
+      out.shotGame = pair.game;
+      out.shotAt = pair.at;
+      out.caption = `${gName} 实机对比 (${pair.action || 'step'} · ${cstTime(pair.at, false)})`;
+      try {
+        execFileSync('ffmpeg', [
+          '-y', '-loglevel', 'error',
+          '-i', bPath, '-i', aPath,
+          '-filter_complex', '[0:v]scale=320:568,pad=328:568:0:0:color=0x111827[l];[1:v]scale=320:568[r];[l][r]hstack=inputs=2',
+          pPath,
+        ], { timeout: 10_000 });
+        out.previewPng = pPath;
+      } catch {
+        out.previewPng = aPath;
+      }
     }
   }
   if (shots?.latestLive?.pngBase64) {
