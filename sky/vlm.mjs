@@ -36,9 +36,9 @@ const GENRE_RULES = {
   merge2: `MERGE-2 RULES:
 - Verify "from" & "to" are the EXACT SAME item/level (even if target is greyed/cloth-draped/cobwebbed). NEVER drag different items or onto empty squares.
 - DIRECTION: ALWAYS drag FROM bright/unlocked/movable item TO its matching target (greyed/sealed/cloth items CANNOT be dragged, only target).
-- Single highlighted item/generator or arrow pointing at 1 tile/button -> action="tap" on the target center (NEVER drag 1 tile across itself, NEVER tap arrow shaft).
+- Single highlighted item/generator or pulsing hand/ring pointing at 1 tile/button -> action="tap" on that target center (NEVER drag 1 tile across itself, NEVER tap arrow shaft, NEVER hallucinate a pair when visible tiles are all different!).
 - Pairs can be vertical, horizontal, or diagonal (distinct tiles >=80 units apart; do not tap tutorial hand palm).
-- Priority on open board: 1) Ready green checkmark/Serve customer order -> tap; 2) Identical pair -> drag unlocked to twin; 3) No pair -> tap glowing generator/spawner (lightning/sparkle) to spawn items; 4) Meta/town -> tap Day N/Tasks/Hammer/Renovate/Play.`,
+- Priority on open board: 1) Pulsing tutorial finger/ring on a single tile -> action="tap" that exact highlighted tile; 2) Ready green checkmark/Serve customer order -> tap; 3) Two genuinely IDENTICAL items -> drag unlocked to twin; 4) No identical pair -> tap glowing generator/spawner/seed packet/coin tile to spawn or collect; 5) Meta/town -> tap Day N/Tasks/Hammer/Renovate/Play.`,
   match3: `MATCH-3 RULES (e.g. Royal Match):
 - CORE BOARD (scene="board"): prioritize adjacent Booster Combos (Light Ball/TNT/Rocket/Propeller), then 5-in-a-row / T or L shape / 2x2 square / 4-in-a-row, then 3-in-a-row touching level-goal obstacles (crates, grass, vases, mail, ice). Swipe TWO ADJACENT tiles 1 cell apart (duration_ms=260) or tap a standalone booster.
 - META HUB & EVENTS (scene="meta"|"event"|"minigame"): tap glowing Tasks/Hammer/Star/Renovate buttons when stars are ready, tap green "Level N"/"Play" to start next level, play free bonus minigames, claim free chests. NEVER pay coins/money for extra moves!`,
@@ -363,7 +363,9 @@ export async function planWithVlm({
       : '';
     userLines.push(`Motion cue: an animated tutorial hand is sliding inside Image 2${strongAxis}. IGNORE the hand palm/wrist position and match the actual underlying identical icons!`);
   } else if (pointerHint?.kind === 'pulse') {
-    userLines.push('Motion cue: an animated/pulsing arrow or pointer is active in Image 2 — tap the TARGET button/tile it POINTS AT (never the floating arrow shaft!).');
+    const c = pointerHint.center;
+    const loc = Array.isArray(c) ? ` near [${c[0]},${c[1]}]` : '';
+    userLines.push(`Motion cue: an animated/pulsing tutorial hand or ring is tapping IN PLACE${loc} — this is a SINGLE-TILE TAP prompt! Choose action="tap" directly on the tile/button under the fingertip${loc} (slightly up-left of the hand palm), NOT a drag!`);
   } else if (motionHint?.localized && motionHint.bboxNorm) {
     userLines.push(`Local animation active inside region [${motionHint.bboxNorm.join(',')}].`);
   }

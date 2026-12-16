@@ -25,7 +25,6 @@ export function reviewScreenshotWithKimi({
   ].join('\n');
   try {
     const raw = execFileSync(kimiBin, [
-      '--auto',
       '--output-format', 'text',
       '-p', prompt,
     ], {
@@ -35,14 +34,15 @@ export function reviewScreenshotWithKimi({
       maxBuffer: 1024 * 1024,
       env: { ...process.env, PATH: `/opt/homebrew/bin:${dirname(kimiBin)}:${process.env.PATH || ''}` },
     });
-    const line = String(raw || '')
-      .split(/\r?\n/)
-      .map(s => s.replace(/^[-*•#\s>`]+/, '').trim())
-      .filter(s => s.length >= 6 && !/^(thinking|tool|read|done)/i.test(s))
-      .pop();
+    // Strip trailing "To resume this session: ..." and grab the final "• <answer>" block
+    const beforeResume = String(raw || '').split(/\nTo resume this session:/i)[0];
+    const blocks = beforeResume
+      .split(/\n(?=•\s)/)
+      .map(b => b.replace(/^•\s*/, '').replace(/\s+/g, ' ').replace(/[*`#]/g, '').trim())
+      .filter(b => b.length >= 6 && !/^kimi version\b/i.test(b));
+    const line = blocks.pop() || '';
     if (!line) return null;
-    const clean = line.replace(/\s+/g, ' ').replace(/[*`#]/g, '').trim();
-    return clean.length > 80 ? clean.slice(0, 79) + '…' : clean;
+    return line.length > 84 ? line.slice(0, 83) + '…' : line;
   } catch {
     return null;
   }
