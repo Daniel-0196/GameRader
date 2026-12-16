@@ -35,7 +35,14 @@ public class PilotAccessibilityService extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event != null && event.getPackageName() != null) {
             String pkg = event.getPackageName().toString();
-            if (!pkg.isEmpty() && !"com.android.systemui".equals(pkg)) {
+            String low = pkg.toLowerCase();
+            if (!pkg.isEmpty()
+                    && !"com.android.systemui".equals(low)
+                    && !low.contains("systemuiplugin")
+                    && !low.contains("upslide")
+                    && !low.contains("gamecube")
+                    && !low.contains("inputmethod")
+                    && !low.contains("gboard")) {
                 currentPackage = pkg;
             }
         }

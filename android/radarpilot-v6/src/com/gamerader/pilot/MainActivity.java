@@ -95,7 +95,7 @@ public final class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("RadarPilot v6.2 极速版");
+        title.setText("RadarPilot v6.3 极速热更版");
         title.setTextColor(Color.parseColor("#F8FAFC"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         title.getPaint().setFakeBoldText(true);

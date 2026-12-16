@@ -41,9 +41,69 @@ public final class PilotVlmClient {
         }
     }
 
+    public static final class HotConfig {
+        public String version = "builtin";
+        public String fastModel = "";
+        public String strongModel = "";
+        public String effort = "none";
+        public String retryEffort = "low";
+        public String detail = "low";       // "low" (~85 tok, ~1.2s!) | "auto" | "high"
+        public String retryDetail = "high";
+        public int jpegQuality = 68;
+        public int maxOutputTokens = 280;
+        public int retryMaxOutputTokens = 800;
+        public int tapSettleMs = 230;
+        public int dragSettleMs = 300;
+        public int dragDurMs = 240;
+        public int maxStepsSinceVlm = 14;
+        public int maxVolleyPairs = 5;
+        public int maxGenBursts = 3;
+        public float brightNccMin = 0.90f;
+        public float lockedUpperNccMin = 0.84f;
+        public boolean enableLockedMerge = true;
+        public double initialBalanceUsd = 220.0;
+        public double dailyLimitUsd = 20.0;
+        public String merge2ExtraRules = "";
+
+        public static HotConfig fromJson(String raw) {
+            HotConfig c = new HotConfig();
+            if (raw == null || raw.trim().isEmpty()) return c;
+            try {
+                JSONObject o = new JSONObject(raw);
+                c.version = o.optString("version", c.version);
+                c.fastModel = o.optString("fastModel", "").trim();
+                c.strongModel = o.optString("strongModel", "").trim();
+                c.effort = o.optString("effort", c.effort).trim();
+                c.retryEffort = o.optString("retryEffort", c.retryEffort).trim();
+                c.detail = o.optString("detail", c.detail).trim();
+                c.retryDetail = o.optString("retryDetail", c.retryDetail).trim();
+                c.jpegQuality = Math.max(40, Math.min(92, o.optInt("jpegQuality", c.jpegQuality)));
+                c.maxOutputTokens = Math.max(160, Math.min(1200, o.optInt("maxOutputTokens", c.maxOutputTokens)));
+                c.retryMaxOutputTokens = Math.max(300, Math.min(2000, o.optInt("retryMaxOutputTokens", c.retryMaxOutputTokens)));
+                c.tapSettleMs = Math.max(140, Math.min(800, o.optInt("tapSettleMs", c.tapSettleMs)));
+                c.dragSettleMs = Math.max(180, Math.min(900, o.optInt("dragSettleMs", c.dragSettleMs)));
+                c.dragDurMs = Math.max(160, Math.min(600, o.optInt("dragDurMs", c.dragDurMs)));
+                c.maxStepsSinceVlm = Math.max(2, Math.min(40, o.optInt("maxStepsSinceVlm", c.maxStepsSinceVlm)));
+                c.maxVolleyPairs = Math.max(1, Math.min(8, o.optInt("maxVolleyPairs", c.maxVolleyPairs)));
+                c.maxGenBursts = Math.max(0, Math.min(8, o.optInt("maxGenBursts", c.maxGenBursts)));
+                c.brightNccMin = (float) Math.max(0.75, Math.min(0.98, o.optDouble("brightNccMin", c.brightNccMin)));
+                c.lockedUpperNccMin = (float) Math.max(0.70, Math.min(0.96, o.optDouble("lockedUpperNccMin", c.lockedUpperNccMin)));
+                c.enableLockedMerge = o.optBoolean("enableLockedMerge", c.enableLockedMerge);
+                c.initialBalanceUsd = Math.max(0.0, o.optDouble("initialBalanceUsd", c.initialBalanceUsd));
+                c.dailyLimitUsd = Math.max(0.5, o.optDouble("dailyLimitUsd", c.dailyLimitUsd));
+                c.merge2ExtraRules = o.optString("merge2ExtraRules", "").trim();
+            } catch (Throwable ignored) {}
+            return c;
+        }
+    }
+
     public static final class Decision {
         public final String modelUsed;
         public final long vlmMs;
+        public final int inputTokens;
+        public final int cachedTokens;
+        public final int outputTokens;
+        public final double costUsd;
         public final String scene;
         public final String risk;
         public final ActionItem primary;
@@ -53,14 +113,20 @@ public final class PilotVlmClient {
         public final String progress;  // Visible level/energy/coins/objective
         public final String activity;  // Newly spotted live-ops event / pass / tournament banner or null
         public final boolean isGenerator;
+        public final boolean unlocksLocked;
         public final boolean safe;
         public final String safetyReason;
 
-        Decision(String modelUsed, long vlmMs, String scene, String risk, ActionItem primary,
+        Decision(String modelUsed, long vlmMs, int inputTokens, int cachedTokens, int outputTokens, double costUsd,
+                 String scene, String risk, ActionItem primary,
                  List<ActionItem> followups, PilotVisionCore.Grid grid, String thoughtZh,
-                 String progress, String activity, boolean isGenerator, boolean safe, String safetyReason) {
+                 String progress, String activity, boolean isGenerator, boolean unlocksLocked, boolean safe, String safetyReason) {
             this.modelUsed = modelUsed;
             this.vlmMs = vlmMs;
+            this.inputTokens = inputTokens;
+            this.cachedTokens = cachedTokens;
+            this.outputTokens = outputTokens;
+            this.costUsd = costUsd;
             this.scene = scene;
             this.risk = risk;
             this.primary = primary;
@@ -70,31 +136,53 @@ public final class PilotVlmClient {
             this.progress = progress;
             this.activity = activity;
             this.isGenerator = isGenerator;
+            this.unlocksLocked = unlocksLocked;
             this.safe = safe;
             this.safetyReason = safetyReason;
         }
     }
 
-    private static String systemPrompt(String genre) {
+    public static double estimateCostUsd(String model, int inputTok, int cachedTok, int outputTok) {
+        String m = model == null ? "" : model.toLowerCase();
+        double inRate = 1.0, cacheRate = 0.05, outRate = 5.0; // gpt-6.1-terra official short-context rates ($/1M)
+        if (m.contains("6.3-astra") || m.contains("6.2-astra") || m.contains("astra")) { inRate = 8.0; cacheRate = 0.40; outRate = 40.0; }
+        else if (m.contains("6.1-sol")) { inRate = 2.0; cacheRate = 0.10; outRate = 10.0; }
+        else if (m.contains("gpt-5.4") || m.contains("gpt-5")) { inRate = 2.5; cacheRate = 0.25; outRate = 10.0; }
+        else if (m.contains("gpt-4.1-mini")) { inRate = 0.4; cacheRate = 0.10; outRate = 1.6; }
+        else if (m.contains("gpt-4.1")) { inRate = 2.0; cacheRate = 0.50; outRate = 8.0; }
+        else if (m.contains("gemini-2.5-flash") || m.contains("gemini-3")) { inRate = 0.30; cacheRate = 0.075; outRate = 2.50; }
+        else if (m.contains("gemini-2.5-pro")) { inRate = 1.25; cacheRate = 0.31; outRate = 10.0; }
+        else if (m.contains("doubao")) { inRate = 0.45; cacheRate = 0.10; outRate = 1.25; }
+        else if (m.contains("qwen")) { inRate = 0.40; cacheRate = 0.10; outRate = 1.20; }
+        int uncached = Math.max(0, inputTok - Math.max(0, cachedTok));
+        return (uncached * inRate + Math.max(0, cachedTok) * cacheRate + outputTok * outRate) / 1_000_000.0;
+    }
+
+    private static String systemPrompt(String genre, HotConfig cfg) {
         String rules;
         if ("match3".equals(genre)) {
-            rules = "MATCH-3 RULES (e.g. Royal Match): Swap TWO adjacent gems 1 cell apart (duration_ms=260) prioritizing booster combos > 5-in-a-row > T/L > 2x2 > 4-in-a-row > obstacle-adjacent 3-match. On Castle/Hub meta screens tap Tasks/Hammer/Renovate/Play/Level N. Never pay coins/money for extra moves.";
+            rules = "MATCH-3 RULES (e.g. Royal Match): Swap TWO adjacent gems 1 cell apart (duration_ms=240) prioritizing booster combos > 5-in-a-row > T/L > 2x2 > 4-in-a-row > obstacle-adjacent 3-match. On Castle/Hub meta screens tap Tasks/Hammer/Renovate/Play/Level N. Never pay coins/money for extra moves.";
         } else if ("board_dice".equals(genre)) {
             rules = "BOARD-DICE RULES (e.g. Monopoly GO!): Tap bottom-center GO/Roll button (never drag). In Shutdown tap glowing red/yellow landmark target; in Bank Heist tap vault doors; in Meta tap Build/Landmark/free Quick Wins. Tap Play as Guest/Accept; never login or buy packs.";
         } else {
             rules = "MERGE-2 RULES (Tasty/Foodstars/Flambé/Yumtopia):\n"
-                    + "1. Check EVERY tile carefully. NEVER hallucinate a pair when items look different!\n"
-                    + "2. GENERATORS (发射器): Any bag/pouch/seed packet/basket/stall with lightning bolt ⚡ or sparkle glow (or tutorial hand pointing at 1 tile) -> action='tap' its exact center to spawn items! NEVER drag a generator!\n"
-                    + "3. Priority: (a) Tutorial hand pointing at 1 tile -> tap that tile; (b) Green checkmark / Serve customer order -> tap; (c) Two genuinely IDENTICAL items -> action='drag' FROM bright unlocked item TO matching twin; (d) No identical pair -> tap glowing generator/coins; (e) Meta/Town -> tap glowing Day/Tasks/Hammer/Play/Renovate button.";
+                    + "1. TOP PRIORITY #1 — SUBMIT READY ORDERS: Check the top customer order cards (y=140..295). If ANY order shows a GREEN button ('完成'/'Serve'/'Go') or green checkmark ✅, IMMEDIATELY tap that exact green button/order card FIRST before doing any merge!\n"
+                    + "2. TOP PRIORITY #2 — UNLOCK LOCKED/CLOTH/COBWEB TILES: Inspect EVERY dimmed/tinted/half-covered tile (covered at the bottom by pink checkered tablecloth, cobweb, shadow, frost, or box). Whenever ANY bright unlocked item matches a locked/dimmed twin (same item/drink/food shape & color!), IMMEDIATELY set action='drag' FROM the bright unlocked item -> ONTO the locked/dimmed twin (and set 'unlock':true) to free the board! NEVER drag starting from a locked tile.\n"
+                    + "3. BRIGHT MERGES: Otherwise drag one bright unlocked item onto an identical bright unlocked twin (ONLY if it doesn't destroy a Lv.1 item currently requested by a ready order!). NEVER hallucinate a pair when items differ!\n"
+                    + "4. GENERATORS (发射器): Any bag/stall/pouch/basket with lightning bolt ⚡ or sparkle (or tutorial finger pointing at 1 tile) -> action='tap' its exact center with 'is_gen':true (plus 2-3 repeat taps in 'followups'). NEVER drag a generator!\n"
+                    + "5. META/TOWN: On town/story/popup screens, tap glowing Day/Tasks/Hammer/Play/Renovate/Continue button.";
+            if (cfg != null && !cfg.merge2ExtraRules.isEmpty()) {
+                rules += "\nEXTRA: " + cfg.merge2ExtraRules;
+            }
         }
-        return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. Portrait 9:16 screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).\n"
+        return "You are RadarPilot v6, a SkyDive-grade real-time Android game agent. Portrait screen, normalized [x,y] in [0..999] (0,0=top-left, 999,999=bottom-right).\n"
                 + rules + "\n"
                 + "STRICT SAFETY: NEVER tap real-money prices ($/¥/€/£), shop offers, spend-gems, watch-ad, or account login. If only paid/ad/login exists, set risk='payment'|'ad'|'account' and action='hold' (or tap free X/Guest with risk='safe').\n"
-                + "MULTI-ACTION: When 1..5 additional obvious safe moves exist right now (e.g. extra identical merge pairs or 3-5 rapid generator/dice/Continue taps), include them in 'followups'.\n"
-                + "Output ONLY compact valid JSON (no markdown, 'thought_zh' <=16 Chinese chars, 'is_gen':true if tapping a generator/spawner):\n"
+                + "MULTI-ACTION: When 1..5 additional obvious safe moves exist right now (unlocked->locked pairs, bright pairs, or 3-5 rapid generator taps), include them in 'followups'.\n"
+                + "Output ONLY compact valid JSON (no markdown, 'thought_zh' <=16 Chinese chars):\n"
                 + "{\"scene\":\"tutorial|board|meta|minigame|event|story|popup|title|terms|loading\",\"risk\":\"safe|payment|account|ad\","
-                + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":300,\"is_gen\":false,"
-                + "\"grid\":null,\"followups\":[],\"progress\":null,\"activity\":null,\"thought_zh\":\"点种子袋产出\",\"reason\":\"ok\"}";
+                + "\"action\":\"tap|drag|wait|hold\",\"point\":[x,y],\"from\":[x1,y1],\"to\":[x2,y2],\"duration_ms\":240,\"is_gen\":false,\"unlock\":false,"
+                + "\"grid\":null,\"followups\":[],\"progress\":null,\"activity\":null,\"thought_zh\":\"合并解锁锁定饮品\",\"reason\":\"ok\"}";
     }
 
     public static Decision plan(
@@ -108,8 +196,10 @@ public final class PilotVlmClient {
             String prevMarkedJpegB64,
             List<String> recentHistory,
             String feedback,
-            String managerHint
+            String managerHint,
+            HotConfig hotCfg
     ) throws Exception {
+        HotConfig cfg = hotCfg != null ? hotCfg : new HotConfig();
         long t0 = System.currentTimeMillis();
         boolean isResponsesApi = endpoint != null && endpoint.toLowerCase().contains("/responses");
         boolean isOpenAi = endpoint != null && endpoint.toLowerCase().contains("openai.com");
@@ -122,7 +212,7 @@ public final class PilotVlmClient {
         if (prevMarkedJpegB64 != null) {
             sb.append("Image 1 = previous screen with a BLUE circle/line showing our last attempt; Image 2 = CURRENT screen right now.\n");
         } else {
-            sb.append("Image 1 = CURRENT screen right now. If a merge-2 grid is clearly visible, estimate grid:[x0,y0,x1,y1,cols,rows] in 0..999.\n");
+            sb.append("Image 1 = CURRENT screen right now. Check locked/cloth-draped tiles FIRST to unlock! Estimate grid:[x0,y0,x1,y1,cols,rows] if visible.\n");
         }
         if (recentHistory != null && !recentHistory.isEmpty()) {
             sb.append("Recent steps: ").append(String.join(" | ", recentHistory)).append("\n");
@@ -132,7 +222,9 @@ public final class PilotVlmClient {
         }
         sb.append("Output ONE compact JSON object.");
 
-        int maxTok = isStrong ? 900 : 320;
+        int maxTok = isStrong ? cfg.retryMaxOutputTokens : cfg.maxOutputTokens;
+        String effort = isStrong ? cfg.retryEffort : cfg.effort;
+        String imgDetail = isStrong ? cfg.retryDetail : cfg.detail;
         String lowerModel = model.toLowerCase();
         boolean isReasoningGen = lowerModel.startsWith("gpt-6") || lowerModel.startsWith("gpt-5")
                 || lowerModel.startsWith("o1") || lowerModel.startsWith("o3") || lowerModel.startsWith("o4");
@@ -141,15 +233,12 @@ public final class PilotVlmClient {
         payload.put("model", model);
 
         if (isResponsesApi) {
-            // Native OpenAI Responses API — SkyDive speed mode: effort="none" (~1.2s!) on normal turns,
-            // auto-escalating to effort="low" + detail="high" ONLY when a previous move failed!
-            payload.put("instructions", systemPrompt(genre));
+            payload.put("instructions", systemPrompt(genre, cfg));
             payload.put("max_output_tokens", maxTok);
             payload.put("store", false);
-            if (isReasoningGen) {
-                payload.put("reasoning", new JSONObject().put("effort", isStrong ? "low" : "none"));
+            if (isReasoningGen && effort != null && !effort.isEmpty()) {
+                payload.put("reasoning", new JSONObject().put("effort", effort));
             }
-            String imgDetail = isStrong ? "high" : "auto";
             JSONArray content = new JSONArray();
             if (prevMarkedJpegB64 != null) {
                 content.put(new JSONObject()
@@ -166,8 +255,6 @@ public final class PilotVlmClient {
             inputArr.put(new JSONObject().put("role", "user").put("content", content));
             payload.put("input", inputArr);
         } else {
-            // Universal OpenAI Chat Completions API
-            String imgDetail = isStrong ? "high" : "auto";
             JSONArray userContent = new JSONArray();
             if (prevMarkedJpegB64 != null) {
                 JSONObject iu1 = new JSONObject().put("url", "data:image/jpeg;base64," + prevMarkedJpegB64);
@@ -181,7 +268,7 @@ public final class PilotVlmClient {
 
             if (isReasoningGen) {
                 payload.put("max_completion_tokens", maxTok);
-                payload.put("reasoning_effort", isStrong ? "low" : "none");
+                if (effort != null && !effort.isEmpty()) payload.put("reasoning_effort", effort);
             } else {
                 payload.put("temperature", 0);
                 payload.put("max_tokens", maxTok);
@@ -192,7 +279,7 @@ public final class PilotVlmClient {
                 }
             }
             JSONArray msgs = new JSONArray();
-            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre)));
+            msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(genre, cfg)));
             msgs.put(new JSONObject().put("role", "user").put("content", userContent));
             payload.put("messages", msgs);
         }
@@ -228,6 +315,19 @@ public final class PilotVlmClient {
 
         long vlmMs = System.currentTimeMillis() - t0;
         JSONObject root = new JSONObject(resp);
+
+        // Extract exact token usage for real-time USD balance tracking!
+        int inputTok = 0, cachedTok = 0, outputTok = 0;
+        JSONObject usage = root.optJSONObject("usage");
+        if (usage != null) {
+            inputTok = usage.optInt("input_tokens", usage.optInt("prompt_tokens", 0));
+            outputTok = usage.optInt("output_tokens", usage.optInt("completion_tokens", 0));
+            JSONObject inDet = usage.optJSONObject("input_tokens_details");
+            if (inDet == null) inDet = usage.optJSONObject("prompt_tokens_details");
+            if (inDet != null) cachedTok = inDet.optInt("cached_tokens", 0);
+        }
+        double costUsd = estimateCostUsd(model, inputTok, cachedTok, outputTok);
+
         String raw = extractModelText(root, isResponsesApi).trim();
         if (raw.startsWith("```")) {
             raw = raw.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
@@ -318,8 +418,12 @@ public final class PilotVlmClient {
         boolean isGen = obj.optBoolean("is_gen", false)
                 || ("tap".equals(primary.action) && (thoughtZh.contains("发射器") || thoughtZh.contains("产出") || thoughtZh.contains("种子袋") || thoughtZh.contains("摊位")
                 || reason.toLowerCase().contains("generator") || reason.toLowerCase().contains("spawner") || reason.toLowerCase().contains("spawn")));
+        boolean unlocksLocked = obj.optBoolean("unlock", false)
+                || ("drag".equals(primary.action) && (thoughtZh.contains("解锁") || thoughtZh.contains("锁定")
+                || reason.toLowerCase().contains("unlock") || reason.toLowerCase().contains("locked") || reason.toLowerCase().contains("cobweb")));
 
-        return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, progress, activity, isGen, safe, safetyReason);
+        return new Decision(model, vlmMs, inputTok, cachedTok, outputTok, costUsd,
+                scene, risk, primary, followups, grid, thoughtZh, progress, activity, isGen, unlocksLocked, safe, safetyReason);
     }
 
     private static final class HttpResp {

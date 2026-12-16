@@ -81,7 +81,7 @@ public final class PilotOverlayView extends View {
             long now = SystemClock.uptimeMillis();
             if (text != null && !text.trim().isEmpty()) {
                 bullets.add(0, new Bullet(tag == null ? "Pilot" : tag, text.trim(), isFree, now));
-                while (bullets.size() > 3) bullets.remove(bullets.size() - 1);
+                while (bullets.size() > 2) bullets.remove(bullets.size() - 1);
             }
             postInvalidateOnAnimation();
         });
@@ -104,9 +104,9 @@ public final class PilotOverlayView extends View {
         long now = SystemClock.uptimeMillis();
         boolean animate = false;
 
-        // 1. Top SkyDive-style Danmaku Thought Stream
-        float y = 32f * dp;
-        float maxW = getWidth() - 24f * dp;
+        // 1. Top-right SkyDive-style Danmaku Thought Stream (leaves top-left customer orders 100% clear!)
+        float y = getHeight() * 0.098f;
+        float maxW = getWidth() * 0.62f;
         Iterator<Bullet> it = bullets.iterator();
         while (it.hasNext()) {
             Bullet b = it.next();
@@ -116,16 +116,16 @@ public final class PilotOverlayView extends View {
                 continue;
             }
             animate = true;
-            float enterT = Math.min(1f, age / 220f);
+            float enterT = Math.min(1f, age / 200f);
             float fadeT = age > b.lifeMs - 850L ? Math.max(0f, (b.lifeMs - age) / 850f) : 1f;
             float alpha = enterT * fadeT;
-            float slideX = (1f - easeInOutCubic(enterT)) * 56f * dp;
+            float slideX = (1f - easeInOutCubic(enterT)) * 48f * dp;
 
-            float tagW = tagTxt.measureText(b.tag) + 12f * dp;
-            float bodyW = Math.min(maxW - tagW - 22f * dp, bodyTxt.measureText(b.text));
-            float pillW = Math.min(maxW, tagW + bodyW + 20f * dp);
-            float pillH = 25f * dp;
-            float left = 12f * dp + slideX;
+            float tagW = tagTxt.measureText(b.tag) + 11f * dp;
+            float bodyW = Math.min(maxW - tagW - 20f * dp, bodyTxt.measureText(b.text));
+            float pillW = Math.min(maxW, tagW + bodyW + 18f * dp);
+            float pillH = 23f * dp;
+            float left = getWidth() - pillW - 10f * dp + slideX;
 
             pillBg.setColor(Color.argb((int) (202 * alpha), 10, 17, 34));
             pillBorder.setColor(Color.argb((int) (145 * alpha), 56, 189, 248));

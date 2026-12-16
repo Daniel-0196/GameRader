@@ -40,9 +40,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -61,7 +63,7 @@ import java.util.regex.Pattern;
  *   `session.json` / `before.png` / `after.png` / `event.png` telemetry handoff in app external files dir.
  */
 public final class PilotAgentService extends Service {
-    public static final String VERSION = "v6.2.0-native";
+    public static final String VERSION = "v6.3.0-native";
     public static final String PREFS = "radarpilot_v6";
     public static final String KEY_PROVIDER = "provider_idx";
     public static final String KEY_ENDPOINT = "endpoint";
@@ -69,6 +71,13 @@ public final class PilotAgentService extends Service {
     public static final String KEY_FAST_MODEL = "fast_model";
     public static final String KEY_STRONG_MODEL = "strong_model";
     public static final String KEY_GENRE = "default_genre";
+    public static final String KEY_LIFETIME_COST_MICROS = "lifetime_cost_usd_micros";
+    public static final String KEY_LIFETIME_IN_TOK = "lifetime_in_tok";
+    public static final String KEY_LIFETIME_CACHED_TOK = "lifetime_cached_tok";
+    public static final String KEY_LIFETIME_OUT_TOK = "lifetime_out_tok";
+    public static final String KEY_LIFETIME_VLM_CALLS = "lifetime_vlm_calls";
+    public static final String KEY_LIFETIME_LOCKED_UNLOCKED = "lifetime_locked_unlocked";
+    public static final String KEY_LIFETIME_ORDERS = "lifetime_orders";
 
     public static final String DEFAULT_ENDPOINT = "https://api.openai.com/v1/responses";
     public static final String DEFAULT_FAST_MODEL = "gpt-6.1-terra";
@@ -78,6 +87,7 @@ public final class PilotAgentService extends Service {
     public static final String ACTION_START = "com.gamerader.pilot.START";
     public static final String ACTION_STOP = "com.gamerader.pilot.STOP";
     public static final String ACTION_CONTROL = "com.gamerader.pilot.CONTROL";
+    public static final String ACTION_HOT_RELOAD = "com.gamerader.pilot.HOT_RELOAD";
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_RESULT_DATA = "result_data";
 
@@ -117,6 +127,17 @@ public final class PilotAgentService extends Service {
     private Bitmap latestBitmap;
     private volatile long lastImageMs = 0L;
     private volatile boolean loggedFirstFrame = false;
+    private volatile boolean forceNextFrame = false;
+
+    private volatile PilotVlmClient.HotConfig hotConfig = new PilotVlmClient.HotConfig();
+    private volatile long hotConfigMtime = 0L;
+    private volatile long lifetimeCostMicros = 0L; // 1 USD = 1_000_000 micros
+    private volatile long lifetimeInTok = 0L;
+    private volatile long lifetimeCachedTok = 0L;
+    private volatile long lifetimeOutTok = 0L;
+    private volatile long lifetimeVlmCalls = 0L;
+    private volatile long lifetimeLockedUnlocked = 0L;
+    private volatile long lifetimeOrders = 0L;
 
     private int screenW = 720;
     private int screenH = 1280;
@@ -148,6 +169,13 @@ public final class PilotAgentService extends Service {
         int vlmCalls = 0;
         int tier0Hits = 0;
         int tier1Hits = 0;
+        int lockedUnlocked = 0;
+        int ordersSubmitted = 0;
+        long inputTokens = 0L;
+        long cachedTokens = 0L;
+        long outputTokens = 0L;
+        long sessionCostMicros = 0L;
+        long vlmMsSum = 0L;
         String stopReason = "";
         String lastScene = "board";
         String progress = "";
@@ -168,9 +196,22 @@ public final class PilotAgentService extends Service {
     private final BroadcastReceiver controlReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent == null || !ACTION_CONTROL.equals(intent.getAction())) return;
+            if (intent == null) return;
+            if (ACTION_HOT_RELOAD.equals(intent.getAction())) {
+                reloadHotConfig(true);
+                return;
+            }
+            if (!ACTION_CONTROL.equals(intent.getAction())) return;
             String cmd = intent.getStringExtra("cmd");
             if (cmd == null) return;
+            if ("reload".equals(cmd)) {
+                reloadHotConfig(true);
+                return;
+            }
+            if ("reset_quota".equals(cmd)) {
+                resetLifetimeQuota();
+                return;
+            }
             if ("start".equals(cmd)) {
                 if (!PilotAccessibilityService.isConnected()) {
                     writeIdleError("accessibility_not_connected");
@@ -260,6 +301,8 @@ public final class PilotAgentService extends Service {
         }
 
         startForegroundCompat();
+        loadLifetimeQuota();
+        reloadHotConfig(false);
         cleanupCaptureAndUi();
         registerControlReceiver();
 
@@ -324,13 +367,99 @@ public final class PilotAgentService extends Service {
 
     private void registerControlReceiver() {
         if (receiverRegistered) return;
-        IntentFilter f = new IntentFilter(ACTION_CONTROL);
+        IntentFilter f = new IntentFilter();
+        f.addAction(ACTION_CONTROL);
+        f.addAction(ACTION_HOT_RELOAD);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(controlReceiver, f, Context.RECEIVER_EXPORTED);
         } else {
             registerReceiver(controlReceiver, f);
         }
         receiverRegistered = true;
+    }
+
+    private void loadLifetimeQuota() {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        lifetimeCostMicros = sp.getLong(KEY_LIFETIME_COST_MICROS, 0L);
+        lifetimeInTok = sp.getLong(KEY_LIFETIME_IN_TOK, 0L);
+        lifetimeCachedTok = sp.getLong(KEY_LIFETIME_CACHED_TOK, 0L);
+        lifetimeOutTok = sp.getLong(KEY_LIFETIME_OUT_TOK, 0L);
+        lifetimeVlmCalls = sp.getLong(KEY_LIFETIME_VLM_CALLS, 0L);
+        lifetimeLockedUnlocked = sp.getLong(KEY_LIFETIME_LOCKED_UNLOCKED, 0L);
+        lifetimeOrders = sp.getLong(KEY_LIFETIME_ORDERS, 0L);
+    }
+
+    private void resetLifetimeQuota() {
+        lifetimeCostMicros = 0L;
+        lifetimeInTok = 0L;
+        lifetimeCachedTok = 0L;
+        lifetimeOutTok = 0L;
+        lifetimeVlmCalls = 0L;
+        lifetimeLockedUnlocked = 0L;
+        lifetimeOrders = 0L;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putLong(KEY_LIFETIME_COST_MICROS, 0L)
+                .putLong(KEY_LIFETIME_IN_TOK, 0L)
+                .putLong(KEY_LIFETIME_CACHED_TOK, 0L)
+                .putLong(KEY_LIFETIME_OUT_TOK, 0L)
+                .putLong(KEY_LIFETIME_VLM_CALLS, 0L)
+                .putLong(KEY_LIFETIME_LOCKED_UNLOCKED, 0L)
+                .putLong(KEY_LIFETIME_ORDERS, 0L)
+                .apply();
+        flushSessionJson();
+        updatePillVisual();
+        postDanmaku("额度归零", "本地消费计数已重置", true);
+    }
+
+    private void addVlmUsage(int inTok, int cachedTok, int outTok, double costUsd) {
+        long costMicros = Math.round(costUsd * 1_000_000.0);
+        synchronized (sessionLock) {
+            session.inputTokens += inTok;
+            session.cachedTokens += cachedTok;
+            session.outputTokens += outTok;
+            session.sessionCostMicros += costMicros;
+        }
+        lifetimeCostMicros += costMicros;
+        lifetimeInTok += inTok;
+        lifetimeCachedTok += cachedTok;
+        lifetimeOutTok += outTok;
+        lifetimeVlmCalls++;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putLong(KEY_LIFETIME_COST_MICROS, lifetimeCostMicros)
+                .putLong(KEY_LIFETIME_IN_TOK, lifetimeInTok)
+                .putLong(KEY_LIFETIME_CACHED_TOK, lifetimeCachedTok)
+                .putLong(KEY_LIFETIME_OUT_TOK, lifetimeOutTok)
+                .putLong(KEY_LIFETIME_VLM_CALLS, lifetimeVlmCalls)
+                .apply();
+        updatePillVisual();
+    }
+
+    private void reloadHotConfig(boolean notify) {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) return;
+        File f = new File(dir, "hot_config.json");
+        if (!f.exists() || !f.isFile()) return;
+        long mt = f.lastModified();
+        if (!notify && mt == hotConfigMtime) return;
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(65536, f.length())];
+            int n = fis.read(buf);
+            if (n > 0) {
+                String raw = new String(buf, 0, n, StandardCharsets.UTF_8);
+                PilotVlmClient.HotConfig next = PilotVlmClient.HotConfig.fromJson(raw);
+                hotConfig = next;
+                hotConfigMtime = mt;
+                Log.i("RadarPilotV6", "HotConfig reloaded: version=" + next.version
+                        + " effort=" + next.effort + " detail=" + next.detail
+                        + " lockedNcc=" + next.lockedUpperNccMin);
+                flushSessionJson();
+                if (notify) {
+                    postDanmaku("热更新", "配置 " + next.version + " 秒生效 (" + next.effort + "/" + next.detail + ")", true);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w("RadarPilotV6", "HotConfig reload error: " + t.getMessage());
+        }
     }
 
     private void startForegroundCompat() {
@@ -367,9 +496,10 @@ public final class PilotAgentService extends Service {
             img = reader.acquireLatestImage();
             if (img == null) return;
             long now = System.currentTimeMillis();
-            if (loggedFirstFrame && now - lastImageMs < 160L) {
-                return; // Throttle to ~6fps max so vivo GPU/GC stays ultra-cool!
+            if (loggedFirstFrame && !forceNextFrame && now - lastImageMs < 140L) {
+                return; // Throttle idle captures (~7fps) while staying instant when forceNextFrame is set!
             }
+            forceNextFrame = false;
             lastImageMs = now;
             Image.Plane[] planes = img.getPlanes();
             if (planes == null || planes.length == 0) return;
@@ -549,7 +679,8 @@ public final class PilotAgentService extends Service {
             if (agentActive) {
                 bg.setColor(Color.argb(228, 14, 116, 200));
                 bg.setStroke((int) (1.3f * dp), Color.parseColor("#7DD3FC"));
-                pillView.setText("⏸ 跑中 · " + confirmedSteps);
+                double spent = lifetimeCostMicros / 1_000_000.0;
+                pillView.setText(String.format(Locale.US, "⏸ %d · $%.3f", confirmedSteps, spent));
             } else {
                 bg.setColor(Color.argb(215, 15, 23, 42));
                 bg.setStroke((int) (1.3f * dp), Color.parseColor("#38BDF8"));
@@ -776,14 +907,23 @@ public final class PilotAgentService extends Service {
             }
 
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            reloadHotConfig(false);
+            PilotVlmClient.HotConfig cfg = hotConfig;
             String endpoint = sp.getString(KEY_ENDPOINT, DEFAULT_ENDPOINT).trim();
             String apiKey = sp.getString(KEY_API_KEY, "").trim();
-            String fastModel = sp.getString(KEY_FAST_MODEL, DEFAULT_FAST_MODEL).trim();
-            String strongModel = sp.getString(KEY_STRONG_MODEL, DEFAULT_STRONG_MODEL).trim();
+            String fastModel = !cfg.fastModel.isEmpty() ? cfg.fastModel : sp.getString(KEY_FAST_MODEL, DEFAULT_FAST_MODEL).trim();
+            String strongModel = !cfg.strongModel.isEmpty() ? cfg.strongModel : sp.getString(KEY_STRONG_MODEL, DEFAULT_STRONG_MODEL).trim();
             String defaultGenre = sp.getString(KEY_GENRE, DEFAULT_GENRE).trim();
             if (endpoint.isEmpty()) endpoint = DEFAULT_ENDPOINT;
             if (fastModel.isEmpty()) fastModel = DEFAULT_FAST_MODEL;
             if (strongModel.isEmpty()) strongModel = DEFAULT_STRONG_MODEL;
+            if ((lifetimeCostMicros / 1_000_000.0) >= cfg.dailyLimitUsd) {
+                postDanmaku("额度保护", String.format(Locale.US, "已达设定上限 $%.2f，自动暂停", cfg.dailyLimitUsd), false);
+                agentActive = false;
+                updatePillVisual();
+                sleepQuiet(1500);
+                continue;
+            }
             if (apiKey.isEmpty()) {
                 postDanmaku("提示", "未配置个人 API Key，已暂停", false);
                 finishManagedSession("api_key_missing");
@@ -860,14 +1000,46 @@ public final class PilotAgentService extends Service {
             }
             blankStreak = 0;
 
-            // 2. Tier-1 On-Device Disjoint Merge-2 Volley + Generator Reflex (<1.5ms CV, ¥0.00!)
+            // 1b. TOP PRIORITY STEP 0 (0ms VLM!): Detect bright green "完成/Serve" order button & submit BEFORE merging!
+            if ("merge2".equals(game.genre) && ("board".equals(lastScene) || "tutorial".equals(lastScene))) {
+                int[] readyOrder = PilotVisionCore.findReadyOrderButton(beforeFrame);
+                if (readyOrder != null) {
+                    String oThought = "发现绿色完成按钮，极速交单！";
+                    postDanmaku("0元交单", oThought, true);
+                    if (execTap(readyOrder[0], readyOrder[1])) {
+                        forceNextFrame = true;
+                        sleepQuiet(cfg.tapSettleMs + 90);
+                        Bitmap oa = snapshotBitmap();
+                        if (oa != null) {
+                            PilotVisionCore.Frame oaf = PilotVisionCore.fromBitmap(oa);
+                            boolean oOk = PilotVisionCore.verifyTap(beforeFrame, oaf, readyOrder[0], readyOrder[1]);
+                            recordStepTelemetry("tier0", game.genre, "meta", "tap",
+                                    new int[]{readyOrder[0], readyOrder[1], -1, -1}, oOk, oThought, 0L, null, null, null, beforeBmp, oa);
+                            oa.recycle();
+                            if (oOk) {
+                                beforeBmp.recycle();
+                                confirmedSteps++;
+                                synchronized (sessionLock) { session.ordersSubmitted++; }
+                                lifetimeOrders++;
+                                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_LIFETIME_ORDERS, lifetimeOrders).apply();
+                                updatePillVisual();
+                                pushHistory(recentHistory, "T0_order[" + readyOrder[0] + "," + readyOrder[1] + "]:OK");
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Tier-1 On-Device Disjoint Merge-2 Volley (UNLOCK LOCKED TILES FIRST!) + Generator Reflex (<2ms CV, ¥0.00!)
             if ("merge2".equals(game.genre)
                     && learnedGrid != null
                     && consecutiveFails == 0
-                    && stepsSinceVlm < 12
+                    && stepsSinceVlm < cfg.maxStepsSinceVlm
                     && ("board".equals(lastScene) || "tutorial".equals(lastScene))) {
                 List<PilotVisionCore.MergePair> volley = PilotVisionCore.findMerge2Volley(
-                        beforeFrame, learnedGrid, excludedPairs, 4);
+                        beforeFrame, learnedGrid, excludedPairs, cfg.maxVolleyPairs,
+                        cfg.brightNccMin, cfg.lockedUpperNccMin, cfg.enableLockedMerge);
                 if (!volley.isEmpty()) {
                     beforeBmp.recycle();
                     int volleyDone = 0;
@@ -881,14 +1053,22 @@ public final class PilotAgentService extends Service {
                             excludedPairs.add(mp.key);
                             break;
                         }
-                        String thought = "极速0元连合 (" + (vi + 1) + "/" + volley.size() + ")";
-                        postDanmaku("0元秒合", thought, true);
-                        boolean dispatched = execDrag(mp.fx, mp.fy, mp.tx, mp.ty, 270);
+                        if (PilotVisionCore.findReadyOrderButton(vf) != null) {
+                            vb.recycle();
+                            break; // Stop merging immediately so Step 0 submits the ready order!
+                        }
+                        String tag = mp.unlocksLocked ? "0元解锁" : "0元秒合";
+                        String thought = mp.unlocksLocked
+                                ? "拖亮格解锁锁定元素 (" + (vi + 1) + "/" + volley.size() + ")"
+                                : "极速0元连合 (" + (vi + 1) + "/" + volley.size() + ")";
+                        postDanmaku(tag, thought, true);
+                        boolean dispatched = execDrag(mp.fx, mp.fy, mp.tx, mp.ty, cfg.dragDurMs);
                         if (!dispatched) {
                             vb.recycle();
                             break;
                         }
-                        sleepQuiet(330);
+                        forceNextFrame = true;
+                        sleepQuiet(cfg.dragSettleMs);
                         Bitmap va = snapshotBitmap();
                         if (va == null) {
                             vb.recycle();
@@ -905,8 +1085,13 @@ public final class PilotAgentService extends Service {
                             volleyDone++;
                             stepsSinceVlm++;
                             genBurstSinceVlm = 0;
+                            if (mp.unlocksLocked) {
+                                synchronized (sessionLock) { session.lockedUnlocked++; }
+                                lifetimeLockedUnlocked++;
+                                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_LIFETIME_LOCKED_UNLOCKED, lifetimeLockedUnlocked).apply();
+                            }
                             updatePillVisual();
-                            pushHistory(recentHistory, "T1_drag[" + mp.fx + "," + mp.fy + "->" + mp.tx + "," + mp.ty + "]:OK");
+                            pushHistory(recentHistory, (mp.unlocksLocked ? "T1_unlock[" : "T1_drag[") + mp.fx + "," + mp.fy + "->" + mp.tx + "," + mp.ty + "]:OK");
                         } else {
                             excludedPairs.add(mp.key);
                             break;
@@ -915,24 +1100,29 @@ public final class PilotAgentService extends Service {
                     if (volleyDone > 0) {
                         continue;
                     }
-                } else if (learnedGenerator != null && genBurstSinceVlm < 2) {
-                    // 2b. Zero-VLM Learned Generator Tap Reflex: spawn 2 items in ~600ms, then loop immediately merges!
+                } else if (learnedGenerator != null && genBurstSinceVlm < cfg.maxGenBursts) {
+                    // 2b. Zero-VLM Learned Generator Tap Reflex: spawn 2 items fast, stopping immediately if an order lights up!
                     beforeBmp.recycle();
                     int spawned = 0;
                     for (int gi = 0; gi < 2 && agentActive && !destroyed.get() && !isManagedBudgetExceeded(); gi++) {
                         Bitmap gb = snapshotBitmap();
                         if (gb == null) break;
                         PilotVisionCore.Frame gf = PilotVisionCore.fromBitmap(gb);
-                        if (gf.isBlank) { gb.recycle(); break; }
+                        if (gf.isBlank || PilotVisionCore.findReadyOrderButton(gf) != null) {
+                            gb.recycle();
+                            break;
+                        }
                         String thought = "极速连点发射器 (" + (gi + 1) + "/2)";
                         postDanmaku("0元产出", thought, true);
                         boolean gSent = execTap(learnedGenerator[0], learnedGenerator[1]);
                         if (!gSent) { gb.recycle(); break; }
-                        sleepQuiet(290);
+                        forceNextFrame = true;
+                        sleepQuiet(cfg.tapSettleMs);
                         Bitmap ga = snapshotBitmap();
                         if (ga == null) { gb.recycle(); break; }
                         PilotVisionCore.Frame gaf = PilotVisionCore.fromBitmap(ga);
                         boolean gOk = PilotVisionCore.verifyTap(gf, gaf, learnedGenerator[0], learnedGenerator[1]);
+                        boolean orderReadyNow = PilotVisionCore.findReadyOrderButton(gaf) != null;
                         recordStepTelemetry("tier0", game.genre, "board", "tap",
                                 new int[]{learnedGenerator[0], learnedGenerator[1], -1, -1}, gOk, thought, 0L, null, null, null, gb, ga);
                         gb.recycle();
@@ -943,6 +1133,7 @@ public final class PilotAgentService extends Service {
                             stepsSinceVlm++;
                             updatePillVisual();
                             pushHistory(recentHistory, "T0_gen[" + learnedGenerator[0] + "," + learnedGenerator[1] + "]:OK");
+                            if (orderReadyNow) break; // Order just became ready -> submit immediately!
                         } else {
                             learnedGenerator = null; // Generator depleted/moved -> let VLM inspect!
                             break;
@@ -955,15 +1146,15 @@ public final class PilotAgentService extends Service {
                 }
             }
 
-            // 3. Tier-2 Direct Personal VLM (Fast effort="none" ~1.2s -> auto-escalate effort="low" on retry)
+            // 3. Tier-2 Direct Personal VLM (Hot-configurable effort & detail!)
             boolean useStrong = consecutiveFails >= 1;
             String activeModel = useStrong ? strongModel : fastModel;
             String curJpegB64;
             try {
-                curJpegB64 = PilotVisionCore.encodeJpegBase64(beforeBmp, useStrong ? 78 : 66, null);
+                curJpegB64 = PilotVisionCore.encodeJpegBase64(beforeBmp, useStrong ? 80 : cfg.jpegQuality, null);
             } catch (Throwable t) {
                 beforeBmp.recycle();
-                sleepQuiet(250);
+                sleepQuiet(220);
                 continue;
             }
 
@@ -991,7 +1182,10 @@ public final class PilotAgentService extends Service {
                         useStrong ? prevMarkedB64 : null,
                         new ArrayList<>(recentHistory),
                         feedback,
-                        curManagerHint);
+                        curManagerHint,
+                        cfg);
+                addVlmUsage(dec.inputTokens, dec.cachedTokens, dec.outputTokens, dec.costUsd);
+                synchronized (sessionLock) { session.vlmMsSum += dec.vlmMs; }
             } catch (Throwable err) {
                 beforeBmp.recycle();
                 String msg = err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage();
@@ -1082,7 +1276,8 @@ public final class PilotAgentService extends Service {
             }
 
             // Wait for game animation + blue touch trail settle before verifying
-            sleepQuiet("drag".equals(dec.primary.action) ? 350 : 290);
+            forceNextFrame = true;
+            sleepQuiet("drag".equals(dec.primary.action) ? cfg.dragSettleMs : cfg.tapSettleMs);
             Bitmap afterBmp = snapshotBitmap();
             if (afterBmp == null) {
                 beforeBmp.recycle();
@@ -1110,6 +1305,17 @@ public final class PilotAgentService extends Service {
                 }
                 if (dec.isGenerator && "tap".equals(dec.primary.action)) {
                     learnedGenerator = new int[]{dec.primary.px, dec.primary.py};
+                }
+                if (dec.unlocksLocked) {
+                    synchronized (sessionLock) { session.lockedUnlocked++; }
+                    lifetimeLockedUnlocked++;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_LIFETIME_LOCKED_UNLOCKED, lifetimeLockedUnlocked).apply();
+                }
+                if ("tap".equals(dec.primary.action) && dec.primary.py >= 130 && dec.primary.py <= 310
+                        && (dec.thoughtZh.contains("订单") || dec.thoughtZh.contains("交付") || dec.thoughtZh.contains("完成") || dec.thoughtZh.contains("提交"))) {
+                    synchronized (sessionLock) { session.ordersSubmitted++; }
+                    lifetimeOrders++;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong(KEY_LIFETIME_ORDERS, lifetimeOrders).apply();
                 }
                 updatePillVisual();
                 pushHistory(recentHistory, formatActionLog(dec.primary, "OK"));
@@ -1234,6 +1440,27 @@ public final class PilotAgentService extends Service {
                 obj.put("vlmCalls", session.vlmCalls);
                 obj.put("tier0Hits", session.tier0Hits);
                 obj.put("tier1Hits", session.tier1Hits);
+                obj.put("lockedUnlocked", session.lockedUnlocked);
+                obj.put("ordersSubmitted", session.ordersSubmitted);
+                obj.put("avgVlmMs", session.vlmCalls > 0 ? Math.round((double) session.vlmMsSum / session.vlmCalls) : 0);
+                obj.put("inputTokens", session.inputTokens);
+                obj.put("cachedTokens", session.cachedTokens);
+                obj.put("outputTokens", session.outputTokens);
+                obj.put("sessionCostUsd", session.sessionCostMicros / 1_000_000.0);
+                double ltSpent = lifetimeCostMicros / 1_000_000.0;
+                obj.put("lifetimeCostUsd", ltSpent);
+                obj.put("lifetimeVlmCalls", lifetimeVlmCalls);
+                obj.put("lifetimeInputTokens", lifetimeInTok);
+                obj.put("lifetimeCachedTokens", lifetimeCachedTok);
+                obj.put("lifetimeOutputTokens", lifetimeOutTok);
+                obj.put("lifetimeLockedUnlocked", lifetimeLockedUnlocked);
+                obj.put("lifetimeOrders", lifetimeOrders);
+                obj.put("initialBalanceUsd", hotConfig.initialBalanceUsd);
+                obj.put("remainingBalanceUsd", Math.max(0.0, hotConfig.initialBalanceUsd - ltSpent));
+                obj.put("dailyLimitUsd", hotConfig.dailyLimitUsd);
+                obj.put("hotConfigVersion", hotConfig.version);
+                obj.put("hotConfigDetail", hotConfig.detail);
+                obj.put("hotConfigEffort", hotConfig.effort);
                 obj.put("stopReason", session.stopReason);
                 obj.put("lastScene", session.lastScene);
                 obj.put("progress", session.progress);

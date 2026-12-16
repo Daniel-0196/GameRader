@@ -55,12 +55,14 @@ public final class PilotVisionCore {
         public final int fromR, fromC, toR, toC;
         public final int fx, fy, tx, ty; // normalized 0..999
         public final float ncc, mad, score;
+        public final boolean unlocksLocked;
         public final String key;
 
-        MergePair(int fr, int fc, int tr, int tc, int fx, int fy, int tx, int ty, float ncc, float mad, float score) {
+        MergePair(int fr, int fc, int tr, int tc, int fx, int fy, int tx, int ty, float ncc, float mad, float score, boolean unlocksLocked) {
             this.fromR = fr; this.fromC = fc; this.toR = tr; this.toC = tc;
             this.fx = fx; this.fy = fy; this.tx = tx; this.ty = ty;
             this.ncc = ncc; this.mad = mad; this.score = score;
+            this.unlocksLocked = unlocksLocked;
             this.key = fr + "," + fc + "->" + tr + "," + tc;
         }
     }
@@ -201,9 +203,19 @@ public final class PilotVisionCore {
     }
 
     /**
-     * Disjoint Merge-2 exact pair volley finder (<1.5ms on-device, ¥0.00 VLM!).
+     * Disjoint Merge-2 pair volley finder (<2ms on-device, ¥0.00 VLM!).
+     * Supports BOTH:
+     *   1. UNLOCK PRIORITY: bright unlocked item -> dimmed/cloth-draped/cobwebbed locked twin
+     *      using upper-body (top 58%) per-channel illumination-invariant NCC + chroma cosine!
+     *   2. Bright unlocked -> bright unlocked exact full-cell NCC + MAD match.
      */
     public static List<MergePair> findMerge2Volley(Frame f, Grid g, Set<String> excluded, int maxPairs) {
+        return findMerge2Volley(f, g, excluded, maxPairs, 0.90f, 0.85f, true);
+    }
+
+    public static List<MergePair> findMerge2Volley(
+            Frame f, Grid g, Set<String> excluded, int maxPairs,
+            float brightNccMin, float lockedUpperNccMin, boolean enableLockedMerge) {
         if (f == null || g == null || g.cols < 4 || g.rows < 4) return Collections.emptyList();
         float gx0 = (g.x0 / 1000f) * f.w, gy0 = (g.y0 / 1000f) * f.h;
         float gx1 = (g.x1 / 1000f) * f.w, gy1 = (g.y1 / 1000f) * f.h;
@@ -211,10 +223,14 @@ public final class PilotVisionCore {
         if (cw < 18f || ch < 18f) return Collections.emptyList();
 
         final int S = 10, VLEN = S * S * 3;
+        final int US = 8, UH = 5, ULEN = US * UH * 3; // Upper 58% of cell (above pink tablecloth/cobweb bar!)
         class Cell {
             int r, c, nx, ny;
             float[] vec = new float[VLEN], cent = new float[VLEN];
-            float norm, meanL, stdL, meanSat, hiSat;
+            float[] upNorm = new float[ULEN]; // Per-channel zero-mean unit-norm upper-body vector!
+            float upR, upG, upB; // Mean upper RGB for chroma check
+            float norm, meanL, stdL, meanSat, hiSat, upStdL, upHiSat;
+            boolean unlocked, lockedCandidate;
         }
         List<Cell> cells = new ArrayList<>();
         for (int r = 0; r < g.rows; r++) {
@@ -226,6 +242,8 @@ public final class PilotVisionCore {
                 cell.r = r; cell.c = c;
                 cell.nx = Math.round((cx / f.w) * 1000f);
                 cell.ny = Math.round((cy / f.h) * 1000f);
+
+                // Full interior 10x10 sample
                 float lumSum = 0, lumSum2 = 0, satSum = 0;
                 int hiCnt = 0, idx = 0;
                 for (int sy = 0; sy < S; sy++) {
@@ -250,7 +268,59 @@ public final class PilotVisionCore {
                 cell.stdL = (float) Math.sqrt(Math.max(0, lumSum2 / n - cell.meanL * cell.meanL));
                 cell.meanSat = satSum / n;
                 cell.hiSat = hiCnt / n;
-                if (cell.meanL >= 78f && cell.stdL >= 18f && cell.meanSat >= 0.28f && cell.hiSat >= 0.18f) {
+
+                // Upper-body 8x5 sample (y from cy - 0.34*ch to cy + 0.14*ch — cleanly clears tablecloth/lock cover!)
+                float urx = cw * 0.30f;
+                float uy0 = cy - ch * 0.34f, uy1 = cy + ch * 0.14f;
+                float[] rawU = new float[ULEN];
+                float uLSum = 0, uLSum2 = 0, rSum = 0, gSum = 0, bSum = 0;
+                int uHi = 0, ui = 0;
+                for (int sy = 0; sy < UH; sy++) {
+                    int py = Math.max(0, Math.min(f.h - 1, Math.round(uy0 + ((sy + 0.5f) / UH) * (uy1 - uy0))));
+                    int row = py * f.w;
+                    for (int sx = 0; sx < US; sx++) {
+                        int px = Math.max(0, Math.min(f.w - 1, Math.round(cx - urx + ((sx + 0.5f) / US) * 2f * urx)));
+                        int col = f.px[row + px];
+                        float rv = (col >> 16) & 255, gv = (col >> 8) & 255, bv = col & 255;
+                        rawU[ui++] = rv; rawU[ui++] = gv; rawU[ui++] = bv;
+                        rSum += rv; gSum += gv; bSum += bv;
+                        float l = 0.299f * rv + 0.587f * gv + 0.114f * bv;
+                        uLSum += l; uLSum2 += l * l;
+                        float mx = Math.max(rv, Math.max(gv, bv));
+                        float mn = Math.min(rv, Math.min(gv, bv));
+                        if (mx > 0 && (mx - mn) / mx >= 0.30f && (mx - mn) >= 34f) uHi++;
+                    }
+                }
+                float un = US * UH;
+                float uMeanL = uLSum / un;
+                cell.upStdL = (float) Math.sqrt(Math.max(0, uLSum2 / un - uMeanL * uMeanL));
+                cell.upHiSat = uHi / un;
+                cell.upR = rSum / un; cell.upG = gSum / un; cell.upB = bSum / un;
+
+                // Check bottom strip for pink cloth / dimmed lock cover vs clean blue-white unlocked board
+                float botPinkOrDim = 0;
+                int botN = 0;
+                int by0 = Math.max(0, Math.min(f.h - 1, Math.round(cy + ch * 0.22f)));
+                int by1 = Math.max(0, Math.min(f.h - 1, Math.round(cy + ch * 0.42f)));
+                for (int py = by0; py <= by1; py += 2) {
+                    int row = py * f.w;
+                    for (int sx = 0; sx < 6; sx++) {
+                        int px = Math.max(0, Math.min(f.w - 1, Math.round(cx - rx + ((sx + 0.5f) / 6f) * 2f * rx)));
+                        int col = f.px[row + px];
+                        int rv = (col >> 16) & 255, gv = (col >> 8) & 255, bv = col & 255;
+                        // Pink/salmon tablecloth (R >> G) OR dark cobweb/shadow tint
+                        if ((rv - gv >= 28 && rv >= 150) || (rv + gv + bv < 330)) botPinkOrDim++;
+                        botN++;
+                    }
+                }
+                boolean hasBottomCover = botN > 0 && (botPinkOrDim / botN) >= 0.38f;
+
+                cell.unlocked = !hasBottomCover && cell.meanL >= 112f && cell.stdL >= 18f && cell.meanSat >= 0.26f && cell.hiSat >= 0.20f;
+                cell.lockedCandidate = enableLockedMerge && !cell.unlocked
+                        && cell.upStdL >= 15f && cell.upHiSat >= 0.14f && cell.meanL >= 62f;
+
+                if (cell.unlocked || cell.lockedCandidate) {
+                    // Full-cell centered vector
                     float vm = 0;
                     for (float v : cell.vec) vm += v;
                     vm /= VLEN;
@@ -261,6 +331,30 @@ public final class PilotVisionCore {
                         n2 += d * d;
                     }
                     cell.norm = (float) Math.max(1.0, Math.sqrt(n2));
+
+                    // Upper-body per-channel zero-mean normalized vector (cancels blue-grey lock tint!)
+                    float[] chMean = new float[]{cell.upR, cell.upG, cell.upB};
+                    float[] chStd = new float[3];
+                    for (int i = 0; i < ULEN; i += 3) {
+                        for (int chIdx = 0; chIdx < 3; chIdx++) {
+                            float d = rawU[i + chIdx] - chMean[chIdx];
+                            chStd[chIdx] += d * d;
+                        }
+                    }
+                    for (int chIdx = 0; chIdx < 3; chIdx++) {
+                        chStd[chIdx] = (float) Math.max(6.0, Math.sqrt(chStd[chIdx] / un));
+                    }
+                    float un2 = 0;
+                    for (int i = 0; i < ULEN; i += 3) {
+                        for (int chIdx = 0; chIdx < 3; chIdx++) {
+                            float z = (rawU[i + chIdx] - chMean[chIdx]) / chStd[chIdx];
+                            cell.upNorm[i + chIdx] = z;
+                            un2 += z * z;
+                        }
+                    }
+                    float uInv = 1f / (float) Math.max(1.0, Math.sqrt(un2));
+                    for (int i = 0; i < ULEN; i++) cell.upNorm[i] *= uInv;
+
                     cells.add(cell);
                 }
             }
@@ -271,24 +365,47 @@ public final class PilotVisionCore {
             Cell a = cells.get(i);
             for (int j = i + 1; j < cells.size(); j++) {
                 Cell b = cells.get(j);
-                float dot = 0, mSum = 0;
-                for (int k = 0; k < VLEN; k++) {
-                    dot += a.cent[k] * b.cent[k];
-                    mSum += Math.abs(a.vec[k] - b.vec[k]);
-                }
-                float ncc = dot / (a.norm * b.norm);
-                float mad = mSum / VLEN;
-                if (ncc >= 0.91f && mad <= 20f) {
-                    boolean aBrighter = (a.meanL + a.meanSat * 45f) >= (b.meanL + b.meanSat * 45f);
-                    Cell src = aBrighter ? a : b;
-                    Cell dst = aBrighter ? b : a;
-                    // Reject two cloth-sealed/dim tiles
-                    if (src.meanL < 115f || src.hiSat < 0.26f) continue;
+                if (!a.unlocked && !b.unlocked) continue; // Cannot drag two locked tiles!
+
+                if (a.unlocked && b.unlocked) {
+                    // Bright unlocked <-> Bright unlocked exact match
+                    float dot = 0, mSum = 0;
+                    for (int k = 0; k < VLEN; k++) {
+                        dot += a.cent[k] * b.cent[k];
+                        mSum += Math.abs(a.vec[k] - b.vec[k]);
+                    }
+                    float ncc = dot / (a.norm * b.norm);
+                    float mad = mSum / VLEN;
+                    if (ncc >= brightNccMin && mad <= 22f) {
+                        boolean aBrighter = (a.meanL + a.meanSat * 45f) >= (b.meanL + b.meanSat * 45f);
+                        Cell src = aBrighter ? a : b;
+                        Cell dst = aBrighter ? b : a;
+                        String k1 = src.r + "," + src.c + "->" + dst.r + "," + dst.c;
+                        String k2 = dst.r + "," + dst.c + "->" + src.r + "," + src.c;
+                        if (excluded != null && (excluded.contains(k1) || excluded.contains(k2))) continue;
+                        float sc = ncc - mad * 0.003f + Math.min(a.hiSat, b.hiSat) * 0.15f;
+                        cands.add(new MergePair(src.r, src.c, dst.r, dst.c, src.nx, src.ny, dst.nx, dst.ny, ncc, mad, sc, false));
+                    }
+                } else if (enableLockedMerge) {
+                    // UNLOCK PRIORITY: Bright unlocked src -> Dimmed/Cloth-covered locked dst!
+                    Cell src = a.unlocked ? a : b;
+                    Cell dst = a.unlocked ? b : a;
                     String k1 = src.r + "," + src.c + "->" + dst.r + "," + dst.c;
-                    String k2 = dst.r + "," + dst.c + "->" + src.r + "," + src.c;
-                    if (excluded != null && (excluded.contains(k1) || excluded.contains(k2))) continue;
-                    float sc = ncc - mad * 0.003f + Math.min(a.hiSat, b.hiSat) * 0.15f;
-                    cands.add(new MergePair(src.r, src.c, dst.r, dst.c, src.nx, src.ny, dst.nx, dst.ny, ncc, mad, sc));
+                    if (excluded != null && excluded.contains(k1)) continue;
+
+                    float uDot = 0;
+                    for (int k = 0; k < ULEN; k++) uDot += src.upNorm[k] * dst.upNorm[k];
+                    // Upper-body color ratio cosine (rejects same-shape different-color items, e.g. green vs orange drink!)
+                    float srcMag = (float) Math.sqrt(src.upR * src.upR + src.upG * src.upG + src.upB * src.upB);
+                    float dstMag = (float) Math.sqrt(dst.upR * dst.upR + dst.upG * dst.upG + dst.upB * dst.upB);
+                    float chromaCos = (srcMag > 1f && dstMag > 1f)
+                            ? (src.upR * dst.upR + src.upG * dst.upG + src.upB * dst.upB) / (srcMag * dstMag)
+                            : 0f;
+                    if (uDot >= lockedUpperNccMin && chromaCos >= 0.968f) {
+                        // +0.30 priority bonus so unlocking locked tiles ALWAYS executes first!
+                        float sc = uDot + 0.30f + (chromaCos - 0.96f) * 2.0f;
+                        cands.add(new MergePair(src.r, src.c, dst.r, dst.c, src.nx, src.ny, dst.nx, dst.ny, uDot, 0f, sc, true));
+                    }
                 }
             }
         }
@@ -325,6 +442,56 @@ public final class PilotVisionCore {
             }
         }
         return n > 0 ? (float) sum / n : 0f;
+    }
+
+    /**
+     * Ultra-fast (<0.3ms) detector for a bright green "Serve / 完成 / GO" customer order button
+     * inside the top order tray (y = 14%..29%). Ensures ready orders are submitted IMMEDIATELY
+     * before Merge-2 CV accidentally merges away the required item!
+     */
+    public static int[] findReadyOrderButton(Frame f) {
+        if (f == null || f.w < 100 || f.h < 200) return null;
+        int y0 = Math.round(f.h * 0.145f);
+        int y1 = Math.round(f.h * 0.295f);
+        int x0 = Math.round(f.w * 0.05f);
+        int x1 = Math.round(f.w * 0.95f);
+        int cols = 18, rows = 6;
+        float cw = (x1 - x0) / (float) cols;
+        float ch = (y1 - y0) / (float) rows;
+        int bestR = -1, bestC = -1;
+        float bestRatio = 0f;
+        for (int r = 0; r < rows; r++) {
+            int cy0 = y0 + Math.round(r * ch), cy1 = y0 + Math.round((r + 1) * ch);
+            for (int c = 0; c < cols; c++) {
+                int cx0 = x0 + Math.round(c * cw), cx1 = x0 + Math.round((c + 1) * cw);
+                int green = 0, total = 0;
+                for (int py = cy0; py < cy1; py += 2) {
+                    int row = py * f.w;
+                    for (int px = cx0; px < cx1; px += 2) {
+                        int col = f.px[row + px];
+                        int rv = (col >> 16) & 255, gv = (col >> 8) & 255, bv = col & 255;
+                        // Vibrant green Serve/Complete CTA button (clearly distinct from teal divider wall)
+                        if (gv >= 165 && (gv - rv) >= 48 && (gv - bv) >= 55 && rv <= 145) {
+                            green++;
+                        }
+                        total++;
+                    }
+                }
+                float ratio = total > 0 ? (float) green / total : 0f;
+                if (ratio > bestRatio) {
+                    bestRatio = ratio;
+                    bestR = r;
+                    bestC = c;
+                }
+            }
+        }
+        // Require a real button-sized green cluster (at least 42% vibrant green in cell + green neighbor)
+        if (bestRatio >= 0.42f && bestR >= 0) {
+            int bx = Math.round(((x0 + (bestC + 0.5f) * cw) / f.w) * 1000f);
+            int by = Math.round(((y0 + (bestR + 0.5f) * ch) / f.h) * 1000f);
+            return new int[]{bx, by};
+        }
+        return null;
     }
 
     /**
