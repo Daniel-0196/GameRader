@@ -51,15 +51,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class PilotAgentService extends Service {
     public static final String PREFS = "radarpilot_v6";
+    public static final String KEY_PROVIDER = "provider_idx";
     public static final String KEY_ENDPOINT = "endpoint";
     public static final String KEY_API_KEY = "api_key";
     public static final String KEY_FAST_MODEL = "fast_model";
     public static final String KEY_STRONG_MODEL = "strong_model";
     public static final String KEY_GENRE = "default_genre";
 
-    public static final String DEFAULT_ENDPOINT = "https://sapi-ai.hortorgames.com/v1/chat/completions";
-    public static final String DEFAULT_FAST_MODEL = "gemini-3.6-flash";
-    public static final String DEFAULT_STRONG_MODEL = "gemini-3.1-pro-preview";
+    public static final String DEFAULT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+    public static final String DEFAULT_FAST_MODEL = "gemini-2.5-flash";
+    public static final String DEFAULT_STRONG_MODEL = "gemini-2.5-pro";
     public static final String DEFAULT_GENRE = "merge2";
 
     public static final String ACTION_START = "com.gamerader.pilot.START";
@@ -605,7 +606,7 @@ public final class PilotAgentService extends Service {
             }
 
             if (useStrong) {
-                postDanmaku("3.1 Pro", "切换强推理复盘上一步坐标…", false);
+                postDanmaku(shortModelTag(activeModel, true), "切换强推理复盘上一步坐标…", false);
             }
 
             PilotVlmClient.Decision dec;
@@ -636,7 +637,7 @@ public final class PilotAgentService extends Service {
 
             lastScene = dec.scene;
             stepsSinceVlm = 0;
-            String modelTag = useStrong ? "3.1 Pro" : "3.6 Flash";
+            String modelTag = shortModelTag(activeModel, useStrong);
 
             // Safety gate
             if (!dec.safe || "hold".equals(dec.primary.action)) {
@@ -796,6 +797,15 @@ public final class PilotAgentService extends Service {
         if (overlay != null) {
             overlay.postDanmaku(tag, text, isFree);
         }
+    }
+
+    private static String shortModelTag(String model, boolean strong) {
+        if (model == null || model.isEmpty()) return strong ? "强推理" : "视觉";
+        int slash = model.lastIndexOf('/');
+        String s = slash >= 0 ? model.substring(slash + 1) : model;
+        s = s.replace("-preview", "").replace("-latest", "");
+        if (s.length() > 14) s = s.substring(0, 14);
+        return s;
     }
 
     private static void pushHistory(LinkedList<String> list, String entry) {

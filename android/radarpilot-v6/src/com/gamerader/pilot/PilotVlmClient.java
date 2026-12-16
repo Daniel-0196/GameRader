@@ -133,10 +133,12 @@ public final class PilotVlmClient {
         JSONObject payload = new JSONObject();
         payload.put("model", model);
         payload.put("temperature", 0);
-        payload.put("max_tokens", isStrong ? 1024 : 600);
-        if (model.toLowerCase().startsWith("gemini-")) {
-            payload.put("reasoning_effort", isStrong ? "low" : "minimal");
-        } else if (model.toLowerCase().startsWith("doubao-seed")) {
+        int maxTok = isStrong ? 1024 : 600;
+        payload.put("max_tokens", maxTok);
+        String lowerModel = model.toLowerCase();
+        if (lowerModel.startsWith("gemini-")) {
+            payload.put("reasoning_effort", isStrong ? "low" : "low");
+        } else if (lowerModel.startsWith("doubao-seed")) {
             payload.put("thinking", new JSONObject().put("type", "disabled"));
         }
         JSONArray msgs = new JSONArray();
@@ -144,28 +146,25 @@ public final class PilotVlmClient {
         msgs.put(new JSONObject().put("role", "user").put("content", userContent));
         payload.put("messages", msgs);
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(10_000);
-        conn.setReadTimeout(20_000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json");
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-
-        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(bodyBytes);
+        HttpResp hr = postJson(endpoint, apiKey, payload, 10_000, 22_000);
+        // Universal OpenAI-compatible fallback on HTTP 400 (strip optional thinking/max_tokens quirks)
+        if (hr.code == 400) {
+            boolean changed = false;
+            if (payload.has("reasoning_effort")) { payload.remove("reasoning_effort"); changed = true; }
+            if (payload.has("thinking")) { payload.remove("thinking"); changed = true; }
+            if (hr.body != null && hr.body.contains("max_completion_tokens") && payload.has("max_tokens")) {
+                payload.remove("max_tokens");
+                payload.put("max_completion_tokens", maxTok);
+                changed = true;
+            }
+            if (changed) {
+                hr = postJson(endpoint, apiKey, payload, 10_000, 22_000);
+            }
         }
-
-        int code = conn.getResponseCode();
-        InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-        String resp = readAll(is);
-        conn.disconnect();
-        if (code != 200) {
-            String hint = resp == null ? "" : resp.replaceAll("\\s+", " ").replaceAll("sk-[A-Za-z0-9_-]+", "***");
-            if (hint.length() > 72) hint = hint.substring(0, 72) + "…";
-            throw new RuntimeException("HTTP " + code + (hint.isEmpty() ? "" : ": " + hint));
+        if (hr.code != 200) {
+            throw new RuntimeException(formatHttpError(hr.code, hr.body));
         }
+        String resp = hr.body;
 
         long vlmMs = System.currentTimeMillis() - t0;
         JSONObject root = new JSONObject(resp);
@@ -255,22 +254,17 @@ public final class PilotVlmClient {
         return new Decision(model, vlmMs, scene, risk, primary, followups, grid, thoughtZh, safe, safetyReason);
     }
 
-    public static long ping(String endpoint, String apiKey, String model) throws Exception {
-        long t0 = System.currentTimeMillis();
-        JSONObject payload = new JSONObject();
-        payload.put("model", model);
-        payload.put("max_tokens", 16);
-        if (model.toLowerCase().startsWith("gemini-")) {
-            payload.put("reasoning_effort", "minimal");
-        }
-        JSONArray msgs = new JSONArray();
-        msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
-        payload.put("messages", msgs);
+    private static final class HttpResp {
+        final int code;
+        final String body;
+        HttpResp(int code, String body) { this.code = code; this.body = body; }
+    }
 
+    private static HttpResp postJson(String endpoint, String apiKey, JSONObject payload, int connMs, int readMs) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(8_000);
-        conn.setReadTimeout(12_000);
+        conn.setConnectTimeout(connMs);
+        conn.setReadTimeout(readMs);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");
         conn.setRequestProperty("Authorization", "Bearer " + apiKey);
@@ -281,10 +275,33 @@ public final class PilotVlmClient {
         InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
         String resp = readAll(is);
         conn.disconnect();
-        if (code != 200) {
-            String hint = resp == null ? "" : resp.replaceAll("\\s+", " ").replaceAll("sk-[A-Za-z0-9_-]+", "***");
-            if (hint.length() > 72) hint = hint.substring(0, 72) + "…";
-            throw new RuntimeException("HTTP " + code + (hint.isEmpty() ? "" : ": " + hint));
+        return new HttpResp(code, resp);
+    }
+
+    private static String formatHttpError(int code, String resp) {
+        String hint = resp == null ? "" : resp.replaceAll("\\s+", " ")
+                .replaceAll("(sk-|AIza|key=)[A-Za-z0-9_-]+", "***");
+        if (hint.length() > 80) hint = hint.substring(0, 80) + "…";
+        return "HTTP " + code + (hint.isEmpty() ? "" : ": " + hint);
+    }
+
+    public static long ping(String endpoint, String apiKey, String model) throws Exception {
+        long t0 = System.currentTimeMillis();
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        payload.put("max_tokens", 16);
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "user").put("content", "Reply OK"));
+        payload.put("messages", msgs);
+
+        HttpResp hr = postJson(endpoint, apiKey, payload, 8_000, 14_000);
+        if (hr.code == 400 && hr.body != null && hr.body.contains("max_completion_tokens")) {
+            payload.remove("max_tokens");
+            payload.put("max_completion_tokens", 16);
+            hr = postJson(endpoint, apiKey, payload, 8_000, 14_000);
+        }
+        if (hr.code != 200) {
+            throw new RuntimeException(formatHttpError(hr.code, hr.body));
         }
         return System.currentTimeMillis() - t0;
     }

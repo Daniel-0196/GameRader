@@ -15,6 +15,7 @@ import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -26,6 +27,7 @@ import android.widget.Toast;
 
 /**
  * Clean dark-mode configuration & 3-step permission setup screen for RadarPilot v6.
+ * Built for personal API keys (Google Gemini AI Studio, OpenRouter, Volcano Ark, OpenAI, DashScope, Custom).
  * Stores API Key locally in MODE_PRIVATE SharedPreferences (never logged or exported).
  */
 public final class MainActivity extends Activity {
@@ -35,6 +37,24 @@ public final class MainActivity extends Activity {
     public static boolean isVisible() {
         return visible;
     }
+
+    private static final String[] PROVIDER_LABELS = new String[]{
+            "Google AI Studio（个人 Gemini · 香港直连推荐）",
+            "OpenRouter（一个个人 Key 切 Gemini/GPT/豆包）",
+            "火山引擎方舟（个人豆包视觉 · 支付宝充值）",
+            "OpenAI 官方（个人 GPT 视觉）",
+            "阿里云百炼 DashScope（个人千问）",
+            "自定义 OpenAI 兼容接口"
+    };
+    private static final String[][] PROVIDER_PRESETS = new String[][]{
+            {"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash", "gemini-2.5-pro"},
+            {"https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.5-flash", "google/gemini-2.5-pro"},
+            {"https://ark.cn-beijing.volces.com/api/v3/chat/completions", "doubao-seed-1-6-vision-250815", "doubao-seed-2-0-pro"},
+            {"https://api.openai.com/v1/chat/completions", "gpt-4.1-mini", "gpt-4.1"},
+            {"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-vl-max-latest", "qwen-vl-max-latest"},
+            {null, null, null}
+    };
+
     private static final String[] GENRES = new String[]{"merge2", "match3", "board_dice"};
     private static final String[] GENRE_LABELS = new String[]{
             "merge2 · 二合 (Tasty/Foodstars/Flambé/Yumtopia)",
@@ -48,11 +68,13 @@ public final class MainActivity extends Activity {
     private Button startBtn;
     private Button stopBtn;
 
+    private Spinner providerSpinner;
     private EditText endpointEt;
     private EditText apiKeyEt;
     private EditText fastModelEt;
     private EditText strongModelEt;
     private Spinner genreSpinner;
+    private boolean spinnerInitialized = false;
 
     private float dp;
 
@@ -127,27 +149,60 @@ public final class MainActivity extends Activity {
         cfgLp.topMargin = dp(14);
         cfgCard.setLayoutParams(cfgLp);
         root.addView(cfgCard);
-        cfgCard.addView(sectionHeader("前沿视觉模型配置（仅存本机私有目录）"));
+        cfgCard.addView(sectionHeader("个人视觉模型配置（仅存本机私有目录）"));
 
         SharedPreferences sp = getSharedPreferences(PilotAgentService.PREFS, MODE_PRIVATE);
+
+        cfgCard.addView(fieldLabel("个人 API 服务商预设（选择后自动填地址与模型）"));
+        providerSpinner = new Spinner(this);
+        ArrayAdapter<String> pAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, PROVIDER_LABELS);
+        providerSpinner.setAdapter(pAdapter);
+        int savedProvider = Math.max(0, Math.min(PROVIDER_PRESETS.length - 1, sp.getInt(PilotAgentService.KEY_PROVIDER, 0)));
+        providerSpinner.setSelection(savedProvider, false);
+        GradientDrawable pBg = new GradientDrawable();
+        pBg.setColor(Color.parseColor("#0F172A"));
+        pBg.setCornerRadius(dp(10));
+        pBg.setStroke(dp(1), Color.parseColor("#334155"));
+        providerSpinner.setBackground(pBg);
+        providerSpinner.setPadding(dp(8), dp(6), dp(8), dp(6));
+        cfgCard.addView(providerSpinner);
 
         cfgCard.addView(fieldLabel("API 接口地址 (OpenAI 兼容)"));
         endpointEt = makeEditText(sp.getString(PilotAgentService.KEY_ENDPOINT, PilotAgentService.DEFAULT_ENDPOINT), false);
         cfgCard.addView(endpointEt);
 
-        cfgCard.addView(fieldLabel("API Key（本地加密隐藏，粘贴公司 AI 网关 Key）"));
+        cfgCard.addView(fieldLabel("个人 API Key（本地隐藏存储，支持 Gemini / OpenRouter / 火山 / OpenAI 等）"));
         apiKeyEt = makeEditText(sp.getString(PilotAgentService.KEY_API_KEY, ""), true);
-        apiKeyEt.setHint("sk-... (粘贴你的个人 Key)");
+        apiKeyEt.setHint("AIza... 或 sk-... (粘贴你的个人 Key)");
         apiKeyEt.setHintTextColor(Color.parseColor("#64748B"));
         cfgCard.addView(apiKeyEt);
 
-        cfgCard.addView(fieldLabel("主视觉模型（推荐 gemini-3.6-flash · 2.4s / 2px误差）"));
+        cfgCard.addView(fieldLabel("主视觉模型（快/准，例如 gemini-2.5-flash / gemini-3-flash-preview）"));
         fastModelEt = makeEditText(sp.getString(PilotAgentService.KEY_FAST_MODEL, PilotAgentService.DEFAULT_FAST_MODEL), false);
         cfgCard.addView(fastModelEt);
 
-        cfgCard.addView(fieldLabel("纠错升级模型（失败自动升级 · 推荐 gemini-3.1-pro-preview）"));
+        cfgCard.addView(fieldLabel("纠错升级模型（失败自动升级，例如 gemini-2.5-pro / gemini-3.1-pro-preview）"));
         strongModelEt = makeEditText(sp.getString(PilotAgentService.KEY_STRONG_MODEL, PilotAgentService.DEFAULT_STRONG_MODEL), false);
         cfgCard.addView(strongModelEt);
+
+        providerSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (!spinnerInitialized) {
+                    spinnerInitialized = true;
+                    return;
+                }
+                String[] preset = PROVIDER_PRESETS[pos];
+                if (preset[0] != null) {
+                    endpointEt.setText(preset[0]);
+                    fastModelEt.setText(preset[1]);
+                    strongModelEt.setText(preset[2]);
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
 
         cfgCard.addView(fieldLabel("未识别游戏的默认品类（主流6款游戏自动识别）"));
         genreSpinner = new Spinner(this);
@@ -260,8 +315,10 @@ public final class MainActivity extends Activity {
         String fast = fastModelEt.getText().toString().trim();
         String strong = strongModelEt.getText().toString().trim();
         int idx = Math.max(0, Math.min(GENRES.length - 1, genreSpinner.getSelectedItemPosition()));
+        int pIdx = Math.max(0, Math.min(PROVIDER_PRESETS.length - 1, providerSpinner.getSelectedItemPosition()));
 
         getSharedPreferences(PilotAgentService.PREFS, MODE_PRIVATE).edit()
+                .putInt(PilotAgentService.KEY_PROVIDER, pIdx)
                 .putString(PilotAgentService.KEY_ENDPOINT, ep.isEmpty() ? PilotAgentService.DEFAULT_ENDPOINT : ep)
                 .putString(PilotAgentService.KEY_API_KEY, key)
                 .putString(PilotAgentService.KEY_FAST_MODEL, fast.isEmpty() ? PilotAgentService.DEFAULT_FAST_MODEL : fast)
