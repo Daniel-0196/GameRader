@@ -444,11 +444,30 @@ export async function runSkyTurn({
         };
         telemetry.recordStep(rec);
         stepResults.push(rec);
-        if (waitCount >= 2 || left() < 15_000) {
+        if (waitCount >= 2 || left() < 22_000) {
           stopReason = 'waiting_scene';
           break;
         }
-        await sleep(2200);
+        // Zero-VLM ChangeGate wait loop: poll every 3s up to 24s until splash/loading screen actually transitions!
+        const waitStart = performance.now();
+        let transitioned = false;
+        while (active() && performance.now() - waitStart < 24_000 && left() > 20_000) {
+          await sleep(3000);
+          try {
+            const poll = await phone.capture(game);
+            const gPoll = gate.check(poll);
+            const diffFromWait = madDiff(primary.thumb, gPoll.thumb);
+            ring.push(poll, gPoll);
+            if (diffFromWait >= 4.0) {
+              transitioned = true;
+              break;
+            }
+          } catch { /* transient capture during load */ }
+        }
+        if (!transitioned) {
+          stopReason = 'waiting_scene';
+          break;
+        }
         continue;
       }
 
