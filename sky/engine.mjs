@@ -108,7 +108,7 @@ export async function runSkyTurn({
   const memory = new SkyMemory(memoryPath);
   const telemetry = new SkyTelemetry({ telemetryPath, shotsDir });
   const gate = new ChangeGate({ threshold: 1.5, settleThreshold: 0.85, heartbeatMs: 2500 });
-  const ring = new FrameRing(2);
+  const ring = new FrameRing(3);
   const stall = new StallGuard();
 
   const installedIds = (device?.apps || [])
@@ -246,6 +246,15 @@ export async function runSkyTurn({
         }
 
         view = ring.analyzeRecent();
+        // If a localized tutorial hand animation is active, capture one frame ~650ms later
+        // so the 2-frame VLM pair spans ~1.0s (covering both start & end of the hand swipe!).
+        if (view.motion?.localized && left() > 16_000) {
+          await sleep(620);
+          const fSpan = await phone.capture(game);
+          clocks.captureMs += fSpan.captureMs || 0;
+          const keptSpan = ring.push(fSpan, gate.check(fSpan));
+          view = { primary: view.primary, secondary: keptSpan, motion: view.motion };
+        }
         primary = view.primary;
         feedback = stall.recentFeedback(primary.dhash);
 
@@ -471,7 +480,8 @@ export async function runSkyTurn({
 
       let verify;
       if (plan.action === 'drag') {
-        verify = verifyDrag(primary, after1, after2, verFrom, verTo);
+        const preFrames = view?.secondary ? [primary, view.secondary] : [primary];
+        verify = verifyDrag(preFrames, after1, after2, verFrom, verTo);
       } else {
         verify = verifyTap(primary, after1, after2, verPt);
       }

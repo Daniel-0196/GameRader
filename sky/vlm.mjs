@@ -27,8 +27,8 @@ Coordinates:
 - RULER AID: The screenshot has yellow coordinate rulers along all 4 borders labeled 1..9 (where 1=100, 2=200, 3=300, 4=400, 5=500, 6=600, 7=700, 8=800, 9=900) and faint dotted gridlines at every 100 units. USE THESE RULERS to read exact X and Y coordinates accurately!
 - For merge tutorials or merge boards:
   - Find the EXACT center of two identical items to merge (do NOT click the palm of a tutorial hand — recover the underlying tile centers across both frames).
-  - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item is greyed-out, covered/draped in cloth, cobwebbed, dusty, or semi-locked, it CANNOT be picked up — it MUST be "to", NEVER "from"!
-  - NON-ADJACENT MERGES ARE VALID: Two matching items do NOT have to be touching! Look across ALL visible tiles inside the spotlight or board (even 2-3 rows/cols apart or diagonal) and match the EXACT SAME item icon/shape (e.g., two identical cups/foods, NOT different items!).
+  - CRITICAL DIRECTION RULE: ALWAYS drag FROM the movable UNLOCKED / bright / green-bracketed item TO the matching target item. If one item has bright selection brackets [ ] around it, inspect THAT tile FIRST as "from". If an item is greyed-out, covered/draped in cloth, cobwebbed, dusty, or semi-locked, it CANNOT be picked up — it MUST be "to", NEVER "from"!
+  - NON-ADJACENT MERGES ARE VALID: Two matching items do NOT have to be touching! Look across ALL visible tiles inside the spotlight or board (even 2-3 rows/cols apart or diagonal) and match the EXACT SAME item icon/shape (e.g., two identical cups/foods/tools, NOT two different items!).
   - When action="drag", you MUST provide BOTH "from":[x1,y1] and "to":[x2,y2] with distinct centers (>= 40 units apart).
   - When a tutorial/arrow points to a SINGLE button, generator/spawner (with lightning/sparkle), order serve button, gift box, dialogue bubble, or Play/Continue button (NOT two matching items), use action="tap" with "point":[x,y] (do NOT use action="drag").
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.

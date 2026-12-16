@@ -28,39 +28,54 @@ export function isDecisiveAfter1(action, beforeFrame, after1, pxA = null, pxB = 
 
 /**
  * Verify whether a drag (merge) genuinely altered the source & target tiles or advanced the screen.
- * Requires persistent change across BOTH settled after-frames (defeats looping tutorial hands!).
+ * Accepts either a single beforeFrame or an array of pre-action frames [fA, fB] from FrameRing;
+ * taking the minimum diff across pre-action frames makes verification immune to looping tutorial hands!
  */
-export function verifyDrag(beforeFrame, after1, after2, fromPx, toPx) {
-  const tBefore = thumbnailGray(beforeFrame);
+export function verifyDrag(beforeInput, after1, after2, fromPx, toPx) {
+  const beforeFrames = Array.isArray(beforeInput) && beforeInput.length ? beforeInput : [beforeInput];
+  const primaryBefore = beforeFrames[0];
+  const tBefores = beforeFrames.map(f => thumbnailGray(f));
+  const hBefores = beforeFrames.map(f => dHash64(f));
   const tA1 = thumbnailGray(after1);
   const tA2 = thumbnailGray(after2);
-  const hBefore = dHash64(beforeFrame);
   const hA1 = dHash64(after1);
   const hA2 = dHash64(after2);
 
-  const gMad1 = Number(madDiff(tBefore, tA1).toFixed(2));
-  const gMad2 = Number(madDiff(tBefore, tA2).toFixed(2));
-  const hDist1 = hammingHex64(hBefore, hA1);
-  const hDist2 = hammingHex64(hBefore, hA2);
+  // Use minimum global & hash distance across pre-action frames (defeats looping hand frames!)
+  const gMad1 = Number(Math.min(...tBefores.map(tb => madDiff(tb, tA1))).toFixed(2));
+  const gMad2 = Number(Math.min(...tBefores.map(tb => madDiff(tb, tA2))).toFixed(2));
+  const hDist1 = Math.min(...hBefores.map(hb => hammingHex64(hb, hA1)));
+  const hDist2 = Math.min(...hBefores.map(hb => hammingHex64(hb, hA2)));
   const afterStability = Number(madDiff(tA1, tA2).toFixed(2));
 
-  const radius = Math.max(28, Math.round(Math.min(beforeFrame.width, beforeFrame.height) * 0.05));
-  const from1 = patchMetrics(beforeFrame, after1, fromPx[0], fromPx[1], radius);
-  const from2 = patchMetrics(beforeFrame, after2, fromPx[0], fromPx[1], radius);
-  const to1 = patchMetrics(beforeFrame, after1, toPx[0], toPx[1], radius);
-  const to2 = patchMetrics(beforeFrame, after2, toPx[0], toPx[1], radius);
+  const radius = Math.max(24, Math.round(Math.min(primaryBefore.width, primaryBefore.height) * 0.05));
+  const minPatch = (after, px) => {
+    let best = null;
+    for (const bf of beforeFrames) {
+      const m = patchMetrics(bf, after, px[0], px[1], radius);
+      if (!best || m.mad < best.mad) best = m;
+    }
+    return best;
+  };
+  const from1 = minPatch(after1, fromPx);
+  const from2 = minPatch(after2, fromPx);
+  const to1 = minPatch(after1, toPx);
+  const to2 = minPatch(after2, toPx);
 
   const checkFrame = (fromM, toM, gMad, hDist) => {
-    const sourceChanged = (fromM.mad >= 14 && fromM.changedRatio >= 0.25 && fromM.corr < 0.80) ||
-      (fromM.mad >= 22 && fromM.changedRatio >= 0.35);
-    const targetChanged = (toM.mad >= 12 && toM.changedRatio >= 0.20 && toM.corr < 0.86) ||
-      (toM.mad >= 20 && toM.changedRatio >= 0.30);
+    const sourceChanged = (fromM.mad >= 16 && fromM.changedRatio >= 0.26 && fromM.corr < 0.78) ||
+      (fromM.mad >= 24 && fromM.changedRatio >= 0.36);
+    const targetChanged = (toM.mad >= 14 && toM.changedRatio >= 0.22 && toM.corr < 0.84) ||
+      (toM.mad >= 22 && toM.changedRatio >= 0.32);
+    // Require either non-trivial global/structural board change OR strong simultaneous source+target change
+    // so a transient white tutorial hand fading away cannot masquerade as a merge.
+    const globalBacked = gMad >= 2.0 || hDist >= 2 || (fromM.mad >= 28 && toM.mad >= 26 && fromM.corr < 0.55);
     const sceneAdvanced = gMad >= 11 && hDist >= 6 && sourceChanged;
     return {
       sourceChanged,
       targetChanged,
       sceneAdvanced,
-      passed: (sourceChanged && targetChanged) || sceneAdvanced,
+      passed: (sourceChanged && targetChanged && globalBacked) || sceneAdvanced,
     };
   };
 

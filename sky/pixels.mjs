@@ -650,7 +650,8 @@ export function detectBrightGridCells(frame, grid, maxMarks = 28) {
       const whiteRatio = whiteCount / n;
       // Bright or desaturated occupied cell (includes greyed-out locked merge targets inside spotlights;
       // excludes dark dimmed background, flat empty tiles, and white speech-bubble overlays)
-      if (meanL >= 72 && stdL >= 15 && meanSat >= 0.07 && whiteRatio < 0.42) {
+      // Speech-bubble text cells have extreme luminance contrast (stdL >= 75) on white background — exclude them!
+      if (meanL >= 72 && stdL >= 15 && stdL < 74 && meanSat >= 0.07 && whiteRatio < 0.35) {
         found.push({
           r, c,
           cx: Math.round(cx),
