@@ -73,6 +73,32 @@ export function parsePhoneState(text) {
   return { unlocked, awake, activityTs, activityAgeMs, focusLine, pkg, activity, sensitive };
 }
 
+function sanitizeHudText(s, max = 72) {
+  return String(s || '')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff .,:;/_()+\-%\[\]→|·!¥]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function buildHudBroadcastCmd({ text = '', tier = '', act = '', x1 = -1, y1 = -1, x2 = -1, y2 = -1, dur = 360 } = {}) {
+  const safeTxt = sanitizeHudText(text, 72);
+  const safeTier = sanitizeHudText(tier, 16);
+  const safeAct = sanitizeHudText(act, 12);
+  const parts = [
+    'am broadcast -a com.gamerader.hud.EVENT -p com.gamerader.hud',
+    `--es txt '${safeTxt}'`,
+    `--es tier '${safeTier}'`,
+    `--es act '${safeAct}'`,
+    `--ei x1 ${Math.round(x1)}`,
+    `--ei y1 ${Math.round(y1)}`,
+    `--ei x2 ${Math.round(x2)}`,
+    `--ei y2 ${Math.round(y2)}`,
+    `--ei dur ${Math.round(dur)}`,
+  ];
+  return `(${parts.join(' ')} >/dev/null 2>&1 &)`;
+}
+
 export function createSkyPhone({
   env = process.env,
   execFile = execute,
@@ -207,10 +233,11 @@ export function createSkyPhone({
    * Execute an input command AND immediately sample post-action phone state inside ONE single
    * shell round-trip (eliminates ~150-250ms extra ADB trip per tap/drag/volley!).
    */
-  async function execActionAndRefresh(actionCmd, { timeout = 9000, forceRoute = false } = {}) {
+  async function execActionAndRefresh(actionCmd, { timeout = 9000, forceRoute = false, hud = null } = {}) {
     const t0 = performance.now();
     if (useTcpAdb || persistentShell?.alive) {
-      const fused = `(${actionCmd}) >/dev/null 2>&1\n__rp_rc=$?\nprintf '__RP_RC=%d__\\n' "$__rp_rc"\n${STATE_CMD}`;
+      const hudLine = hud ? buildHudBroadcastCmd(hud) + '\n' : '';
+      const fused = `${hudLine}(${actionCmd}) >/dev/null 2>&1\n__rp_rc=$?\nprintf '__RP_RC=%d__\\n' "$__rp_rc"\n${STATE_CMD}`;
       const raw = await adb(['shell', fused], { timeout, forceRoute, maxBuffer: 32768 });
       const actMs = Math.round(performance.now() - t0);
       const sentAt = new Date().toISOString();
@@ -432,14 +459,15 @@ export function createSkyPhone({
       return frame;
     },
 
-    async tap(game, x, y) {
+    async tap(game, x, y, hud = null) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
       const ix = Math.round(x), iy = Math.round(y);
       ensure(ix >= 10 && ix <= 710 && iy >= 32 && iy <= 1250, 'COORDS_OUT_OF_BOUNDS');
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
-      const { ok, actMs, sentAt, after } = await execActionAndRefresh(`input tap ${ix} ${iy}`, { timeout: 8000 });
+      const hudArg = hud ? { ...hud, act: 'tap', x1: ix, y1: iy, x2: ix, y2: iy, dur: 240 } : null;
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh(`input tap ${ix} ${iy}`, { timeout: 8000, hud: hudArg });
       return {
         ok,
         kind: 'tap',
@@ -451,7 +479,7 @@ export function createSkyPhone({
       };
     },
 
-    async drag(game, x1, y1, x2, y2, durationMs = 340) {
+    async drag(game, x1, y1, x2, y2, durationMs = 340, hud = null) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
       const ix1 = Math.round(x1), iy1 = Math.round(y1);
@@ -465,9 +493,10 @@ export function createSkyPhone({
       );
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
+      const hudArg = hud ? { ...hud, act: 'drag', x1: ix1, y1: iy1, x2: ix2, y2: iy2, dur } : null;
       const { ok, actMs, sentAt, after } = await execActionAndRefresh(
         `input swipe ${ix1} ${iy1} ${ix2} ${iy2} ${dur}`,
-        { timeout: 9000 },
+        { timeout: 9000, hud: hudArg },
       );
       return {
         ok,
@@ -485,7 +514,7 @@ export function createSkyPhone({
      * SkyDive-grade multi-action volley: sends 2..4 validated taps/drags in ONE single ADB shell
      * round-trip (~0.5s/move total!) followed by fresh takeover & foreground verification.
      */
-    async volley(game, actions) {
+    async volley(game, actions, hud = null) {
       ensure(sessionVerified, 'NO_SESSION');
       const pkg = targetPkg(game);
       ensure(Array.isArray(actions) && actions.length >= 1 && actions.length <= 4, 'VOLLEY_BAD_LEN');
@@ -513,7 +542,17 @@ export function createSkyPhone({
       const before = await readState({ checkTakeover: true, maxCacheMs: 750 });
       ensure(before.pkg === pkg && !before.sensitive, 'WRONG_FOREGROUND');
       const script = cmds.join(' && sleep 0.08 && ');
-      const { ok, actMs, sentAt, after } = await execActionAndRefresh(script, { timeout: 10000 });
+      const firstAct = actions[0];
+      const hudArg = hud ? {
+        ...hud,
+        act: firstAct.kind === 'drag' ? 'drag' : 'tap',
+        x1: firstAct.kind === 'drag' ? firstAct.x1 : firstAct.x,
+        y1: firstAct.kind === 'drag' ? firstAct.y1 : firstAct.y,
+        x2: firstAct.kind === 'drag' ? firstAct.x2 : firstAct.x,
+        y2: firstAct.kind === 'drag' ? firstAct.y2 : firstAct.y,
+        dur: firstAct.durationMs || 280,
+      } : null;
+      const { ok, actMs, sentAt, after } = await execActionAndRefresh(script, { timeout: 10000, hud: hudArg });
       return {
         ok,
         kind: 'volley',

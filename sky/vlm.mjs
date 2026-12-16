@@ -49,8 +49,8 @@ const GENRE_RULES = {
 };
 
 const SYSTEM_PROMPT_SCHEMA = `Also report: "grid" ([x0,y0,x1,y1,cols,rows] from actual visible board edges, else null), "progress" ({"level","meta_goal","resources"} if visible, else null), "tip" (<=65ch reusable lesson only when discovered, else null), "event" ({"name","kind":"event|album|season|offer|milestone","countdown"} if visible, else null).
-Output ONLY compact valid JSON (no markdown; "observation"<=30w, "match_check"<=16w, "reason"<=10w):
-{"scene":"tutorial|board|meta|minigame|story|popup|title|terms|event|loading|sensitive|unknown","risk":"safe|payment|account|ad|unknown","observation":"...","match_check":"...","coord_space":"zoom|full","action":"drag|tap|wait|back|hold","from_badge":null,"to_badge":null,"point_badge":null,"from":[x1,y1],"to":[x2,y2],"point":[x,y],"duration_ms":480,"confidence":0.92,"grid":null,"progress":null,"tip":null,"event":null,"followups":[],"reason":"..."}`;
+Output ONLY compact valid JSON (no markdown, keep "reason" <=10 words so response is ultra-fast):
+{"scene":"tutorial|board|meta|minigame|story|popup|title|terms|event|loading|sensitive|unknown","risk":"safe|payment|account|ad|unknown","coord_space":"zoom|full","action":"drag|tap|wait|back|hold","from_badge":null,"to_badge":null,"point_badge":null,"from":[x1,y1],"to":[x2,y2],"point":[x,y],"duration_ms":420,"confidence":0.92,"grid":null,"progress":null,"tip":null,"event":null,"followups":[],"reason":"short_summary"}`;
 
 function buildSystemPrompt(gameGenre = 'merge2') {
   const rules = GENRE_RULES[gameGenre] || GENRE_RULES.merge2;
@@ -383,7 +383,7 @@ export async function planWithVlm({
     stream: false,
     temperature: 0,
     enable_thinking: false,
-    max_tokens: 460,
+    max_tokens: 260,
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: buildSystemPrompt(gameGenre) },

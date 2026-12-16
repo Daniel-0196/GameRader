@@ -12,13 +12,13 @@ import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { findLocalMatch3Swap } from './match3.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
-import { findActiveRegionNorm, findAllLocalMergePairs, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
+import { assessMergePairCandidate, findActiveRegionNorm, findAllLocalMergePairs, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { isRustCoreActive } from './rust-bridge.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
 
-export const RADARPILOT_VERSION = 'v5.6.3';
+export const RADARPILOT_VERSION = 'v5.7.0';
 const BLOCK_COOLDOWN_MS = 45 * 60_000;
 const BLANK_APP_COOLDOWN_MS = 6 * 60 * 60_000;
 const PROBE_CACHE_MS = 20 * 60_000;
@@ -268,6 +268,9 @@ export async function runSkyTurn({
     let repeatRetries = 0;
     let transientErrors = 0;
     let vlmConsecutiveFails = 0;
+    let consecutiveDragFails = 0;
+    let dragVetoRetries = 0;
+    let pulseTapTriedHash = null;
     let pendingReverseDrag = null;
     const followupQueue = [];
     let lastStepVerified = false;
@@ -350,7 +353,10 @@ export async function runSkyTurn({
                 return { kind: 'drag', x1: fPx[0], y1: fPx[1], x2: tPx[0], y2: tPx[1], durationMs: 320 };
               });
               const beforeShot = telemetry.saveShot(cur, { game: game.id, tag: 'before-volley', step });
-              const vReceipt = await phone.volley(game, volleyActs);
+              const vReceipt = await phone.volley(game, volleyActs, {
+                text: `Rust 0元二合 ${pairs.length} 连发`,
+                tier: 'T1-Rust',
+              });
               clocks.actMs = vReceipt?.actMs || 0;
               const verT0 = performance.now();
               await sleep(420);
@@ -585,6 +591,42 @@ export async function runSkyTurn({
           }
         }
 
+        // Tier-1b: Deterministic Pulsing-Hand Tap Reflex (0 VLM, 0 hallucination!)
+        // When an animated tutorial finger/ring pulses in place inside the playable board AND
+        // no local merge pair was found (and either 1 drag already failed OR pulse is crisp),
+        // tap directly on the highlighted tile slightly up-left of the fingertip!
+        if (
+          !plan &&
+          pointerHint?.kind === 'pulse' &&
+          Array.isArray(pointerHint.center) &&
+          primary.dhash !== pulseTapTriedHash &&
+          pointerHint.center[0] >= 120 && pointerHint.center[0] <= 880 &&
+          pointerHint.center[1] >= 250 && pointerHint.center[1] <= 860 &&
+          (consecutiveDragFails >= 1 || pointerHint.samples >= 3)
+        ) {
+          const tx = Math.max(80, Math.min(920, pointerHint.center[0] - 24));
+          const ty = Math.max(200, Math.min(900, pointerHint.center[1] - 18));
+          const pulseCand = {
+            scene: 'tutorial',
+            risk: 'safe',
+            action: 'tap',
+            from: null,
+            to: null,
+            point: [tx, ty],
+            durationMs: 260,
+            confidence: 0.92,
+            reason: `tier1_pulse_tap:pulsing hand/ring at [${tx},${ty}]`,
+            grid: null,
+            event: null,
+            _isPulseTap: true,
+          };
+          if (!stall.isRepeatedFailure(primary.dhash, pulseCand)) {
+            pulseTapTriedHash = primary.dhash;
+            tier = 'tier1';
+            plan = pulseCand;
+          }
+        }
+
         // Tier-2: On-Demand Qwen3-VL-Plus Multimodal Grounding (Genre-Aware + Meta-Play + Self-Evolved Tips)
         if (!plan) {
           // Zero-VLM in-loop black/blank screen guard (prevents burning VLM on Unity/GPU black screens after splash!)
@@ -632,7 +674,9 @@ export async function runSkyTurn({
             learnedGrid: gMem.grid,
             tips: gMem.tips,
             lastProgress: gMem.progress,
-            feedback,
+            feedback: consecutiveDragFails >= 2
+              ? `DRAG IS DISABLED ON THIS SCREEN (${consecutiveDragFails} drags failed — NO identical merge pair exists!). You MUST choose action="tap" on a pulsing hand target, glowing generator/seed bag (lightning bolt), gold coins, customer order, or meta button! ${feedback}`.trim()
+              : feedback,
             stepHistory: stepHistoryText,
             vault,
           });
@@ -837,6 +881,28 @@ export async function runSkyTurn({
         break;
       }
 
+      // 4b. Pre-Execution Merge-2 Visual Drag Sanity Gate (0.05ms — blocks dumb empty-tile / unrelated-item drags!)
+      let dragAssess = null;
+      if (game.genre === 'merge2' && plan.action === 'drag' && plan.from && plan.to && tier === 'vlm') {
+        dragAssess = assessMergePairCandidate(primary, plan.from, plan.to);
+        if ((consecutiveDragFails >= 2 || !dragAssess.valid) && dragVetoRetries < 3 && vlmCalls < maxVlmCalls && left() > 16_000) {
+          dragVetoRetries++;
+          consecutiveDragFails++;
+          const vetoMsg = consecutiveDragFails >= 2
+            ? `DRAG VETOED (${dragAssess.code || 'banned'}): NO identical pair exists here! You MUST choose action="tap" on the pulsing tutorial hand's tile, glowing generator/spawner/seed bag, coins, or customer order!`
+            : `DRAG VETOED BEFORE TOUCH (${dragAssess.code}, fromStd=${dragAssess.fromStd}, toStd=${dragAssess.toStd}, ncc=${dragAssess.ncc}): [${plan.from}] and [${plan.to}] are NOT two identical items (one is empty or completely different)! Either pick a REAL identical pair OR action="tap" a glowing generator/pulsing hand/order!`;
+          stall.record({
+            dhash: primary.dhash,
+            action: plan,
+            verified: false,
+            stage: 'drag_veto_' + (dragAssess.code || 'banned'),
+            feedback: vetoMsg,
+          });
+          lastStepVerified = false;
+          continue;
+        }
+      }
+
       // 5. Start hardware H.264 recording RIGHT BEFORE first real action (0 dead startup seconds!)
       if (!clipHandle && recordClip && typeof phone.startClip === 'function' && left() > 16_000) {
         clipHandle = phone.startClip(game, { seconds: 22, bitRate: 180000, size: '272x480', maxBytes: 720 * 1024 });
@@ -849,23 +915,27 @@ export async function runSkyTurn({
       const devW = primary.origWidth || primary.width;
       const devH = primary.origHeight || primary.height;
 
+      const hudLabel = {
+        text: `${game.name}: ${plan.reason || plan.action}`,
+        tier: tier === 'vlm' ? `VLM ${clocks.vlmMs ? (clocks.vlmMs / 1000).toFixed(1) + 's' : ''}`.trim() : (tier === 'tier1' ? 'Rust 0元' : 'T0 0元'),
+      };
       if (plan.action === 'drag') {
         pxFrom = normToPx(plan.from, devW, devH);
         pxTo = normToPx(plan.to, devW, devH);
         verFrom = normToPx(plan.from, primary.width, primary.height);
         verTo = normToPx(plan.to, primary.width, primary.height);
-        // Genre-tuned swipe duration: crisp 260ms for Match-3 swaps, steady 480ms for Merge-2 drags
-        const baseDur = game.genre === 'match3' ? Math.min(340, plan.durationMs || genreMeta.swipeMs) : (plan.durationMs || genreMeta.swipeMs);
-        const dur = feedback ? Math.min(720, baseDur + 100) : baseDur;
-        receipt = await phone.drag(game, pxFrom[0], pxFrom[1], pxTo[0], pxTo[1], dur);
+        // Genre-tuned swipe duration: crisp 260ms for Match-3 swaps, steady 420ms for Merge-2 drags
+        const baseDur = game.genre === 'match3' ? Math.min(320, plan.durationMs || genreMeta.swipeMs) : (plan.durationMs || 420);
+        const dur = feedback ? Math.min(620, baseDur + 80) : baseDur;
+        receipt = await phone.drag(game, pxFrom[0], pxFrom[1], pxTo[0], pxTo[1], dur, hudLabel);
       } else if (plan.action === 'tap') {
         pxPt = normToPx(plan.point, devW, devH);
         verPt = normToPx(plan.point, primary.width, primary.height);
         if (plan._atlasBurstTaps >= 2 && typeof phone.volley === 'function') {
           const taps = Array.from({ length: plan._atlasBurstTaps }, () => ({ kind: 'tap', x: pxPt[0], y: pxPt[1] }));
-          receipt = await phone.volley(game, taps);
+          receipt = await phone.volley(game, taps, hudLabel);
         } else {
-          receipt = await phone.tap(game, pxPt[0], pxPt[1]);
+          receipt = await phone.tap(game, pxPt[0], pxPt[1], hudLabel);
         }
       } else if (plan.action === 'back') {
         receipt = await phone.back(game);
@@ -949,8 +1019,16 @@ export async function runSkyTurn({
       } else if (verify.verified && tier === 'vlm' && plan.action === 'tap' && plan.point) {
         atlas.learn(game.id, primary, { point: plan.point, scene: plan.scene, reason: plan.reason, genre: game.genre });
       }
-      // Queue a 0-VLM reversed-direction self-correction drag for Merge-2 only (Match-3 swaps are symmetric!)
-      if (!verify.verified && game.genre === 'merge2' && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {
+      // Queue a 0-VLM reversed-direction self-correction drag ONLY when source & target actually look similar (never reverse-drag unrelated items!)
+      if (
+        !verify.verified &&
+        game.genre === 'merge2' &&
+        tier === 'vlm' &&
+        plan.action === 'drag' &&
+        !plan._isReverseReflex &&
+        (verify.globalMad?.[1] ?? 99) < 5 &&
+        (!dragAssess || (dragAssess.valid && (dragAssess.ncc ?? 0) >= 0.45))
+      ) {
         pendingReverseDrag = {
           scene: plan.scene,
           risk: 'safe',
@@ -958,7 +1036,7 @@ export async function runSkyTurn({
           from: plan.to,
           to: plan.from,
           point: null,
-          durationMs: 560,
+          durationMs: 520,
           confidence: plan.confidence,
           reason: `reverse_drag_reflex:${plan.reason.slice(0, 48)}`,
           grid: null,
@@ -968,9 +1046,13 @@ export async function runSkyTurn({
       }
       if (verify.verified) {
         vlmConsecutiveFails = 0;
+        consecutiveDragFails = 0;
+        dragVetoRetries = 0;
         repeatRetries = 0;
+        pulseTapTriedHash = null;
       } else if (tier === 'vlm') {
         vlmConsecutiveFails++;
+        if (plan.action === 'drag') consecutiveDragFails++;
       }
 
       const feedbackNote = !verify.verified && plan._isReverseReflex

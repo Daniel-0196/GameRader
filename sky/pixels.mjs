@@ -1374,4 +1374,74 @@ export function trackPointerMotion(frames) {
   };
 }
 
+/**
+ * Fast pre-execution visual sanity check for a VLM-proposed Merge-2 drag(from, to).
+ * Prevents embarrassing blind drags of empty cells or completely unrelated icons before touching the device!
+ */
+export function assessMergePairCandidate(frame, fromNorm, toNorm) {
+  if (!frame?.rgb || !Array.isArray(fromNorm) || !Array.isArray(toNorm)) {
+    return { valid: true, reason: 'no_frame' };
+  }
+  const { width, height, rgb } = frame;
+  const samplePatch = pt => {
+    const cx = (pt[0] / 1000) * width;
+    const cy = (pt[1] / 1000) * height;
+    const rx = Math.max(10, Math.round(width * 0.045));
+    const ry = Math.max(10, Math.round(height * 0.026));
+    const S = 8;
+    const vec = new Float32Array(S * S * 3);
+    let lSum = 0, lSum2 = 0, rSum = 0, gSum = 0, bSum = 0, idx = 0;
+    for (let sy = 0; sy < S; sy++) {
+      const py = Math.min(height - 1, Math.max(0, Math.round(cy - ry + ((sy + 0.5) / S) * 2 * ry)));
+      const row = py * width * 3;
+      for (let sx = 0; sx < S; sx++) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(cx - rx + ((sx + 0.5) / S) * 2 * rx)));
+        const p = row + px * 3;
+        const r = rgb[p], g = rgb[p + 1], b = rgb[p + 2];
+        vec[idx++] = r; vec[idx++] = g; vec[idx++] = b;
+        rSum += r; gSum += g; bSum += b;
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        lSum += l; lSum2 += l * l;
+      }
+    }
+    const n = S * S;
+    const meanL = lSum / n;
+    const stdL = Math.sqrt(Math.max(0, lSum2 / n - meanL * meanL));
+    return { vec, meanL, stdL, meanRgb: [rSum / n, gSum / n, bSum / n] };
+  };
+
+  const a = samplePatch(fromNorm);
+  const b = samplePatch(toNorm);
+  // 1. Flat empty square cannot be picked up as drag source!
+  if (a.stdL < 12.5) {
+    return { valid: false, code: 'empty_source', fromStd: Number(a.stdL.toFixed(1)), toStd: Number(b.stdL.toFixed(1)), ncc: 0 };
+  }
+  // 2. Compute normalized cross-correlation & mean RGB distance between source and target tiles
+  let meanA = 0, meanB = 0;
+  for (let i = 0; i < a.vec.length; i++) { meanA += a.vec[i]; meanB += b.vec[i]; }
+  meanA /= a.vec.length; meanB /= b.vec.length;
+  let dot = 0, na2 = 0, nb2 = 0;
+  for (let i = 0; i < a.vec.length; i++) {
+    const da = a.vec[i] - meanA;
+    const db = b.vec[i] - meanB;
+    dot += da * db; na2 += da * da; nb2 += db * db;
+  }
+  const ncc = dot / (Math.sqrt(na2 * nb2) || 1);
+  const rgbDist = Math.hypot(
+    a.meanRgb[0] - b.meanRgb[0],
+    a.meanRgb[1] - b.meanRgb[1],
+    a.meanRgb[2] - b.meanRgb[2],
+  );
+  // Allow greyed/cloth-sealed matching twins (moderate NCC or close hue/luma), reject wildly mismatched icons or empty target
+  const clearlyMismatched = b.stdL < 11.5 || (ncc < 0.22 && rgbDist > 62);
+  return {
+    valid: !clearlyMismatched,
+    code: b.stdL < 11.5 ? 'empty_target' : clearlyMismatched ? 'mismatched_items' : 'ok',
+    fromStd: Number(a.stdL.toFixed(1)),
+    toStd: Number(b.stdL.toFixed(1)),
+    ncc: Number(ncc.toFixed(3)),
+    rgbDist: Number(rgbDist.toFixed(1)),
+  };
+}
+
 

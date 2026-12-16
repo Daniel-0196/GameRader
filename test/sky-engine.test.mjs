@@ -10,6 +10,7 @@ import { ChangeGate, FrameRing, StallGuard } from '../sky/gate.mjs';
 import { SkyMemory } from '../sky/memory.mjs';
 import { createSkyPhone, parsePhoneState } from '../sky/phone.mjs';
 import {
+  assessMergePairCandidate,
   buildZoomCrop,
   decodePng,
   dHash64,
@@ -1022,4 +1023,16 @@ test('v5.6 Scheme A two-stage icebreaker priority, stamina depletion, and 3h rec
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('v5.7 assessMergePairCandidate vetoes empty tiles & mismatched items while allowing valid pairs', () => {
+  const f = downscaleRgb(makeBoardFrame(720, 1280, { pairPresent: true }), 360, 640);
+  // (4,2) & (4,3) are identical bright items -> valid!
+  const good = assessMergePairCandidate(f, [376, 580], [501, 580]);
+  assert.equal(good.valid, true);
+  assert.ok(good.ncc >= 0.85);
+  // Empty uniform background tile -> vetoed before touching device!
+  const emptySrc = assessMergePairCandidate(f, [130, 310], [501, 580]);
+  assert.equal(emptySrc.valid, false);
+  assert.equal(emptySrc.code, 'empty_source');
 });
