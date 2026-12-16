@@ -8,6 +8,26 @@ import { decodePng, downscaleRgb, encodePngRgb } from './pixels.mjs';
 const DEFAULT_TELEMETRY_PATH = 'observer/sky-telemetry.json';
 const DEFAULT_SHOTS_DIR = 'observer/sky-shots';
 const MAX_SHOT_FILES = 16;
+function cstDay(isoOrDate = Date.now()) {
+  const ms = typeof isoOrDate === 'number' ? isoOrDate : Date.parse(isoOrDate) || Date.now();
+  return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+function emptyToday(day = cstDay()) {
+  return {
+    day,
+    turns: 0,
+    steps: 0,
+    vlmCalls: 0,
+    tier0Hits: 0,
+    tier1Hits: 0,
+    costMicros: 0,
+    actionsSent: 0,
+    actionsConfirmed: 0,
+    mergesConfirmed: 0,
+  };
+}
+
 const MAX_RECENT_STEPS = 40;
 
 /**
@@ -84,6 +104,7 @@ export class SkyTelemetry {
       latestRun: null,
       latestMilestoneShotPair: null,
       latestStepShotPair: null,
+      today: emptyToday(),
       recentSteps: [],
     };
   }
@@ -130,20 +151,30 @@ export class SkyTelemetry {
     return { file: name, bytes: png.length, width: 360, height: 640, at, game, tag: safeTag };
   }
 
+  _today(at = Date.now()) {
+    const day = cstDay(at);
+    if (!this.data.today || this.data.today.day !== day) {
+      this.data.today = emptyToday(day);
+    }
+    return this.data.today;
+  }
+
   recordStep(stepRecord) {
     const t = this.data.totals;
-    t.steps++;
-    if (stepRecord.tier === 'tier0') t.tier0Hits++;
-    else if (stepRecord.tier === 'tier1') t.tier1Hits++;
-    else if (stepRecord.tier === 'vlm') t.vlmCalls++;
+    const d = this._today(stepRecord.at);
+    t.steps++; d.steps++;
+    if (stepRecord.tier === 'tier0') { t.tier0Hits++; d.tier0Hits++; }
+    else if (stepRecord.tier === 'tier1') { t.tier1Hits++; d.tier1Hits++; }
+    else if (stepRecord.tier === 'vlm') { t.vlmCalls++; d.vlmCalls++; }
 
     t.costMicros += stepRecord.costMicros || 0;
+    d.costMicros += stepRecord.costMicros || 0;
     if (stepRecord.receipt?.ok) {
-      t.actionsSent++;
+      t.actionsSent++; d.actionsSent++;
       if (stepRecord.action === 'drag') t.mergesSent++;
       if (stepRecord.verify?.verified) {
-        t.actionsConfirmed++;
-        if (stepRecord.action === 'drag') t.mergesConfirmed++;
+        t.actionsConfirmed++; d.actionsConfirmed++;
+        if (stepRecord.action === 'drag') { t.mergesConfirmed++; d.mergesConfirmed++; }
       }
     }
     if (Number.isFinite(stepRecord.clocks?.captureMs)) {
@@ -179,6 +210,7 @@ export class SkyTelemetry {
 
   recordRunSummary(runSummary) {
     this.data.totals.turns++;
+    this._today(runSummary.at).turns++;
     this.data.totals.cpuMsSum += runSummary.cpuMs || 0;
     this.data.latestRun = runSummary;
   }
@@ -298,6 +330,7 @@ export class SkyTelemetry {
         realSuccessRate: t.actionsSent ? Number((t.actionsConfirmed / t.actionsSent).toFixed(3)) : null,
         avgCostFenPerAction: t.actionsSent ? Number(((t.costMicros / 10000) / t.actionsSent).toFixed(2)) : null,
       },
+      today: this._today(),
       latestRun: this.data.latestRun,
       latestMilestoneShotPair: this.data.latestMilestoneShotPair,
       recentSteps: this.data.recentSteps.slice(-12),

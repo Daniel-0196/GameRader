@@ -1,16 +1,37 @@
 // Facade connecting SkyEngine to ops/agent.mjs, observer history, and status output.
 import { closeSync, constants, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { budgetStatus } from '../budget.mjs';
 import { cleaned as cleanDeviceRows } from '../ops/device-history.mjs';
 import { runSkyTurn } from './engine.mjs';
 import { SkyMemory } from './memory.mjs';
 import { SkyTelemetry } from './telemetry.mjs';
+import { DEFAULT_VAULT } from './vlm.mjs';
 
 export { runSkyTurn } from './engine.mjs';
 
 const HISTORY_PATH = 'observer/device-history.v1';
 
-export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots' } = {}) {
+function readLiveBudget(vault = DEFAULT_VAULT) {
+  try {
+    const b = budgetStatus(vault);
+    return {
+      limitRmb: Number((b.limitMicros / 1_000_000).toFixed(2)),
+      spentRmb: Number((b.spentMicros / 1_000_000).toFixed(2)),
+      availableRmb: Number((b.availableMicros / 1_000_000).toFixed(2)),
+      reservedRmb: Number((b.reservedMicros / 1_000_000).toFixed(2)),
+      requests: b.requests,
+      expiresAt: b.expiresAt,
+      halted: b.halted,
+      expired: b.expired,
+      canReserve: b.canReserve,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryPath = 'observer/sky-telemetry.json', shotsDir = 'observer/sky-shots', vault = DEFAULT_VAULT } = {}) {
   const hasMem = Boolean(lstatSync(memoryPath, { throwIfNoEntry: false })?.isFile());
   const hasTel = Boolean(lstatSync(telemetryPath, { throwIfNoEntry: false })?.isFile());
   if (!hasMem && !hasTel) return undefined;
@@ -18,6 +39,7 @@ export function skySummary({ memoryPath = 'observer/sky-memory.json', telemetryP
   const tel = new SkyTelemetry({ telemetryPath, shotsDir });
   return {
     engine: 'sky-engine/v1',
+    budget: readLiveBudget(vault),
     games: mem.summary(),
     telemetry: tel.summary(),
   };

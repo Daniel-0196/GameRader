@@ -5,7 +5,7 @@ import { constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { budgetStatus, reserveBudget, settleBudget } from '../budget.mjs';
 import { validKey } from '../ops/hk-screen.mjs';
-import { annotateZoomGridCells, buildZoomCrop, downscaleRgb, drawRulerOverlay, encodePngRgb, findActiveRegionNorm } from './pixels.mjs';
+import { annotateZoomGridCells, buildZoomCrop, downscaleRgb, drawRulerOverlay, encodePngRgb, findActiveRegionNorm, findBoardClusterNorm } from './pixels.mjs';
 
 export const HK_ENDPOINT = 'https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
 export const HK_MODEL = 'qwen3-vl-plus';
@@ -36,6 +36,10 @@ Coordinates:
   - SINGLE-ITEM SPOTLIGHT RULE: If a spotlight circle highlights ONLY ONE single item/spawner (especially with lightning/sparkle, or text saying "Tap"), there is NO pair inside the spotlight — you MUST use action="tap" at that item's center, NEVER drag a single tile across itself!
   - ANY LAYOUT IS VALID: Matching items can be stacked VERTICALLY (same X, ~65-85 units apart in Y), HORIZONTALLY (same Y, ~115-140 units apart in X), or DIAGONALLY (different X AND different Y!). NEVER drag two points <80 units apart horizontally on the same tile!
   - When action="drag", provide BOTH "from":[x1,y1] and "to":[x2,y2] (or "from_badge"+"to_badge") at the EXACT centers of two DISTINCT tiles.
+  - OPEN-BOARD PROGRESSION RULE: On an open merge board, follow this exact priority:
+    1. If a customer order at the top has a bright green checkmark / ready Serve button -> action="tap" that green button!
+    2. If TWO truly identical items exist (either both unlocked, or one unlocked + one greyed/cloth-covered/sealed twin in ANY row or column!) -> action="drag" from unlocked to twin!
+    3. If NO identical pair exists (NEVER hallucinate a matching twin when only 1 copy is on screen!), TAP a generator/spawner (lightning bolt / sparkle / pulsing hand, e.g. food stall or veggie basket) to spawn new items onto empty board spaces!
   - POINTER / ARROW RULE: If a tutorial arrow, chevron, or bouncing finger points AT a UI button, icon, generator/spawner (lightning/sparkle), order button, or single board tile (NOT two matching items), use action="tap" on the TARGET ELEMENT IT POINTS TO (near the arrowhead tip / clickable button), NEVER on the floating arrow shaft/tail or empty background!
 - For story/dialogue/title screens: tap the Continue / Play / Start / Skip / highlighted area.
 - For celebration/unlock overlays showing "Tap to continue" (e.g. "New Generator", "Level Up"): tap directly on the "Tap to continue" text near the bottom (e.g. [500, 920]), NOT on the decorative icon in the middle!
@@ -242,7 +246,8 @@ export async function planWithVlm({
   const key = readVaultKey(vault);
   const primary = frames[0];
   const secondary = frames[1] || null;
-  const activeRegion = findActiveRegionNorm(primary, motionHint);
+  const activeRegion = findActiveRegionNorm(primary, motionHint) ||
+    (learnedGrid?.verified ? findBoardClusterNorm(primary, learnedGrid) : null);
 
   const pngs = [prepareVlmImage(primary, 360, 640, { ruler: true })];
   let zoomInfo = null;
@@ -254,7 +259,7 @@ export async function planWithVlm({
     // -> draw crop-native 1..9 rulers so Qwen3-VL outputs native [0..999] ("coord_space":"zoom") and Node projects!
     const zoomSrc = secondary || primary;
     const probe = buildZoomCrop(zoomSrc, activeRegion.bbox, 440, { nativeRuler: false });
-    const candidateMarks = learnedGrid?.verified ? annotateZoomGridCells(primary, probe, learnedGrid, 12) : [];
+    const candidateMarks = learnedGrid?.verified ? annotateZoomGridCells(primary, probe, learnedGrid, 14) : [];
     if (candidateMarks.length >= 2) {
       try {
         zoomMarks = candidateMarks;

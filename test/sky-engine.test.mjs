@@ -29,6 +29,7 @@ import { sampleSystemMetrics, SkyTelemetry } from '../sky/telemetry.mjs';
 import { normToPx, verifyDrag, verifyTap } from '../sky/verify.mjs';
 import { evaluateSafety, parseVlmDecision, planWithVlm } from '../sky/vlm.mjs';
 import { runSkyTurn, selectNextGame } from '../sky/engine.mjs';
+import { formatSkyCard, sendSkyCard } from '../sky/notify.mjs';
 import { skyReview } from '../play.mjs';
 
 function makeSolidFrame(w, h, r, g, b) {
@@ -545,4 +546,47 @@ test('local performance benchmark: pure-Node vision pipeline speed & memory foot
   console.log(
     `[SkyEngine Bench] gate+dHash=${gateMs.toFixed(2)}ms | downscale+PNG(${(png.length / 1024).toFixed(1)}KB)=${encodeMs.toFixed(1)}ms | localScan=${scanMs.toFixed(2)}ms | verifyDrag=${verifyMs.toFixed(2)}ms | idleRSS=${beforeMem.rssMiB}MiB | peakRSS=${afterMem.peakRssMiB}MiB`,
   );
+});
+
+test('sky/notify formats rich Feishu progress & budget card and posts safely to verified webhook only', async () => {
+  const status = {
+    sky: {
+      engine: 'sky-engine/v1',
+      budget: { limitRmb: 30, spentRmb: 0.78, availableRmb: 29.22, reservedRmb: 0, requests: 78, expiresAt: '2027-01-15T00:00:00Z', halted: false, expired: false, canReserve: true },
+      games: {
+        tasty: { stage: 'active_play', mergesConfirmed: 12, actionsConfirmed: 14, grid: { cols: 7, rows: 9, verified: true }, events: [{ name: 'Winter Feast', countdown: '2d 5h' }], lastRunAt: '2026-12-16T04:43:18Z', lastBlocker: null },
+        foodstars: { stage: 'active_play', mergesConfirmed: 4, actionsConfirmed: 18, grid: null, events: [], lastRunAt: '2026-12-16T04:58:19Z', lastBlocker: null },
+        gossip: { stage: 'onboarding', mergesConfirmed: 0, actionsConfirmed: 0, grid: null, events: [], lastRunAt: '2026-12-16T03:07:43Z', lastBlocker: { code: 'app_blank' } },
+      },
+      telemetry: {
+        totals: { turns: 36, steps: 112, vlmCalls: 75, tier0Hits: 29, tier1Hits: 8, costMicros: 750000, actionsSent: 108, actionsConfirmed: 32, mergesConfirmed: 16, vlmSaveRatio: 0.33, avgCostFenPerAction: 0.69 },
+        today: { day: '2026-12-16', turns: 36, mergesConfirmed: 16, actionsConfirmed: 32, costMicros: 750000 },
+        latestRun: { idleRssMiB: 58.4, peakRssMiB: 122.7, sysTotalMiB: 895, sysFreeMiB: 459, cpuMs: 2138 },
+        recentSteps: [{ at: '2026-12-16T04:42:55Z', game: 'tasty', tier: 'tier1', action: 'drag', verify: { verified: true }, reason: 'tier1_fast_merge' }],
+      },
+    },
+  };
+  const card = formatSkyCard(status, {
+    prevState: { turns: 34, mergesConfirmed: 14, actionsConfirmed: 29, costMicros: 710000, games: { tasty: { mergesConfirmed: 10, actionsConfirmed: 12 } } },
+    timerInfo: 'gr-observer.timer 运行中（下次 13:12 CST）',
+  });
+  assert.equal(card.header.template, 'green');
+  const txt = JSON.stringify(card);
+  assert.match(txt, /¥0\.78/);
+  assert.match(txt, /¥29\.22/);
+  assert.match(txt, /Winter Feast/);
+  assert.match(txt, /\+2 次/);
+
+  // Rejects non-Feishu URLs and posts valid Feishu webhook cleanly
+  await assert.rejects(() => sendSkyCard(card, { webhook: 'https://evil.example/hook' }), /SKY_WEBHOOK_INVALID/);
+  let posted = null;
+  const ok = await sendSkyCard(card, {
+    webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/11111111-2222-3333-4444-555555555555',
+    fetchImpl: async (url, init) => {
+      posted = { url, body: JSON.parse(init.body) };
+      return { ok: true, status: 200, json: async () => ({ code: 0 }) };
+    },
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(posted.body.msg_type, 'interactive');
 });

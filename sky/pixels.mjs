@@ -923,6 +923,69 @@ export function findActiveRegionNorm(frame, motion = null) {
 }
 
 /**
+ * On bright open merge boards (no tutorial spotlight), locate the compact bounding box
+ * of active vivid/mergeable item tiles inside a VERIFIED grid (excluding muted fog plates)
+ * so VLM receives a crisp 2x zoomed view with bold A..P corner badges on the playable cluster!
+ */
+export function findBoardClusterNorm(frame, verifiedGrid) {
+  if (!verifiedGrid?.verified || !Number.isInteger(verifiedGrid.cols) || !Number.isInteger(verifiedGrid.rows)) return null;
+  const { width, height, rgb } = frame;
+  const gx0 = (verifiedGrid.x0 / 1000) * width;
+  const gy0 = (verifiedGrid.y0 / 1000) * height;
+  const gx1 = (verifiedGrid.x1 / 1000) * width;
+  const gy1 = (verifiedGrid.y1 / 1000) * height;
+  const cellW = (gx1 - gx0) / verifiedGrid.cols;
+  const cellH = (gy1 - gy0) / verifiedGrid.rows;
+  if (cellW < 20 || cellH < 20) return null;
+
+  const active = [];
+  for (let r = 0; r < verifiedGrid.rows; r++) {
+    for (let c = 0; c < verifiedGrid.cols; c++) {
+      const cx = gx0 + (c + 0.5) * cellW;
+      const cy = gy0 + (r + 0.5) * cellH;
+      const rx = cellW * 0.28, ry = cellH * 0.28;
+      let lumSum = 0, lumSum2 = 0, satSum = 0, hiSat = 0, n = 0;
+      for (let y = Math.max(0, Math.round(cy - ry)); y <= Math.min(height - 1, Math.round(cy + ry)); y += 3) {
+        const row = y * width * 3;
+        for (let x = Math.max(0, Math.round(cx - rx)); x <= Math.min(width - 1, Math.round(cx + rx)); x += 3) {
+          const p = row + x * 3;
+          const R = rgb[p], G = rgb[p + 1], B = rgb[p + 2];
+          const l = 0.299 * R + 0.587 * G + 0.114 * B;
+          lumSum += l; lumSum2 += l * l;
+          const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+          const sat = mx > 0 ? (mx - mn) / mx : 0;
+          satSum += sat;
+          if (sat >= 0.42 && (mx - mn) >= 55) hiSat++;
+          n++;
+        }
+      }
+      if (!n) continue;
+      const meanL = lumSum / n;
+      const stdL = Math.sqrt(Math.max(0, lumSum2 / n - meanL * meanL));
+      const meanSat = satSum / n;
+      const hiSatRatio = hiSat / n;
+      // Vivid playable items (including semi-covered grey items!) vs muted fog plates (hiSat<=0.09)
+      if (meanL >= 75 && stdL >= 18 && meanSat >= 0.28 && hiSatRatio >= 0.18) {
+        active.push({ r, c, nx: (cx / width) * 1000, ny: (cy / height) * 1000 });
+      }
+    }
+  }
+  if (active.length < 2 || active.length > 22) return null;
+  const cwNorm = (verifiedGrid.x1 - verifiedGrid.x0) / verifiedGrid.cols;
+  const chNorm = (verifiedGrid.y1 - verifiedGrid.y0) / verifiedGrid.rows;
+  const minX = Math.min(...active.map(a => a.nx)) - cwNorm * 0.75;
+  const maxX = Math.max(...active.map(a => a.nx)) + cwNorm * 0.75;
+  const minY = Math.min(...active.map(a => a.ny)) - chNorm * 0.75;
+  const maxY = Math.max(...active.map(a => a.ny)) + chNorm * 0.75;
+  const x0 = Math.max(0, Math.round(minX));
+  const y0 = Math.max(0, Math.round(minY));
+  const x1 = Math.min(999, Math.round(maxX));
+  const y1 = Math.min(999, Math.round(maxY));
+  if (x1 - x0 < 200 || y1 - y0 < 160 || x1 - x0 > 880 || y1 - y0 > 680) return null;
+  return { kind: 'board_cluster', bbox: [x0, y0, x1, y1] };
+}
+
+/**
  * Crop frame to normalized bbox [x0, y0, x1, y1] and upscale 2x (bilinear) into a crisp VLM zoom view,
  * drawing exact full-screen [0..999] coordinate labels along the crop's outer borders.
  */
@@ -1059,20 +1122,20 @@ export function buildZoomCrop(frame, bbox, maxOutEdge = 440, { nativeRuler = fal
  * (rejecting empty checkerboard squares & dark dimmed rim tiles!) and paint ViT-legible
  * 2x-bold single-letter corner badges [A..P] (12x16px, <2% of a 100px tile!).
  */
-export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 12) {
+export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks = 14) {
   if (!verifiedGrid?.verified || !zoomObj?.frame || !zoomObj?.bboxNorm) return [];
-  const all = detectBrightGridCells(fullFrame, verifiedGrid, 40);
   const [zx0, zy0, zx1, zy1] = zoomObj.bboxNorm;
   const cwNorm = (verifiedGrid.x1 - verifiedGrid.x0) / verifiedGrid.cols;
   const chNorm = (verifiedGrid.y1 - verifiedGrid.y0) / verifiedGrid.rows;
-  // Measure inner 50% core texture & luminance to strictly exclude empty checkerboard/spotlight-edge tiles!
+  // Measure inner 50% core texture, luminance & vividness directly per cell inside the zoom crop
+  // (never capped by full-board plate counts, and cleanly excludes empty tiles & muted fog plates!)
   const { width: fw, height: fh, rgb: frgb } = fullFrame;
   const coreStats = (nx, ny) => {
     const cx = (nx / 1000) * fw;
     const cy = (ny / 1000) * fh;
-    const rx = (cwNorm / 1000) * fw * 0.25;
-    const ry = (chNorm / 1000) * fh * 0.25;
-    let sumL = 0, sumL2 = 0, sumSat = 0, edgeSum = 0, n = 0;
+    const rx = (cwNorm / 1000) * fw * 0.27;
+    const ry = (chNorm / 1000) * fh * 0.27;
+    let sumL = 0, sumL2 = 0, sumSat = 0, hiSat = 0, edgeSum = 0, n = 0;
     const step = 2;
     for (let y = Math.max(1, Math.round(cy - ry)); y <= Math.min(fh - 2, Math.round(cy + ry)); y += step) {
       for (let x = Math.max(1, Math.round(cx - rx)); x <= Math.min(fw - 2, Math.round(cx + rx)); x += step) {
@@ -1081,7 +1144,9 @@ export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks
         const l = 0.299 * R + 0.587 * G + 0.114 * B;
         sumL += l; sumL2 += l * l;
         const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-        sumSat += mx > 0 ? (mx - mn) / mx : 0;
+        const sat = mx > 0 ? (mx - mn) / mx : 0;
+        sumSat += sat;
+        if (sat >= 0.42 && (mx - mn) >= 55) hiSat++;
         const pr = p + 6;
         const pd = p + fw * 6;
         const lr = 0.299 * frgb[pr] + 0.587 * frgb[pr + 1] + 0.114 * frgb[pr + 2];
@@ -1090,22 +1155,30 @@ export function annotateZoomGridCells(fullFrame, zoomObj, verifiedGrid, maxMarks
         n++;
       }
     }
-    if (!n) return { meanL: 0, stdL: 0, meanSat: 0, edge: 0 };
+    if (!n) return { meanL: 0, stdL: 0, meanSat: 0, hiSatRatio: 0, edge: 0 };
     const meanL = sumL / n;
     return {
       meanL,
       stdL: Math.sqrt(Math.max(0, sumL2 / n - meanL * meanL)),
       meanSat: sumSat / n,
+      hiSatRatio: hiSat / n,
       edge: edgeSum / n,
     };
   };
-  const inside = all.filter(m => {
-    if (m.nx < zx0 + cwNorm * 0.45 || m.nx > zx1 - cwNorm * 0.45) return false;
-    if (m.ny < zy0 + chNorm * 0.45 || m.ny > zy1 - chNorm * 0.45) return false;
-    const st = coreStats(m.nx, m.ny);
-    // Real item sprite has strong internal edge detail (>=14) & luminance contrast (stdL>=18); empty checkerboard has edge < 8!
-    return st.meanL >= 105 && st.stdL >= 18 && st.edge >= 14;
-  });
+  const inside = [];
+  for (let r = 0; r < verifiedGrid.rows; r++) {
+    for (let c = 0; c < verifiedGrid.cols; c++) {
+      const nx = Math.round(verifiedGrid.x0 + (c + 0.5) * cwNorm);
+      const ny = Math.round(verifiedGrid.y0 + (r + 0.5) * chNorm);
+      if (nx < zx0 + cwNorm * 0.42 || nx > zx1 - cwNorm * 0.42) continue;
+      if (ny < zy0 + chNorm * 0.42 || ny > zy1 - chNorm * 0.42) continue;
+      const st = coreStats(nx, ny);
+      // Real vivid or semi-greyed item sprite (excludes dark masked rim, empty checkerboard, and muted fog plates!)
+      if (st.meanL >= 100 && st.stdL >= 18 && st.edge >= 13 && st.meanSat >= 0.27 && st.hiSatRatio >= 0.16) {
+        inside.push({ r, c, nx, ny });
+      }
+    }
+  }
   if (!inside.length || inside.length > Math.min(maxMarks, TAG_LETTERS.length)) return [];
   const { width: zw, height: zh } = zoomObj.frame;
   const marks = inside.map((m, idx) => {
