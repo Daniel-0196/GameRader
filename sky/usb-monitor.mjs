@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // RadarPilot v6.3 USB Real-Time Quota Monitor, Telemetry Viewer & <50ms Hot-Updater (127.0.0.1:4790)
 // Connects directly to your USB-attached Android phone (zero cloud cost, zero reinstall hot-config!).
-import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -15,7 +15,11 @@ const ADB_BIN = existsSync('/opt/homebrew/bin/adb')
   ? '/opt/homebrew/bin/adb'
   : join(homedir(), 'Library', 'Android', 'sdk', 'platform-tools', 'adb');
 const HOT_CONFIG_PATH = '/Users/mac/work/gamerader/android/radarpilot-v6/hot_config.json';
+const NOTIFY_CFG_PATH = join(homedir(), '.config', 'gamerader', 'sky-notify.json');
+const MEDIA_DIR = '/Users/mac/work/game-rader/recordings';
 const REMOTE_DIR = '/sdcard/Android/data/com.gamerader.pilot/files';
+
+mkdirSync(MEDIA_DIR, { recursive: true });
 
 let activeSerial = null;
 let lastSession = null;
@@ -23,6 +27,9 @@ let lastAfterPng = null;
 let lastAfterMtime = 0;
 let lastError = null;
 let lastHotPush = { at: null, version: null, ok: false };
+let lastFeishu = { at: null, ok: false, msg: '尚未汇报' };
+let autoFeishuMin = 0; // 0 = off; e.g. 15 = auto-report every 15 min
+let lastAutoFeishuAt = 0;
 let polling = false;
 
 async function adb(args, { timeout = 4500, encoding = 'utf8', maxBuffer = 4 * 1024 * 1024 } = {}) {
@@ -94,7 +101,87 @@ async function pollDevice() {
   }
 }
 
-setInterval(() => { pollDevice(); }, 1500);
+async function sendUsbFeishuReport() {
+  if (!lastSession) throw new Error('暂无真机运行数据');
+  if (!existsSync(NOTIFY_CFG_PATH)) throw new Error('未找到本地飞书配置 sky-notify.json');
+  const cfg = JSON.parse(readFileSync(NOTIFY_CFG_PATH, 'utf8'));
+  const chatId = cfg.chatId || 'oc_45b57fb745d2ed04489a792ab4417c62';
+
+  // Upload latest real device screenshot inline
+  let imgKey = '';
+  if (lastAfterPng) {
+    const imgFile = join(MEDIA_DIR, 'usb-vivo-latest.png');
+    writeFileSync(imgFile, lastAfterPng);
+    try {
+      const upRaw = execFileSync('platform-cli', [
+        'lark', 'im', 'images', 'create',
+        '--as', 'user',
+        '--data', '{"image_type":"message"}',
+        '--file', './usb-vivo-latest.png',
+      ], { cwd: MEDIA_DIR, encoding: 'utf8', timeout: 25_000, env: { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH || ''}` } });
+      const up = JSON.parse(upRaw);
+      if (up?.ok && up.data?.image_key) imgKey = up.data.image_key;
+    } catch { /* best-effort image */ }
+  }
+
+  const s = lastSession;
+  const initB = Number(s.initialBalanceUsd ?? 220);
+  const ltSpent = Number(s.lifetimeCostUsd ?? 0);
+  const rem = Math.max(0, initB - ltSpent);
+  const freeSteps = (s.tier0Hits || 0) + (s.tier1Hits || 0);
+  const freePct = s.stepsExecuted > 0 ? Math.round((freeSteps / s.stepsExecuted) * 100) : 0;
+  const mins = Math.max(0.05, (s.elapsedMs || 1000) / 60000);
+  const spm = ((s.stepsExecuted || 0) / mins).toFixed(1);
+  const acc = s.actionsSent > 0 ? Math.round((s.actionsConfirmed / s.actionsSent) * 100) : 0;
+  const cst = new Date(Date.now() + 8 * 3600_000).toISOString().slice(5, 16).replace('T', ' ');
+
+  const lines = [
+    `### 📱 ${s.gameName || '真机游玩'} · RadarPilot ${s.version || 'v6.3'} 实机战报 · ${cst}`,
+    `- **执行设备**：本机 USB 真机（\`${activeSerial || 'Android'}\` · 模型 \`${s.model || 'gpt-6.1-terra'}\` · 热配置 \`${s.hotConfigVersion || 'builtin'}\`）`,
+    `- **本局实机**：确认 **${s.actionsConfirmed || 0} / ${s.actionsSent || 0}** 步（命中率 **${acc}%** · **${spm} 步/分** · 0元本地占比 **${freePct}%** · VLM 均耗 **${s.avgVlmMs || 0}ms**）`,
+    `- **玩法推进**：核心合成 **${s.coreConfirmed || 0}** · 🔓 锁定解锁 **${s.lockedUnlocked || 0}**（累计 ${s.lifetimeLockedUnlocked || 0}）· 📦 提交订单 **${s.ordersSubmitted || 0}**（累计 ${s.lifetimeOrders || 0}）`,
+    `- **💰 OpenAI 实时额度**：本局 **$${(s.sessionCostUsd || 0).toFixed(4)}** · 累计已用 **$${ltSpent.toFixed(4)}** · 预估剩余 **$${rem.toFixed(4)} / $${initB.toFixed(0)}**`,
+  ];
+  if (Array.isArray(s.activities) && s.activities.length) {
+    lines.push(`- **🎯 发现活动**：${s.activities.join(' / ')}`);
+  }
+  const recent = (s.steps || []).slice(-3).reverse();
+  if (recent.length) {
+    lines.push('- **最新动作**：');
+    for (const st of recent) {
+      const icon = st.verified ? '✅' : '↩️';
+      const tag = st.tier === 'vlm' ? `VLM ${st.vlmMs || 0}ms` : '0元本地';
+      lines.push(`  ${icon} [${tag}] ${st.action} · ${st.thought || ''}`);
+    }
+  }
+  if (imgKey) {
+    lines.push('', `![真机实况](${imgKey})`);
+  }
+
+  const md = lines.join('\n');
+  const sendRaw = execFileSync('platform-cli', [
+    'lark', 'im', '+messages-send',
+    '--as', 'user',
+    '--chat-id', chatId,
+    '--markdown', md,
+  ], { encoding: 'utf8', timeout: 25_000, env: { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH || ''}` } });
+  const parsed = JSON.parse(sendRaw);
+  if (!parsed?.ok) throw new Error('飞书推送失败');
+  lastFeishu = { at: new Date().toISOString(), ok: true, msg: `已推送到 GameRader 群 (${cst})` };
+  return lastFeishu;
+}
+
+setInterval(() => {
+  pollDevice();
+  if (autoFeishuMin > 0 && lastSession?.state === 'running' && (lastSession.stepsExecuted || 0) > 0) {
+    if (Date.now() - lastAutoFeishuAt >= autoFeishuMin * 60_000) {
+      lastAutoFeishuAt = Date.now();
+      sendUsbFeishuReport().catch(e => {
+        lastFeishu = { at: new Date().toISOString(), ok: false, msg: String(e?.message || e) };
+      });
+    }
+  }
+}, 1500);
 pollDevice();
 
 // Auto-push hot_config.json over USB whenever edited on Mac (<50ms live hot-update!)
@@ -152,8 +239,15 @@ const HTML = `<!doctype html>
   <div class="hdr">
     <div class="title">⚡ RadarPilot v6.3 实时额度 & 热更新中控台 <span class="pill" id="devBadge">检测 USB 中…</span></div>
     <div>
-      <button class="btn btn-sub" onclick="sendCtrl('pause')">⏸ 暂停手机</button>
-      <button class="btn btn-sub" onclick="sendCtrl('reset_quota')" style="margin-left:6px">🔄 归零统计</button>
+      <button class="btn" onclick="sendFeishu()" style="background:#059669">📣 立即汇报飞书</button>
+      <select id="autoFeishuSel" onchange="setAutoFeishu()" style="width:auto;display:inline-block;margin-left:6px;padding:8px 10px">
+        <option value="0">自动飞书：关</option>
+        <option value="10">每 10 分钟汇报</option>
+        <option value="15">每 15 分钟汇报</option>
+        <option value="30">每 30 分钟汇报</option>
+      </select>
+      <button class="btn btn-sub" onclick="sendCtrl('pause')" style="margin-left:6px">⏸ 暂停</button>
+      <button class="btn btn-sub" onclick="sendCtrl('reset_quota')" style="margin-left:6px">🔄 归零</button>
     </div>
   </div>
 
@@ -256,6 +350,17 @@ async function pushHot() {
 async function sendCtrl(cmd) {
   await fetch('/api/control?cmd=' + encodeURIComponent(cmd), { method:'POST' });
 }
+async function sendFeishu() {
+  document.getElementById('hotMsg').textContent = '⏳ 正在上传实机截图并推送飞书群…';
+  const r = await fetch('/api/feishu', { method:'POST' });
+  const j = await r.json();
+  document.getElementById('hotMsg').textContent = j.ok ? ('✅ ' + j.msg) : ('❌ ' + (j.error || j.msg));
+}
+async function setAutoFeishu() {
+  const mins = Number(document.getElementById('autoFeishuSel').value) || 0;
+  await fetch('/api/feishu-auto?minutes=' + mins, { method:'POST' });
+  document.getElementById('hotMsg').textContent = mins > 0 ? ('✅ 已开启每 ' + mins + ' 分钟自动发飞书战报') : '已关闭自动飞书汇报';
+}
 async function tick() {
   try {
     if (!cfgLoaded) await loadCfg();
@@ -313,7 +418,25 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/state') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ serial: activeSerial, error: lastError, session: lastSession, lastHotPush }));
+    res.end(JSON.stringify({ serial: activeSerial, error: lastError, session: lastSession, lastHotPush, lastFeishu, autoFeishuMin }));
+    return;
+  }
+  if (url.pathname === '/api/feishu' && req.method === 'POST') {
+    try {
+      const out = await sendUsbFeishuReport();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(out));
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+  if (url.pathname === '/api/feishu-auto' && req.method === 'POST') {
+    autoFeishuMin = Math.max(0, Math.min(180, Number(url.searchParams.get('minutes')) || 0));
+    lastAutoFeishuAt = Date.now();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, autoFeishuMin }));
     return;
   }
   if (url.pathname === '/api/after.png') {
