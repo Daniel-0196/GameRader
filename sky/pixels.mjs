@@ -507,7 +507,7 @@ export function findLocalMergePair(frame, grid, excludedPairs = new Set()) {
       const meanSat = satSum / n;
       const hiSatRatio = hiSat / n;
       // Vivid occupied mergeable item: rejects muted pastel fog plates, cardboard crates, and empty tiles!
-      const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.26 && hiSatRatio >= 0.16;
+      const occupied = meanL >= 75 && stdL >= 18 && meanSat >= 0.28 && hiSatRatio >= 0.18;
       if (occupied) {
         // Normalize vector for fast cosine/NCC
         let vMean = 0;

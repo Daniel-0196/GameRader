@@ -174,6 +174,7 @@ export async function runSkyTurn({
     }
 
     const excludedLocalPairs = new Set();
+    let tier1FailedHash = null;
     let parseRetries = 0;
     let pendingReverseDrag = null;
 
@@ -203,7 +204,7 @@ export async function runSkyTurn({
       if (!pendingReverseDrag && gMem.grid?.verified && ring.newest()) {
         const cur = ring.newest();
         const spotlight = findActiveRegionNorm(cur, null);
-        if (!spotlight) {
+        if (!spotlight && cur.dhash !== tier1FailedHash) {
           const fastPair = findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
           if (fastPair) {
             const candidate = {
@@ -301,7 +302,7 @@ export async function runSkyTurn({
         }
 
         // Tier-1: Cross-game Local Merge-Pair CV Scanner (when verified board grid is known & no spotlight/hand animation)
-        if (!plan && gMem.grid?.verified && !view.motion?.localized && !findActiveRegionNorm(primary, null)) {
+        if (!plan && gMem.grid?.verified && !view.motion?.localized && primary.dhash !== tier1FailedHash && !findActiveRegionNorm(primary, null)) {
           const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
           if (localPair) {
             const candidate = {
@@ -533,6 +534,11 @@ export async function runSkyTurn({
       });
       if (!verify.verified && plan._localPairKey) {
         excludedLocalPairs.add(plan._localPairKey);
+        // After 1 failed Tier-1 pair on this exact board (e.g. only locked/cloth clones remain),
+        // hand off immediately to Tier-2 VLM to unlock grey items, tap spawners, or fulfill orders!
+        tier1FailedHash = primary.dhash;
+      } else if (verify.verified) {
+        tier1FailedHash = null;
       }
       // Queue a 0-VLM reversed-direction self-correction drag if a VLM drag failed with minimal global screen change!
       if (!verify.verified && tier === 'vlm' && plan.action === 'drag' && !plan._isReverseReflex && (verify.globalMad?.[1] ?? 99) < 5) {

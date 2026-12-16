@@ -71,8 +71,10 @@ export function verifyDrag(beforeInput, after1, after2, fromPx, toPx) {
       // source tile completely vanished (mad>=32, corr<0.35) + clear persistent global shift (gMad>=3.5)
       (fromM.mad >= 32 && fromM.corr < 0.35 && toM.mad >= 10 && toM.changedRatio >= 0.25 && toM.corr < 0.80 && gMad >= 3.5);
     // Require either non-trivial global/structural board change OR strong simultaneous source+target change
-    // so a transient white tutorial hand fading away cannot masquerade as a merge.
-    const globalBacked = gMad >= 2.0 || hDist >= 2 || (fromM.mad >= 28 && toM.mad >= 26 && fromM.corr < 0.55);
+    // on a settled static board (quiet 2-tile open-board merges only change 2/63 cells => gMad ~0.8..1.9!).
+    const globalBacked = gMad >= 2.0 || hDist >= 2 ||
+      (fromM.mad >= 28 && toM.mad >= 26 && fromM.corr < 0.55) ||
+      (fromM.mad >= 20 && fromM.corr < 0.30 && toM.mad >= 20 && toM.corr < 0.55 && afterStability < 1.5);
     const sceneAdvanced = gMad >= 11 && hDist >= 6 && sourceChanged;
     return {
       sourceChanged,
