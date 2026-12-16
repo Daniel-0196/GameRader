@@ -10,7 +10,7 @@ import { selectedGames } from '../phone-catalog.mjs';
 import { ChangeGate, FrameRing, StallGuard } from './gate.mjs';
 import { SkyMemory } from './memory.mjs';
 import { createSkyPhone } from './phone.mjs';
-import { findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
+import { findActiveRegionNorm, findLocalMergePair, frameStats, madDiff, trackPointerMotion } from './pixels.mjs';
 import { sampleSystemMetrics, SkyTelemetry } from './telemetry.mjs';
 import { isDecisiveAfter1, normToPx, verifyDrag, verifyTap } from './verify.mjs';
 import { canUseVlm, DEFAULT_VAULT, evaluateSafety, planWithVlm } from './vlm.mjs';
@@ -198,16 +198,15 @@ export async function runSkyTurn({
       let stepCostMicros = 0;
       let tokens = null;
 
-      if (!pendingReverseDrag && gMem.grid?.verified && gMem.lastScene === 'board' && ring.newest()) {
+      // 0. Open-board Zero-VLM Fast Path: on any bright non-spotlight screen with a verified board grid,
+      //    check the already-settled newest frame directly before spending an ADB capture or VLM call!
+      if (!pendingReverseDrag && gMem.grid?.verified && ring.newest()) {
         const cur = ring.newest();
-        const fb = stall.recentFeedback(cur.dhash);
-        if (!fb) {
+        const spotlight = findActiveRegionNorm(cur, null);
+        if (!spotlight) {
           const fastPair = findLocalMergePair(cur, gMem.grid, excludedLocalPairs);
           if (fastPair) {
-            primary = cur;
-            feedback = '';
-            tier = 'tier1';
-            plan = {
+            const candidate = {
               scene: 'board',
               risk: 'safe',
               action: 'drag',
@@ -221,6 +220,12 @@ export async function runSkyTurn({
               event: null,
               _localPairKey: fastPair.pairKey,
             };
+            if (!stall.isRepeatedFailure(cur.dhash, candidate)) {
+              primary = cur;
+              feedback = '';
+              tier = 'tier1';
+              plan = candidate;
+            }
           }
         }
       }
@@ -295,12 +300,11 @@ export async function runSkyTurn({
           }
         }
 
-        // Tier-1: Cross-game Local Merge-Pair CV Scanner (when board grid is already learned & board scene)
-        if (!plan && !feedback && gMem.grid && gMem.lastScene === 'board' && !view.motion?.localized) {
+        // Tier-1: Cross-game Local Merge-Pair CV Scanner (when verified board grid is known & no spotlight/hand animation)
+        if (!plan && gMem.grid?.verified && !view.motion?.localized && !findActiveRegionNorm(primary, null)) {
           const localPair = findLocalMergePair(primary, gMem.grid, excludedLocalPairs);
           if (localPair) {
-            tier = 'tier1';
-            plan = {
+            const candidate = {
               scene: 'board',
               risk: 'safe',
               action: 'drag',
@@ -314,6 +318,10 @@ export async function runSkyTurn({
               event: null,
               _localPairKey: localPair.pairKey,
             };
+            if (!stall.isRepeatedFailure(primary.dhash, candidate)) {
+              tier = 'tier1';
+              plan = candidate;
+            }
           }
         }
 
